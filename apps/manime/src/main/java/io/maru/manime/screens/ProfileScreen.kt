@@ -21,6 +21,10 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -270,9 +274,37 @@ fun ProfileScreen(
         if (isTv) aniListTabNames else listOf("Downloads") + aniListTabNames
     }
 
+    val tabListState = rememberLazyListState()
+    val pagerState = rememberPagerState(
+        initialPage = availableCategories.indexOf(selectedCategory).coerceAtLeast(0),
+        pageCount = { availableCategories.size.coerceAtLeast(1) }
+    )
+
     LaunchedEffect(availableCategories, isTv) {
         if (selectedCategory !in availableCategories) {
             selectedCategory = if (isTv) (aniListTabNames.firstOrNull() ?: "Watching") else "Downloads"
+        }
+        val targetIdx = availableCategories.indexOf(selectedCategory)
+        if (targetIdx >= 0 && !pagerState.isScrollInProgress && pagerState.currentPage != targetIdx) {
+            pagerState.scrollToPage(targetIdx)
+        }
+    }
+
+    LaunchedEffect(pagerState, availableCategories) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val cat = availableCategories.getOrNull(page) ?: return@collect
+            if (selectedCategory != cat) {
+                selectedCategory = cat
+                if (cat != "Downloads") selectedOfflineSeriesId = null
+            }
+        }
+    }
+
+    val visualSelectedCategory = availableCategories.getOrNull(pagerState.targetPage) ?: selectedCategory
+    LaunchedEffect(pagerState.targetPage, availableCategories.size) {
+        val idx = pagerState.targetPage
+        if (idx in availableCategories.indices) {
+            tabListState.animateScrollToItem((idx - 1).coerceAtLeast(0))
         }
     }
 
@@ -372,18 +404,18 @@ fun ProfileScreen(
             .fillMaxSize()
             .background(CrunchyBgBlack)
     ) {
-        // Top Tab Strip: Downloads followed by AniList Lists
-        Row(
+        // Top Tab Strip: Downloads followed by AniList Lists (auto-scrolls with HorizontalPager swipes)
+        LazyRow(
+            state = tabListState,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(CrunchyBgBlack)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
                 .selectableGroup(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            availableCategories.forEach { category ->
-                val isSelected = selectedCategory == category
+            itemsIndexed(availableCategories, key = { _, cat -> cat }) { index, category ->
+                val isSelected = visualSelectedCategory == category
                 val count = if (category == "Downloads") {
                     offlineEpisodes.size
                 } else {
@@ -410,6 +442,7 @@ fun ProfileScreen(
                         .selectable(selected = isSelected, role = Role.Tab) {
                             selectedCategory = category
                             selectedOfflineSeriesId = null
+                            scope.launch { pagerState.animateScrollToPage(index) }
                         }
                         .padding(top = 8.dp)
                 ) {
@@ -488,15 +521,21 @@ fun ProfileScreen(
             HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
         }
 
-        AnimatedContent(
-            targetState = selectedCategory to selectedOfflineSeriesId,
-            transitionSpec = {
-                fadeIn(tween(170)) togetherWith fadeOut(tween(120))
-            },
-            label = "my_lists_content",
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            userScrollEnabled = !(visualSelectedCategory == "Downloads" && selectedOfflineSeriesId != null),
+            key = { page -> availableCategories.getOrNull(page) ?: page },
             modifier = Modifier.fillMaxSize()
-        ) { (activeCat, activeSeriesId) ->
+        ) { page ->
+            val activeCat = availableCategories.getOrNull(page) ?: return@HorizontalPager
             if (activeCat == "Downloads") {
+                AnimatedContent(
+                    targetState = selectedOfflineSeriesId,
+                    transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(120)) },
+                    label = "downloads_drilldown",
+                    modifier = Modifier.fillMaxSize()
+                ) { activeSeriesId ->
                 val seriesEps = offlineEpisodes.filter { it.mediaId == activeSeriesId }.sortedBy { it.episodeNumber }
                 if (isVaultLoading && offlineEpisodes.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -631,6 +670,7 @@ fun ProfileScreen(
                             )
                         }
                     }
+                }
                 }
             } else {
                 val listForTab = allLists[activeCat].orEmpty().distinctBy { it.mediaId }
