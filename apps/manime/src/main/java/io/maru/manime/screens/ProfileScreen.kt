@@ -658,8 +658,7 @@ fun ProfileScreen(
                             val allEpsWatched = completedCount > 0 && watchedCount >= eps.size && activeCount == 0
                             val epCountLabel = when {
                                 activeCount > 0 -> "$completedCount/${eps.size} Ready • Downloading…"
-                                allEpsWatched -> "${eps.size} ${if (eps.size == 1) "Ep" else "Eps"} • Watched"
-                                watchedCount > 0 -> "${eps.size} Saved • $watchedCount/${eps.size} Watched"
+                                !allEpsWatched && watchedCount > 0 -> "${eps.size} Saved • $watchedCount/${eps.size} Watched"
                                 else -> "${eps.size} ${if (eps.size == 1) "Episode" else "Episodes"} Saved"
                             }
                             PosterCard(
@@ -963,7 +962,7 @@ private fun OfflineEpisodeDownloadCard(
     )
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        border = if (isWatched) CrunchyTeal.copy(alpha = 0.55f) else MaruGlassBorderSoft
+        border = MaruGlassBorderSoft
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
@@ -1071,32 +1070,6 @@ private fun OfflineEpisodeDownloadCard(
                         },
                         lineHeight = 15.sp
                     )
-                    if (isWatched) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = CrunchyTeal.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, CrunchyTeal.copy(alpha = 0.6f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = CrunchyTeal,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "Watched",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = CrunchyTeal
-                                )
-                            }
-                        }
-                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

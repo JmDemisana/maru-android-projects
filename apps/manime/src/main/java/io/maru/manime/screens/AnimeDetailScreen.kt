@@ -1286,7 +1286,7 @@ fun AnimeDetailScreen(
                             val downloadStatus = when {
                                 offlineActionPending -> "Finding download source…"
                                 offlineEntry == null -> null
-                                offlineEntry.isCompleted -> "Downloaded • Ready offline"
+                                offlineEntry.isCompleted -> null
                                 offlineEntry.failure != null -> offlineEntry.failure
                                 !offlineEntry.statusText.isNullOrBlank() -> offlineEntry.statusText
                                 offlineEntry.progressPercent == 0 -> "Preparing download…"
@@ -1362,7 +1362,7 @@ fun AnimeDetailScreen(
                                             text = "S${streamEp.seasonNumber} E$episodeNum  •  ${if (hasAnyDub) "Dub | Sub" else "Subtitled"}",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isWatched) CrunchyTeal else CrunchyOrange
+                                            color = CrunchyOrange
                                         )
 
                                         Text(
