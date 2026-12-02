@@ -1500,20 +1500,21 @@ fun AnimeDetailScreen(
                                     .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
                                     .clickable { if (activePlayingEp == null) activePlayingEp = streamEp }
                             ) {
-                                Column(
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.Top
+                                    // Left Column: Thumbnail + compact Download / Cast pills flush below
+                                    Column(
+                                        modifier = Modifier.width(132.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .width(132.dp)
+                                                .fillMaxWidth()
                                                 .aspectRatio(16f / 9f)
                                                 .clip(RoundedCornerShape(4.dp))
                                                 .background(CrunchyCardBg),
@@ -1559,46 +1560,8 @@ fun AnimeDetailScreen(
                                             }
                                         }
 
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = "S${streamEp.seasonNumber} E$episodeNum  •  ${if (hasAnyDub) "Dub | Sub" else "Subtitled"}",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = CrunchyOrange
-                                            )
-
-                                            Text(
-                                                text = displayTitle,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                lineHeight = 18.sp
-                                            )
-
-                                            if (!isTv && downloadStatus != null) {
-                                                Text(
-                                                    text = downloadStatus,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = when {
-                                                        offlineEntry?.isCompleted == true -> CrunchyTeal
-                                                        offlineEntry?.failure != null -> Color(0xFFFF8A80)
-                                                        else -> CrunchyOrange
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    if (!isTv) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
+                                        if (!isTv) {
+                                            val showCastPill = offlineEntry?.isCompleted == true && onCastOffline != null
                                             val dlBorder = when {
                                                 offlineEntry?.isCompleted == true -> CrunchyTeal.copy(alpha = 0.7f)
                                                 offlineEntry?.failure != null -> Color(0xFFFF8A80).copy(alpha = 0.7f)
@@ -1610,136 +1573,185 @@ fun AnimeDetailScreen(
                                                 isActivelyDownloading -> CrunchyOrange.copy(alpha = 0.12f)
                                                 else -> CrunchyCardBg
                                             }
-                                            Surface(
-                                                onClick = {
-                                                    if (!offlineActionPending) {
-                                                        onOfflineAction(streamEp, displayTitle, offlineEntry, if (hasAnyDub) selectedAudioMode else "SUB")
-                                                    }
-                                                },
-                                                enabled = !offlineActionPending,
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = dlBg,
-                                                border = BorderStroke(1.dp, dlBorder),
-                                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 14.dp)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    when {
-                                                        offlineActionPending -> CircularProgressIndicator(
-                                                            color = CrunchyOrange,
-                                                            strokeWidth = 1.8.dp,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                        offlineEntry?.isCompleted == true -> Icon(
-                                                            Icons.Default.DownloadDone,
-                                                            contentDescription = null,
-                                                            tint = CrunchyTeal,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                        offlineEntry?.failure != null -> Icon(
-                                                            Icons.Default.Refresh,
-                                                            contentDescription = null,
-                                                            tint = CrunchyOrange,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                        offlineEntry != null -> Icon(
-                                                            Icons.Default.Close,
-                                                            contentDescription = null,
-                                                            tint = CrunchyOrange,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                        else -> Icon(
-                                                            Icons.Default.Download,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = when {
-                                                            offlineActionPending -> "Finding…"
-                                                            offlineEntry?.isCompleted == true -> "Remove"
-                                                            offlineEntry?.failure != null -> "Retry"
-                                                            offlineEntry != null -> "Cancel"
-                                                            else -> "Download"
-                                                        },
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = when {
-                                                            offlineEntry?.isCompleted == true -> CrunchyTeal
-                                                            offlineEntry != null || offlineActionPending -> CrunchyOrange
-                                                            else -> Color.White
-                                                        }
-                                                    )
-                                                }
-                                            }
-
-                                            if (offlineEntry?.isCompleted == true && onCastOffline != null) {
-                                                val isEpCasting = activeCastKey == "anime:${offlineEntry.mediaId}:e${offlineEntry.episodeNumber}"
                                                 Surface(
-                                                    onClick = { onCastOffline(offlineEntry) },
+                                                    onClick = {
+                                                        if (!offlineActionPending) {
+                                                            onOfflineAction(streamEp, displayTitle, offlineEntry, if (hasAnyDub) selectedAudioMode else "SUB")
+                                                        }
+                                                    },
+                                                    enabled = !offlineActionPending,
                                                     shape = RoundedCornerShape(14.dp),
-                                                    color = if (isEpCasting) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
-                                                    border = BorderStroke(1.dp, if (isEpCasting) CrunchyOrange else CrunchyBorder),
-                                                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 14.dp)
+                                                    color = dlBg,
+                                                    border = BorderStroke(1.dp, dlBorder),
+                                                    modifier = (if (showCastPill) Modifier.width(36.dp) else Modifier.fillMaxWidth())
+                                                        .height(28.dp)
+                                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 14.dp)
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        modifier = Modifier.padding(horizontal = if (showCastPill) 0.dp else 8.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                                                     ) {
-                                                        Icon(
-                                                            imageVector = if (isEpCasting) Icons.Default.CastConnected else Icons.Default.Cast,
-                                                            contentDescription = null,
-                                                            tint = if (isEpCasting) CrunchyOrange else Color.White,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                        Text(
-                                                            text = if (isEpCasting) "Casting" else "Cast",
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (isEpCasting) CrunchyOrange else Color.White
-                                                        )
+                                                        when {
+                                                            offlineActionPending -> CircularProgressIndicator(
+                                                                color = CrunchyOrange,
+                                                                strokeWidth = 1.8.dp,
+                                                                modifier = Modifier.size(13.dp)
+                                                            )
+                                                            offlineEntry?.isCompleted == true -> Icon(
+                                                                Icons.Default.DownloadDone,
+                                                                contentDescription = "Remove download",
+                                                                tint = CrunchyTeal,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            offlineEntry?.failure != null -> Icon(
+                                                                Icons.Default.Refresh,
+                                                                contentDescription = "Retry download",
+                                                                tint = CrunchyOrange,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            offlineEntry != null -> Icon(
+                                                                Icons.Default.Close,
+                                                                contentDescription = "Cancel download",
+                                                                tint = CrunchyOrange,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            else -> Icon(
+                                                                Icons.Default.Download,
+                                                                contentDescription = "Download",
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                        if (!showCastPill) {
+                                                            Text(
+                                                                text = when {
+                                                                    offlineActionPending -> "Finding…"
+                                                                    offlineEntry?.isCompleted == true -> "Remove"
+                                                                    offlineEntry?.failure != null -> "Retry"
+                                                                    offlineEntry != null -> "Cancel"
+                                                                    else -> "Download"
+                                                                },
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                color = when {
+                                                                    offlineEntry?.isCompleted == true -> CrunchyTeal
+                                                                    offlineEntry != null || offlineActionPending -> CrunchyOrange
+                                                                    else -> Color.White
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                if (showCastPill && offlineEntry != null && onCastOffline != null) {
+                                                    val isEpCasting = activeCastKey == "anime:${offlineEntry.mediaId}:e${offlineEntry.episodeNumber}"
+                                                    Surface(
+                                                        onClick = { onCastOffline(offlineEntry) },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = if (isEpCasting) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
+                                                        border = BorderStroke(1.dp, if (isEpCasting) CrunchyOrange else CrunchyBorder),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(28.dp)
+                                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 14.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (isEpCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                                                contentDescription = null,
+                                                                tint = if (isEpCasting) CrunchyOrange else Color.White,
+                                                                modifier = Modifier.size(13.dp)
+                                                            )
+                                                            Text(
+                                                                text = if (isEpCasting) "Casting" else "Cast",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                color = if (isEpCasting) CrunchyOrange else Color.White
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
 
-                                    if (!isTv && isActivelyDownloading) {
-                                        val pct = offlineEntry?.progressPercent ?: 0
-                                        if (pct > 0) {
-                                            LinearProgressIndicator(
-                                                progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(3.dp)
-                                                    .clip(RoundedCornerShape(2.dp)),
-                                                color = CrunchyOrange,
-                                                trackColor = CrunchyBorder
-                                            )
-                                        } else {
-                                            LinearProgressIndicator(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(3.dp)
-                                                    .clip(RoundedCornerShape(2.dp)),
-                                                color = CrunchyOrange,
-                                                trackColor = CrunchyBorder
+                                    // Right Column: Meta, Title, Full Description, Storage & Live Download Bar
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "S${streamEp.seasonNumber} E$episodeNum  •  ${if (hasAnyDub) "Dub | Sub" else "Subtitled"}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CrunchyOrange
+                                        )
+
+                                        Text(
+                                            text = displayTitle,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            lineHeight = 18.sp
+                                        )
+
+                                        if (!streamEp.overview.isNullOrBlank()) {
+                                            Text(
+                                                text = streamEp.overview,
+                                                fontSize = 12.sp,
+                                                color = MaruTextMuted,
+                                                lineHeight = 16.5.sp
                                             )
                                         }
-                                    }
 
-                                    if (!streamEp.overview.isNullOrBlank()) {
-                                        Text(
-                                            text = streamEp.overview,
-                                            fontSize = 12.sp,
-                                            color = MaruTextMuted,
-                                            lineHeight = 17.sp
-                                        )
+                                        if (!isTv && downloadStatus != null) {
+                                            Text(
+                                                text = downloadStatus,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = when {
+                                                    offlineEntry?.isCompleted == true -> CrunchyTeal
+                                                    offlineEntry?.failure != null -> Color(0xFFFF8A80)
+                                                    else -> CrunchyOrange
+                                                }
+                                            )
+                                        }
+
+                                        if (!isTv && isActivelyDownloading) {
+                                            val pct = offlineEntry?.progressPercent ?: 0
+                                            if (pct > 0) {
+                                                LinearProgressIndicator(
+                                                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(3.dp)
+                                                        .clip(RoundedCornerShape(2.dp)),
+                                                    color = CrunchyOrange,
+                                                    trackColor = CrunchyBorder
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(3.dp)
+                                                        .clip(RoundedCornerShape(2.dp)),
+                                                    color = CrunchyOrange,
+                                                    trackColor = CrunchyBorder
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 HorizontalDivider(color = Color(0xFF15161B), thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
