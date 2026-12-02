@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -828,6 +829,7 @@ internal fun MoviesMyListScreen(
     activeCastKey: String? = null,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
     val visibleCategories = remember(isTv) {
@@ -846,9 +848,18 @@ internal fun MoviesMyListScreen(
     var selectedCategory by rememberSaveable {
         mutableStateOf(if (isTv) MoviesLibraryCategory.WATCHING else MoviesLibraryCategory.DOWNLOADS)
     }
-    LaunchedEffect(isTv) {
+    val tabListState = rememberLazyListState()
+    val pagerState = rememberPagerState(
+        initialPage = visibleCategories.indexOf(selectedCategory).coerceAtLeast(0),
+        pageCount = { visibleCategories.size.coerceAtLeast(1) },
+    )
+    LaunchedEffect(visibleCategories, isTv) {
         if (isTv && selectedCategory == MoviesLibraryCategory.DOWNLOADS) {
             selectedCategory = MoviesLibraryCategory.WATCHING
+        }
+        val targetIdx = visibleCategories.indexOf(selectedCategory)
+        if (targetIdx >= 0 && !pagerState.isScrollInProgress && pagerState.currentPage != targetIdx) {
+            pagerState.scrollToPage(targetIdx)
         }
     }
     var selectedOfflineSeriesImdb by rememberSaveable { mutableStateOf<String?>(null) }
@@ -856,6 +867,23 @@ internal fun MoviesMyListScreen(
     var sortOption by rememberSaveable {
         val savedName = MoviesPreferences.myListsSortOption(context)
         mutableStateOf(runCatching { PosterSort.valueOf(savedName) }.getOrDefault(PosterSort.ADDED))
+    }
+
+    LaunchedEffect(pagerState, visibleCategories) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val cat = visibleCategories.getOrNull(page) ?: return@collect
+            if (selectedCategory != cat) {
+                selectedCategory = cat
+                if (cat != MoviesLibraryCategory.DOWNLOADS) selectedOfflineSeriesImdb = null
+            }
+        }
+    }
+    val visualSelectedCategory = visibleCategories.getOrNull(pagerState.targetPage) ?: selectedCategory
+    LaunchedEffect(pagerState.targetPage, visibleCategories.size) {
+        val idx = pagerState.targetPage
+        if (idx in visibleCategories.indices) {
+            tabListState.animateScrollToItem((idx - 1).coerceAtLeast(0))
+        }
     }
 
     val watched = remember(history) { history.filter(WatchProgress::completed).distinctBy(WatchProgress::title) }
@@ -880,7 +908,7 @@ internal fun MoviesMyListScreen(
         MoviesLibraryCategory.DROPPED -> droppedRefs.size
     }
 
-    val activeRefs = when (selectedCategory) {
+    fun refsFor(cat: MoviesLibraryCategory): List<TitleRef> = when (cat) {
         MoviesLibraryCategory.DOWNLOADS -> emptyList()
         MoviesLibraryCategory.WATCHING -> watchingRefs
         MoviesLibraryCategory.PLAN -> plannedRefs
@@ -889,18 +917,15 @@ internal fun MoviesMyListScreen(
         MoviesLibraryCategory.DROPPED -> droppedRefs
     }
 
-    val orderMap = when (selectedCategory) {
+    fun orderMapFor(cat: MoviesLibraryCategory): Map<TitleRef, Long> = when (cat) {
         MoviesLibraryCategory.WATCHING -> recent.associate { it.title to it.updated } + savedOrder
         MoviesLibraryCategory.COMPLETED -> watched.associate { it.title to it.updated }
         else -> savedOrder
     }
 
-    var resolvedTitles by remember(activeRefs) { mutableStateOf<List<MovieTitle>?>(null) }
-    LaunchedEffect(activeRefs) {
-        resolvedTitles = if (activeRefs.isEmpty()) emptyList() else catalog.resolve(activeRefs)
-    }
+    val resolvedByCategory = remember { mutableStateMapOf<MoviesLibraryCategory, List<MovieTitle>>() }
 
-    BackHandler(selectedCategory == MoviesLibraryCategory.DOWNLOADS && selectedOfflineSeriesImdb != null) {
+    BackHandler(visualSelectedCategory == MoviesLibraryCategory.DOWNLOADS && selectedOfflineSeriesImdb != null) {
         selectedOfflineSeriesImdb = null
     }
 
@@ -909,18 +934,18 @@ internal fun MoviesMyListScreen(
             .fillMaxSize()
             .background(NetflixBlack),
     ) {
-        // Single-line scrolling category strip with Downloads FIRST (exact parity with Nanami Anime!)
-        Row(
+        // Single-line scrolling category strip with Downloads FIRST (auto-scrolls with HorizontalPager swipes!)
+        LazyRow(
+            state = tabListState,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(NetflixBlack)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
                 .selectableGroup(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            visibleCategories.forEach { cat ->
-                val isSelected = selectedCategory == cat
+            itemsIndexed(visibleCategories, key = { _, cat -> cat.name }) { index, cat ->
+                val isSelected = visualSelectedCategory == cat
                 val count = countFor(cat)
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) Color.White else NetflixTextMuted,
@@ -943,6 +968,7 @@ internal fun MoviesMyListScreen(
                         .selectable(selected = isSelected, role = Role.Tab) {
                             selectedCategory = cat
                             selectedOfflineSeriesImdb = null
+                            scope.launch { pagerState.animateScrollToPage(index) }
                         }
                         .padding(top = 8.dp),
                 ) {
@@ -1018,34 +1044,38 @@ internal fun MoviesMyListScreen(
             HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
         }
 
-        AnimatedContent(
-            targetState = selectedCategory to selectedOfflineSeriesImdb,
-            transitionSpec = {
-                (fadeIn(tween(190)) + scaleIn(tween(190), initialScale = 0.985f)) togetherWith fadeOut(tween(130))
-            },
-            label = "movies_my_list_body",
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            key = { page -> visibleCategories.getOrNull(page)?.name ?: page },
             modifier = Modifier.fillMaxSize(),
-        ) { (activeCat, drilldownImdb) ->
+        ) { page ->
+            val activeCat = visibleCategories.getOrNull(page) ?: return@HorizontalPager
             if (activeCat == MoviesLibraryCategory.DOWNLOADS && !isTv) {
                 MoviesDownloadsVaultTab(
                     downloads = visibleDownloads,
                     history = history,
                     watchedRefs = watchedRefs,
-                    selectedSeriesImdb = drilldownImdb,
-                    onSelectSeriesImdb = { selectedOfflineSeriesImdb = it },
                     onOpenTitle = open,
-                    onPlayOffline = playOffline,
-                    onCastOffline = onCastOffline,
-                    activeCastKey = activeCastKey,
                 )
             } else {
-                val baseTitles = resolvedTitles.orEmpty().visible(hideMature)
+                val pageRefs = refsFor(activeCat)
+                val pageOrderMap = orderMapFor(activeCat)
+                LaunchedEffect(activeCat, pageRefs) {
+                    if (pageRefs.isEmpty()) {
+                        resolvedByCategory[activeCat] = emptyList()
+                    } else {
+                        resolvedByCategory[activeCat] = catalog.resolve(pageRefs)
+                    }
+                }
+                val pageResolved = resolvedByCategory[activeCat]
+                val baseTitles = pageResolved.orEmpty().visible(hideMature)
                     .filter { kindFilter == null || it.kind == kindFilter }
-                val sortedList = remember(baseTitles, sortOption, orderMap, ratings) {
-                    sortOption.sort(baseTitles, orderMap, ratings)
+                val sortedList = remember(baseTitles, sortOption, pageOrderMap, ratings) {
+                    sortOption.sort(baseTitles, pageOrderMap, ratings)
                 }
 
-                if (resolvedTitles == null && activeRefs.isNotEmpty()) {
+                if (pageResolved == null && pageRefs.isNotEmpty()) {
                     Loading()
                 } else {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -1136,7 +1166,7 @@ internal fun MoviesMyListScreen(
                             PosterGrid(
                                 titles = sortedList,
                                 ratings = ratings,
-                                watchedRefs = watchedRefs,
+                                watchedRefs = if (activeCat == MoviesLibraryCategory.COMPLETED) emptySet() else watchedRefs,
                                 open = open,
                             )
                         }
@@ -1181,19 +1211,12 @@ private fun MoviesDownloadsVaultTab(
     downloads: List<MovieDownload>,
     history: List<WatchProgress>,
     watchedRefs: Set<TitleRef>,
-    selectedSeriesImdb: String?,
-    onSelectSeriesImdb: (String?) -> Unit,
     onOpenTitle: (MovieTitle) -> Unit,
-    onPlayOffline: (MovieTitle, MovieEpisode?, File) -> Unit,
-    onCastOffline: (MovieDownload) -> Unit,
-    activeCastKey: String?,
 ) {
     val context = LocalContext.current
     val formFactor = rememberDeviceFormFactor()
     val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 124.dp else 156.dp
-    val scope = rememberCoroutineScope()
     val vault = MoviesDownloadVault
-    var deleteCandidate by remember { mutableStateOf<MovieDownload?>(null) }
 
     fun isDownloadWatched(item: MovieDownload): Boolean {
         return if (item.episode == null) {
@@ -1208,16 +1231,6 @@ private fun MoviesDownloadsVaultTab(
                     it.completed
             }
         }
-    }
-
-    fun resumeFractionFor(item: MovieDownload): Float? {
-        val prog = history.firstOrNull {
-            it.title == item.title.ref &&
-                it.season == item.episode?.season &&
-                it.episode == item.episode?.episode &&
-                it.canResume && it.duration > 0L
-        } ?: return null
-        return (prog.position.toFloat() / prog.duration).coerceIn(0.03f, 0.99f)
     }
 
     if (downloads.isEmpty()) {
@@ -1245,167 +1258,58 @@ private fun MoviesDownloadsVaultTab(
         return
     }
 
-    val seriesDownloads = remember(downloads, selectedSeriesImdb) {
-        downloads.filter { it.title.imdbId == selectedSeriesImdb }
-            .sortedWith(compareBy({ it.episode?.season ?: 0 }, { it.episode?.episode ?: 0 }))
+    val grouped = remember(downloads) {
+        downloads.groupBy { it.title.imdbId }.values
+            .sortedByDescending { group -> group.maxOf { it.requestedAt } }
+    }
+    val totalBytes = remember(downloads) {
+        downloads.filter { it.state == MovieDownloadState.COMPLETE }.sumOf { it.progress?.total ?: 0L }
     }
 
-    if (selectedSeriesImdb != null && seriesDownloads.isNotEmpty()) {
-        val parentTitle = seriesDownloads.first().title
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = { onSelectSeriesImdb(null) },
-                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(posterMinSize),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = PagePadding, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MoviesCastInfoNoticeCard()
+                if (totalBytes > 0L) {
+                    Text(
+                        text = "${downloads.count { it.state == MovieDownloadState.COMPLETE }} downloaded • ${Formatter.formatFileSize(context, totalBytes)}",
+                        fontSize = 12.sp,
+                        color = NetflixTextMuted,
+                    )
                 }
-                Text(
-                    text = parentTitle.title,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onOpenTitle(parentTitle) },
+            }
+        }
+        items(grouped, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
+            val first = group.first()
+            val readyCount = group.count { it.state == MovieDownloadState.COMPLETE }
+            val activeCount = group.count { it.isActive }
+            val watchedCount = group.count(::isDownloadWatched)
+            val allWatched = readyCount > 0 && watchedCount >= group.size && activeCount == 0
+            val isSingleMovie = group.size == 1 && first.title.kind == MovieKind.MOVIE
+            val subLabel = when {
+                isSingleMovie && activeCount > 0 -> first.message ?: "Downloading…"
+                isSingleMovie && first.state == MovieDownloadState.FAILED -> "Download failed"
+                isSingleMovie -> first.progress?.total?.let { Formatter.formatFileSize(context, it) } ?: "Ready offline"
+                activeCount > 0 -> "$readyCount/${group.size} Ready • Downloading…"
+                !allWatched && watchedCount > 0 -> "${group.size} Saved • $watchedCount/${group.size} Watched"
+                group.size == 1 -> "1 Episode Saved"
+                else -> "${group.size} Episodes Saved"
+            }
+            Box(modifier = Modifier.animateItem()) {
+                NetflixPosterCard(
+                    title = first.title,
+                    watched = allWatched,
+                    subtitleOverride = subLabel,
+                    onClick = { onOpenTitle(vault.cachedTitle(first.title.imdbId) ?: first.title) },
                 )
-                TextButton(onClick = { onOpenTitle(parentTitle) }) {
-                    Text("Title Info", color = NetflixRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                }
-            }
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = PagePadding, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item(key = "dl_series_cast_notice") {
-                    MoviesCastInfoNoticeCard()
-                }
-                items(seriesDownloads, key = MovieDownload::key) { item ->
-                    val watched = isDownloadWatched(item)
-                    val resumeFrac = if (watched) null else resumeFractionFor(item)
-                    VaultDownloadCard(
-                        item = item,
-                        isActiveCast = activeCastKey == item.key,
-                        isWatched = watched,
-                        resumeFraction = resumeFrac,
-                        onPlay = {
-                            val file = vault.completedFile(context, item)
-                            if (file != null) {
-                                val savedEps = seriesDownloads
-                                    .filter { it.state == MovieDownloadState.COMPLETE }
-                                    .mapNotNull(MovieDownload::episode)
-                                val targetTitle = if (item.episode != null) item.title.copy(episodes = savedEps) else item.title
-                                onPlayOffline(targetTitle, item.episode, file)
-                            } else {
-                                scope.launch {
-                                    vault.markMissing(context, item)
-                                    Toast.makeText(context, "Saved file missing; tap Retry to download again.", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        onCast = { onCastOffline(item) },
-                        onCancel = { scope.launch { runCatching { vault.cancel(context, item.key) } } },
-                        onRetry = { scope.launch { runCatching { vault.retry(context, item) } } },
-                        onDelete = { deleteCandidate = item },
-                    )
-                }
             }
         }
-    } else {
-        val grouped = remember(downloads) {
-            downloads.groupBy { it.title.imdbId }.values
-                .sortedByDescending { group -> group.maxOf { it.requestedAt } }
-        }
-        val totalBytes = remember(downloads) {
-            downloads.filter { it.state == MovieDownloadState.COMPLETE }.sumOf { it.progress?.total ?: 0L }
-        }
-
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(posterMinSize),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = PagePadding, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MoviesCastInfoNoticeCard()
-                    if (totalBytes > 0L) {
-                        Text(
-                            text = "${downloads.count { it.state == MovieDownloadState.COMPLETE }} downloaded • ${Formatter.formatFileSize(context, totalBytes)}",
-                            fontSize = 12.sp,
-                            color = NetflixTextMuted,
-                        )
-                    }
-                }
-            }
-            items(grouped, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
-                val first = group.first()
-                val readyCount = group.count { it.state == MovieDownloadState.COMPLETE }
-                val activeCount = group.count { it.isActive }
-                val watchedCount = group.count(::isDownloadWatched)
-                val allWatched = readyCount > 0 && watchedCount >= group.size && activeCount == 0
-                val isSingleMovie = group.size == 1 && first.title.kind == MovieKind.MOVIE
-                val subLabel = when {
-                    isSingleMovie && activeCount > 0 -> first.message ?: "Downloading…"
-                    isSingleMovie && first.state == MovieDownloadState.FAILED -> "Download failed"
-                    isSingleMovie && allWatched -> first.progress?.total?.let { "Watched • ${Formatter.formatFileSize(context, it)}" } ?: "Watched"
-                    isSingleMovie -> first.progress?.total?.let { "Downloaded • ${Formatter.formatFileSize(context, it)}" } ?: "Downloaded"
-                    activeCount > 0 -> "$readyCount/${group.size} Ready • Downloading…"
-                    allWatched -> "${group.size} ${if (group.size == 1) "Ep" else "Eps"} • Watched"
-                    watchedCount > 0 -> "${group.size} Saved • $watchedCount/${group.size} Watched"
-                    group.size == 1 -> "1 Episode Saved"
-                    else -> "${group.size} Episodes Saved"
-                }
-                Box(modifier = Modifier.animateItem()) {
-                    NetflixPosterCard(
-                        title = first.title,
-                        watched = allWatched,
-                        subtitleOverride = subLabel,
-                        onClick = { onSelectSeriesImdb(first.title.imdbId) },
-                    )
-                }
-            }
-        }
-    }
-
-    deleteCandidate?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteCandidate = null },
-            containerColor = NetflixSurface,
-            title = { Text(if (target.state == MovieDownloadState.COMPLETE) "Delete Download?" else "Remove From Queue?", color = Color.White) },
-            text = { Text(target.episode?.let { "${target.title.title} • ${target.label}" } ?: target.title.title, color = NetflixTextMuted) },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleteCandidate = null
-                    scope.launch {
-                        runCatching { vault.delete(context, target) }
-                            .onSuccess {
-                                if (seriesDownloads.size <= 1) onSelectSeriesImdb(null)
-                            }
-                            .onFailure { err ->
-                                Toast.makeText(
-                                    context,
-                                    err.message ?: "Couldn't remove this download.",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                    }
-                }) { Text("Remove", color = NetflixRed, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteCandidate = null }) { Text("Keep", color = Color.White) }
-            },
-        )
     }
 }
 
@@ -1428,7 +1332,7 @@ private fun VaultDownloadCard(
 
     NetflixCard(
         modifier = Modifier.fillMaxWidth(),
-        border = if (isWatched) NetflixMatchGreen.copy(alpha = 0.55f) else NetflixBorder,
+        border = NetflixBorder,
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
@@ -1510,7 +1414,7 @@ private fun VaultDownloadCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val statusText = when (item.state) {
-                        MovieDownloadState.COMPLETE -> item.progress?.total?.let { "Downloaded • ${Formatter.formatFileSize(context, it)}" } ?: "Downloaded"
+                        MovieDownloadState.COMPLETE -> item.progress?.total?.let { Formatter.formatFileSize(context, it) } ?: "Ready offline"
                         MovieDownloadState.QUEUED -> "Queued for download"
                         MovieDownloadState.DOWNLOADING -> item.message ?: "Downloading ${(rawPct * 100).toInt()}%"
                         MovieDownloadState.FAILED -> item.message ?: "Download failed"
@@ -1525,32 +1429,6 @@ private fun VaultDownloadCard(
                             else -> NetflixRed
                         },
                     )
-                    if (isWatched) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = NetflixMatchGreen.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, NetflixMatchGreen.copy(alpha = 0.6f)),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = NetflixMatchGreen,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = "Watched",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = NetflixMatchGreen,
-                                )
-                            }
-                        }
-                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

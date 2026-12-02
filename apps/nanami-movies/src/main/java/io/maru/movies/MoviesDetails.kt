@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -73,7 +74,13 @@ internal fun MovieDetails(
     onRate: ((MovieTitle, Int) -> Unit)? = null,
     watchStatus: MovieWatchStatus? = null,
     onWatchStatus: ((MovieTitle, MovieWatchStatus?) -> Unit)? = null,
+    onCastOffline: ((MovieDownload) -> Unit)? = null,
+    activeCastKey: String? = null,
+    onDeleteDownload: ((MovieDownload) -> Unit)? = null,
+    onCancelDownload: ((MovieDownload) -> Unit)? = null,
+    onRetryDownload: ((MovieDownload) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
     val relatedCols = if (formFactor == NanamiDeviceFormFactor.PHONE) 3 else 5
@@ -81,6 +88,7 @@ internal fun MovieDetails(
     var retry by remember(preview.ref) { mutableIntStateOf(0) }
     var chosenSeason by rememberSaveable(preview.ref.key) { mutableStateOf<Int?>(null) }
     var downloadDialog by remember { mutableStateOf(false) }
+    var deleteDownloadCandidate by remember { mutableStateOf<MovieDownload?>(null) }
     var ratingDialog by remember(preview.ref) { mutableStateOf(false) }
     var listMenu by remember(preview.ref) { mutableStateOf(false) }
     var expandedOverview by rememberSaveable(preview.ref.key) { mutableStateOf(false) }
@@ -91,15 +99,47 @@ internal fun MovieDetails(
     var hasEnglishAudio by remember(preview.ref) { mutableStateOf<Boolean?>(null) }
     val uriHandler = LocalUriHandler.current
 
+    val allVaultDownloads by MoviesDownloadVault.items.collectAsState()
+    val titleDownloads = remember(allVaultDownloads, preview.imdbId) {
+        allVaultDownloads.filter { it.title.imdbId == preview.imdbId }
+    }
+    val offlineFallbackTitle = remember(preview, titleDownloads) {
+        val cached = MoviesDownloadVault.cachedTitle(preview.imdbId)
+        if (cached == null) preview
+        else preview.copy(
+            poster = preview.poster ?: cached.poster,
+            backdrop = preview.backdrop ?: cached.backdrop,
+            year = preview.year ?: cached.year,
+            runtime = preview.runtime ?: cached.runtime,
+            overview = preview.overview?.takeIf(String::isNotBlank) ?: cached.overview,
+            genres = preview.genres.ifEmpty { cached.genres },
+            episodes = preview.episodes.ifEmpty { cached.episodes },
+            logo = preview.logo ?: cached.logo,
+            rating = preview.rating ?: cached.rating,
+            certification = preview.certification ?: cached.certification,
+            cast = preview.cast.ifEmpty { cached.cast },
+            directors = preview.directors.ifEmpty { cached.directors },
+            writers = preview.writers.ifEmpty { cached.writers },
+            status = preview.status ?: cached.status,
+        )
+    }
+
     LaunchedEffect(preview.ref, retry) {
         details = null
         details = attempt { catalog.details(preview.kind, preview.imdbId) }
     }
 
     val verified = details?.getOrNull()
-    val title = verified ?: preview
+    val title = verified ?: offlineFallbackTitle
     val blocked = hideMature && title.isMature
     val advisory = remember(title) { deriveMovieAdvisory(title) }
+
+    LaunchedEffect(verified?.ref, titleDownloads.isNotEmpty()) {
+        val full = verified ?: return@LaunchedEffect
+        if (titleDownloads.isNotEmpty()) {
+            MoviesDownloadVault.refreshMetadata(context, full)
+        }
+    }
 
     LaunchedEffect(verified?.ref) {
         val target = verified ?: return@LaunchedEffect
@@ -116,19 +156,30 @@ internal fun MovieDetails(
     else titleHistory.filter(WatchProgress::canResume).maxByOrNull(WatchProgress::updated)
 
     val resumeEpisode = title.episodes.firstOrNull {
-        it.season == resume?.season && it.episode == resume?.episode && it.available
+        it.season == resume?.season && it.episode == resume?.episode && (it.available || isDownloaded(title, it))
     }
     val firstEpisode = resumeEpisode ?: title.episodes.firstOrNull {
-        it.season > 0 && it.available && progressFor(it)?.completed != true
-    } ?: title.episodes.firstOrNull { it.season > 0 && it.available } ?: title.episodes.firstOrNull { it.available }
+        it.season > 0 && (it.available || isDownloaded(title, it)) && progressFor(it)?.completed != true
+    } ?: title.episodes.firstOrNull { it.season > 0 && (it.available || isDownloaded(title, it)) }
+        ?: title.episodes.firstOrNull { it.available || isDownloaded(title, it) }
 
     val activeSeason = chosenSeason ?: firstEpisode?.season ?: seasons.firstOrNull()
     val episodes = title.episodes.filter { it.season == activeSeason }
-    val allVaultDownloads by MoviesDownloadVault.items.collectAsState()
-    val activeDownloadKeys = remember(allVaultDownloads) {
-        allVaultDownloads.filter { it.isActive }.mapTo(mutableSetOf()) { it.key }
+    val activeDownloadKeys = remember(titleDownloads) {
+        titleDownloads.filter { it.isActive }.mapTo(mutableSetOf()) { it.key }
     }
-    val canPlay = verified != null && !blocked && (title.kind == MovieKind.MOVIE && title.available || firstEpisode != null)
+    val movieDownload = remember(titleDownloads, title.kind) {
+        if (title.kind == MovieKind.MOVIE) titleDownloads.firstOrNull { it.episode == null } else null
+    }
+    val hasOfflinePlayable = if (title.kind == MovieKind.MOVIE) {
+        movieDownload?.state == MovieDownloadState.COMPLETE && isDownloaded(title, null)
+    } else {
+        firstEpisode != null && isDownloaded(title, firstEpisode)
+    }
+    val canPlay = !blocked && (
+        (verified != null && (title.kind == MovieKind.MOVIE && title.available || firstEpisode != null)) ||
+            hasOfflinePlayable
+        )
     val downloadableEpisodes = episodes.filter {
         it.available &&
             !isDownloaded(title, it) &&
@@ -154,6 +205,30 @@ internal fun MovieDetails(
                 .filterNot { it.ref == title.ref }
                 .take(20)
         }.getOrDefault(emptyList())
+    }
+
+    deleteDownloadCandidate?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteDownloadCandidate = null },
+            containerColor = NetflixSurface,
+            title = { Text("Delete Download?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    target.episode?.let { "${target.title.title} • S${it.season}:E${it.episode} ${it.title}" } ?: target.title.title,
+                    color = NetflixTextMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val removing = target
+                    deleteDownloadCandidate = null
+                    onDeleteDownload?.invoke(removing)
+                }) { Text("Remove", color = NetflixRed, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteDownloadCandidate = null }) { Text("Keep", color = Color.White) }
+            },
+        )
     }
 
     if (downloadDialog && onDownload != null) {
@@ -304,29 +379,15 @@ internal fun MovieDetails(
                                 }
                             }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                title.rating?.takeIf { it > 0 }?.let { score ->
-                                    val match = (score * 10).toInt().coerceIn(75, 99)
-                                    Text(
-                                        text = "$match% Match",
-                                        color = NetflixMatchGreen,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.5.sp,
-                                    )
-                                }
-                                if (metaParts.isNotEmpty()) {
-                                    Text(
-                                        text = metaParts.joinToString("  •  "),
-                                        color = Color(0xFFD5D7E0),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                            if (metaParts.isNotEmpty()) {
+                                Text(
+                                    text = metaParts.joinToString("  •  "),
+                                    color = Color(0xFFD5D7E0),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
 
                             NetflixAdvisoryRow(advisory = advisory, compact = true)
@@ -368,7 +429,7 @@ internal fun MovieDetails(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = when {
-                                details == null -> "Loading…"
+                                details == null && !canPlay -> "Loading…"
                                 resume != null && resumeEpisode != null -> "Resume S${resumeEpisode.season}:E${resumeEpisode.episode}"
                                 resume != null -> "Resume"
                                 firstEpisode != null -> "Play S${firstEpisode.season}:E${firstEpisode.episode}"
@@ -381,46 +442,101 @@ internal fun MovieDetails(
                         )
                     }
 
-                    if (!isTv && verified != null && onDownload != null) {
+                    if (!isTv && (verified != null || titleDownloads.isNotEmpty()) && onDownload != null) {
                         val movieDownloaded = title.kind == MovieKind.MOVIE && isDownloaded(title, null)
-                        val dlEnabled = if (title.kind == MovieKind.MOVIE) canPlay && !movieDownloaded else downloadableEpisodes.isNotEmpty()
-                        Button(
-                            onClick = {
-                                if (title.kind == MovieKind.MOVIE) onDownload(title, listOf(null))
-                                else downloadDialog = true
-                            },
-                            enabled = dlEnabled,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NetflixElevated,
-                                contentColor = Color.White,
-                                disabledContainerColor = NetflixCardBg,
-                                disabledContentColor = NetflixTextMuted,
-                            ),
-                            shape = RoundedCornerShape(5.dp),
+                        val movieActive = title.kind == MovieKind.MOVIE && movieDownload?.isActive == true
+                        val movieFailed = title.kind == MovieKind.MOVIE && movieDownload?.state == MovieDownloadState.FAILED
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = if (movieDownloaded) Icons.Default.Check else Icons.Outlined.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = when {
-                                    movieDownloaded -> "Downloaded"
-                                    title.kind == MovieKind.MOVIE -> "Download"
-                                    downloadableEpisodes.isEmpty() && activeUnwatchedDownloads > 0 ->
-                                        "Downloading Unwatched ($activeUnwatchedDownloads active)…"
-                                    downloadableEpisodes.isNotEmpty() && activeUnwatchedDownloads > 0 ->
-                                        "Download Unwatched (${downloadableEpisodes.size} left • $activeUnwatchedDownloads active)"
-                                    downloadableEpisodes.isNotEmpty() -> "Download Unwatched (${downloadableEpisodes.size})"
-                                    else -> "Season Downloaded"
+                            val dlEnabled = when {
+                                title.kind == MovieKind.MOVIE && movieDownloaded -> onDeleteDownload != null && movieDownload != null
+                                title.kind == MovieKind.MOVIE && movieActive -> onCancelDownload != null && movieDownload != null
+                                title.kind == MovieKind.MOVIE && movieFailed -> onRetryDownload != null && movieDownload != null
+                                title.kind == MovieKind.MOVIE -> canPlay && verified != null
+                                else -> verified != null && downloadableEpisodes.isNotEmpty()
+                            }
+                            Button(
+                                onClick = {
+                                    when {
+                                        title.kind == MovieKind.MOVIE && movieDownloaded && movieDownload != null ->
+                                            deleteDownloadCandidate = movieDownload
+                                        title.kind == MovieKind.MOVIE && movieActive && movieDownload != null ->
+                                            onCancelDownload?.invoke(movieDownload)
+                                        title.kind == MovieKind.MOVIE && movieFailed && movieDownload != null ->
+                                            onRetryDownload?.invoke(movieDownload)
+                                        title.kind == MovieKind.MOVIE -> onDownload(title, listOf(null))
+                                        else -> downloadDialog = true
+                                    }
                                 },
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                            )
+                                enabled = dlEnabled,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NetflixElevated,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = NetflixCardBg,
+                                    disabledContentColor = NetflixTextMuted,
+                                ),
+                                shape = RoundedCornerShape(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        movieDownloaded -> Icons.Default.DownloadDone
+                                        movieActive -> Icons.Default.Close
+                                        movieFailed -> Icons.Default.Refresh
+                                        else -> Icons.Outlined.Download
+                                    },
+                                    contentDescription = null,
+                                    tint = if (movieDownloaded) NetflixMatchGreen else LocalContentColor.current,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = when {
+                                        movieDownloaded -> "Remove Download"
+                                        movieActive -> movieDownload?.message ?: "Downloading…"
+                                        movieFailed -> "Retry Download"
+                                        title.kind == MovieKind.MOVIE -> "Download"
+                                        downloadableEpisodes.isEmpty() && activeUnwatchedDownloads > 0 ->
+                                            "Downloading Unwatched ($activeUnwatchedDownloads active)…"
+                                        downloadableEpisodes.isNotEmpty() && activeUnwatchedDownloads > 0 ->
+                                            "Download Unwatched (${downloadableEpisodes.size} left • $activeUnwatchedDownloads active)"
+                                        downloadableEpisodes.isNotEmpty() -> "Download Unwatched (${downloadableEpisodes.size})"
+                                        else -> "Season Downloaded"
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            // Cast button strictly ONLY when this movie is downloaded!
+                            if (movieDownloaded && movieDownload != null && onCastOffline != null) {
+                                val isMovieCasting = activeCastKey == movieDownload.key
+                                Surface(
+                                    onClick = { onCastOffline(movieDownload) },
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = if (isMovieCasting) NetflixRed.copy(alpha = 0.22f) else NetflixElevated,
+                                    border = BorderStroke(1.dp, if (isMovieCasting) NetflixRed else NetflixBorder),
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .width(50.dp)
+                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 5.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isMovieCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                            contentDescription = "Cast to TV",
+                                            tint = if (isMovieCasting) NetflixRed else Color.White,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -673,14 +789,32 @@ internal fun MovieDetails(
             }
 
             items(episodes, key = MovieEpisode::id) { episode ->
+                val epDownload = titleDownloads.firstOrNull {
+                    it.episode?.season == episode.season && it.episode?.episode == episode.episode
+                }
+                val epDownloaded = isDownloaded(title, episode)
                 Box(modifier = Modifier.animateItem()) {
                     MovieEpisodeCard(
                         title = title,
                         episode = episode,
                         progress = progressFor(episode),
-                        downloaded = isDownloaded(title, episode),
+                        downloaded = epDownloaded,
+                        downloadEntry = epDownload,
+                        isActiveCast = epDownload != null && activeCastKey == epDownload.key,
                         onPlay = { onPlay(title, episode) },
-                        onDownload = if (isTv) null else onDownload?.let { cb -> { cb(title, listOf(episode)) } },
+                        onDownload = if (isTv || verified == null) null else onDownload?.let { cb -> { cb(title, listOf(episode)) } },
+                        onCast = if (!isTv && epDownloaded && epDownload != null && onCastOffline != null) {
+                            { onCastOffline(epDownload) }
+                        } else null,
+                        onDeleteDownload = if (!isTv && epDownloaded && epDownload != null && onDeleteDownload != null) {
+                            { deleteDownloadCandidate = epDownload }
+                        } else null,
+                        onCancelDownload = if (!isTv && epDownload?.isActive == true && onCancelDownload != null) {
+                            { onCancelDownload(epDownload) }
+                        } else null,
+                        onRetryDownload = if (!isTv && epDownload?.state == MovieDownloadState.FAILED && onRetryDownload != null) {
+                            { onRetryDownload(epDownload) }
+                        } else null,
                         onWatched = onWatched?.let { cb -> { w -> cb(title, episode, w) } },
                     )
                 }
@@ -730,8 +864,8 @@ internal fun MovieDetails(
             }
         }
 
-        // 4C. Cast & Details Card
-        if (!blocked && activeTab == DetailsTab.CAST && verified != null) {
+        // 4C. Cast & Details Card (works online and offline from cached metadata!)
+        if (!blocked && activeTab == DetailsTab.CAST && (verified != null || title.cast.isNotEmpty() || title.directors.isNotEmpty() || title.genres.isNotEmpty() || !title.overview.isNullOrBlank())) {
             item(key = "cast_credits") {
                 NetflixCard(
                     modifier = Modifier
@@ -790,8 +924,14 @@ private fun MovieEpisodeCard(
     episode: MovieEpisode,
     progress: WatchProgress?,
     downloaded: Boolean,
+    downloadEntry: MovieDownload? = null,
+    isActiveCast: Boolean = false,
     onPlay: () -> Unit,
     onDownload: (() -> Unit)?,
+    onCast: (() -> Unit)? = null,
+    onDeleteDownload: (() -> Unit)? = null,
+    onCancelDownload: (() -> Unit)? = null,
+    onRetryDownload: (() -> Unit)? = null,
     onWatched: ((Boolean) -> Unit)?,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -846,7 +986,26 @@ private fun MovieEpisodeCard(
                                 }
                             }
                         }
-                        if (progress?.canResume == true && progress.duration > 0L) {
+                        if (watched) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xD8000000),
+                                border = BorderStroke(1.dp, NetflixMatchGreen),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(20.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Watched",
+                                        tint = NetflixMatchGreen,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        } else if (progress?.canResume == true && progress.duration > 0L) {
                             LinearProgressIndicator(
                                 progress = { (progress.position.toFloat() / progress.duration).coerceIn(0f, 1f) },
                                 modifier = Modifier
@@ -868,12 +1027,16 @@ private fun MovieEpisodeCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val dlProgressText = when {
+                            downloadEntry?.state == MovieDownloadState.QUEUED -> "Queued for download"
+                            downloadEntry?.state == MovieDownloadState.DOWNLOADING ->
+                                downloadEntry.message ?: "Downloading ${((downloadEntry.progress?.fraction ?: 0f) * 100).toInt()}%"
+                            downloadEntry?.state == MovieDownloadState.FAILED -> downloadEntry.message ?: "Download failed"
+                            else -> null
+                        }
                         val statusText = when {
+                            dlProgressText != null -> dlProgressText
                             !episode.available && !downloaded -> "Airs " + episode.releasedAt?.toString()?.take(10).orEmpty()
-                            downloaded && watched -> "Downloaded • Watched"
-                            downloaded -> "Downloaded"
-                            watched -> "Watched"
-                            progress?.canResume == true -> "In Progress"
                             episode.rating != null && episode.rating > 0 -> String.format(Locale.US, "★ %.1f", episode.rating)
                             else -> null
                         }
@@ -882,8 +1045,8 @@ private fun MovieEpisodeCard(
                                 text = it,
                                 fontSize = 11.5.sp,
                                 color = when {
-                                    downloaded || watched -> NetflixMatchGreen
-                                    progress?.canResume == true -> NetflixRed
+                                    downloadEntry?.state == MovieDownloadState.FAILED -> Color(0xFFFF8A80)
+                                    dlProgressText != null -> NetflixRed
                                     else -> NetflixTextMuted
                                 },
                                 fontWeight = FontWeight.Medium,
@@ -893,16 +1056,43 @@ private fun MovieEpisodeCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (downloaded) {
-                        Icon(
-                            Icons.Default.DownloadDone,
-                            contentDescription = "Downloaded",
-                            tint = NetflixMatchGreen,
-                            modifier = Modifier.padding(8.dp).size(20.dp),
-                        )
-                    } else if (canDownload) {
-                        IconButton(onClick = { onDownload?.invoke() }) {
-                            Icon(Icons.Outlined.Download, contentDescription = "Download episode", tint = Color.White)
+                    if (downloaded && onCast != null) {
+                        IconButton(onClick = onCast) {
+                            Icon(
+                                imageVector = if (isActiveCast) Icons.Default.CastConnected else Icons.Default.Cast,
+                                contentDescription = "Cast episode",
+                                tint = if (isActiveCast) NetflixRed else Color.White,
+                            )
+                        }
+                    }
+                    when {
+                        downloaded -> {
+                            IconButton(
+                                onClick = { onDeleteDownload?.invoke() },
+                                enabled = onDeleteDownload != null,
+                            ) {
+                                Icon(
+                                    Icons.Default.DownloadDone,
+                                    contentDescription = "Remove download",
+                                    tint = NetflixMatchGreen,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        downloadEntry?.isActive == true && onCancelDownload != null -> {
+                            IconButton(onClick = onCancelDownload) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = NetflixRed)
+                            }
+                        }
+                        downloadEntry?.state == MovieDownloadState.FAILED && onRetryDownload != null -> {
+                            IconButton(onClick = onRetryDownload) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = NetflixRed)
+                            }
+                        }
+                        canDownload -> {
+                            IconButton(onClick = { onDownload?.invoke() }) {
+                                Icon(Icons.Outlined.Download, contentDescription = "Download episode", tint = Color.White)
+                            }
                         }
                     }
                     if (canMark) {

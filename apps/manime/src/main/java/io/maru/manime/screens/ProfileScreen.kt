@@ -53,6 +53,7 @@ import io.maru.manime.*
 import io.maru.manime.extensions.CrunchyrollStreamEngine
 import io.maru.manime.player.PlayerScreen
 import io.maru.manime.torrent.OfflineEpisodeEntry
+import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
 import io.maru.manime.tv.NanamiDeviceFormFactor
@@ -524,19 +525,11 @@ fun ProfileScreen(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
-            userScrollEnabled = !(visualSelectedCategory == "Downloads" && selectedOfflineSeriesId != null),
             key = { page -> availableCategories.getOrNull(page) ?: page },
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val activeCat = availableCategories.getOrNull(page) ?: return@HorizontalPager
             if (activeCat == "Downloads") {
-                AnimatedContent(
-                    targetState = selectedOfflineSeriesId,
-                    transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(120)) },
-                    label = "downloads_drilldown",
-                    modifier = Modifier.fillMaxSize()
-                ) { activeSeriesId ->
-                val seriesEps = offlineEpisodes.filter { it.mediaId == activeSeriesId }.sortedBy { it.episodeNumber }
                 if (isVaultLoading && offlineEpisodes.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = CrunchyOrange)
@@ -559,63 +552,6 @@ fun ProfileScreen(
                                     color = MaruTextMuted,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                } else if (activeSeriesId != null && seriesEps.isNotEmpty()) {
-                    val seriesTitle = seriesEps.first().animeTitle
-                    val seriesSummary = seriesEps.first().toAnimeSummary()
-
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = { selectedOfflineSeriesId = null },
-                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                            }
-                            Text(
-                                text = seriesTitle,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
-                                    .clickable { onAnimeClick(seriesSummary) }
-                                    .padding(horizontal = 6.dp, vertical = 8.dp)
-                            )
-                        }
-
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            item(key = "dl_series_cast_notice") {
-                                NanamiAnimeCastInfoNoticeCard()
-                            }
-                            items(seriesEps, key = { "${it.mediaId}_${it.episodeNumber}" }) { item ->
-                                val isWatched = (watchedProgressByMediaId[item.mediaId] ?: 0) >= item.episodeNumber
-                                OfflineEpisodeDownloadCard(
-                                    item = item,
-                                    showSeriesTitle = false,
-                                    canPlay = prefs != null,
-                                    isActiveCast = activeCastKey == "anime:${item.mediaId}:e${item.episodeNumber}",
-                                    isWatched = isWatched,
-                                    onPlay = { activeOfflinePlaying = item },
-                                    onCast = { onCastOffline(item) },
-                                    onRetry = { retryFailedDownload(item) },
-                                    onDelete = { deleteCandidate = item }
                                 )
                             }
                         }
@@ -667,11 +603,28 @@ fun ProfileScreen(
                                 media = seriesMedia,
                                 subtitleOverride = epCountLabel,
                                 watched = allEpsWatched,
-                                onClick = { selectedOfflineSeriesId = seriesMedia.mediaId }
+                                onClick = {
+                                    val cached = OfflineVault.getSeriesMetadata(context, seriesMedia.mediaId)?.media
+                                    val fromLists = allLists.values.asSequence().flatten().firstOrNull { it.mediaId == seriesMedia.mediaId }
+                                    val target = (fromLists ?: cached ?: seriesMedia).let { base ->
+                                        base.copy(
+                                            description = base.description?.takeIf { it.isNotBlank() } ?: cached?.description,
+                                            genres = base.genres.ifEmpty { cached?.genres.orEmpty() },
+                                            bannerUrl = base.bannerUrl ?: cached?.bannerUrl,
+                                            coverUrl = base.coverUrl ?: cached?.coverUrl ?: seriesMedia.coverUrl,
+                                            episodes = base.episodes ?: cached?.episodes,
+                                            format = base.format ?: cached?.format,
+                                            status = base.status ?: cached?.status,
+                                            averageScore = base.averageScore ?: cached?.averageScore,
+                                            hasEnglishDubCast = base.hasEnglishDubCast || (cached?.hasEnglishDubCast == true),
+                                            progress = maxOf(base.progress, watchedProg)
+                                        )
+                                    }
+                                    onAnimeClick(target)
+                                }
                             )
                         }
                     }
-                }
                 }
             } else {
                 val listForTab = allLists[activeCat].orEmpty().distinctBy { it.mediaId }

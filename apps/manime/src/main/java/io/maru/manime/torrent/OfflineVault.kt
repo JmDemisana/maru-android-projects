@@ -3,13 +3,21 @@ package io.maru.manime.torrent
 import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
+import io.maru.manime.AnimeMedia
 import io.maru.manime.cast.NanamiCastSubtitleHelper
+import io.maru.manime.extensions.CrunchyEpisodeMeta
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.concurrent.ConcurrentHashMap
+
+internal data class OfflineSeriesSnapshot(
+    val media: AnimeMedia,
+    val episodes: List<CrunchyEpisodeMeta> = emptyList()
+)
 
 data class OfflineEpisodeEntry(
     val mediaId: Int,
@@ -43,6 +51,8 @@ internal object OfflineVault {
     private val entries = MutableStateFlow<List<OfflineEpisodeEntry>>(emptyList())
     val episodes = entries.asStateFlow()
     private var loaded = false
+    private val metadataCache = ConcurrentHashMap<Int, OfflineSeriesSnapshot>()
+    private var metadataLoaded = false
 
     private fun directory(context: Context) = File(context.filesDir, "offline_vault")
 
@@ -56,6 +66,108 @@ internal object OfflineVault {
         offlineEpisodeFile(directory(context), mediaId, episodeNumber)
 
     private fun index(context: Context) = AtomicFile(File(directory(context), "vault_index.json"))
+    private fun metadataIndex(context: Context) = AtomicFile(File(directory(context), "vault_meta.json"))
+
+    private fun ensureMetadataLoadedLocked(context: Context) {
+        if (metadataLoaded) return
+        try {
+            val raw = metadataIndex(context).readFully().toString(Charsets.UTF_8)
+            readOfflineMetadataIndex(raw).forEach { metadataCache[it.media.mediaId] = it }
+        } catch (_: FileNotFoundException) {
+        } catch (e: Exception) {
+            Log.w("OfflineVault", "Could not read offline series metadata", e)
+        }
+        metadataLoaded = true
+    }
+
+    fun getSeriesMetadata(context: Context, mediaId: Int): OfflineSeriesSnapshot? = synchronized(lock) {
+        ensureMetadataLoadedLocked(context)
+        metadataCache[mediaId]
+    }
+
+    fun saveSeriesMetadata(context: Context, media: AnimeMedia, episodes: List<CrunchyEpisodeMeta> = emptyList()) {
+        synchronized(lock) {
+            ensureMetadataLoadedLocked(context)
+            val existing = metadataCache[media.mediaId]
+            val mergedMedia = if (existing != null) {
+                media.copy(
+                    titleEnglish = media.titleEnglish ?: existing.media.titleEnglish,
+                    titleRomaji = media.titleRomaji ?: existing.media.titleRomaji,
+                    titleNative = media.titleNative ?: existing.media.titleNative,
+                    coverUrl = media.coverUrl ?: existing.media.coverUrl,
+                    bannerUrl = media.bannerUrl ?: existing.media.bannerUrl,
+                    accentColor = media.accentColor ?: existing.media.accentColor,
+                    episodes = media.episodes ?: existing.media.episodes,
+                    format = media.format ?: existing.media.format,
+                    status = media.status ?: existing.media.status,
+                    season = media.season ?: existing.media.season,
+                    seasonYear = media.seasonYear ?: existing.media.seasonYear,
+                    averageScore = media.averageScore ?: existing.media.averageScore,
+                    genres = media.genres.ifEmpty { existing.media.genres },
+                    description = media.description?.takeIf { it.isNotBlank() } ?: existing.media.description,
+                    hasEnglishDubCast = media.hasEnglishDubCast || existing.media.hasEnglishDubCast,
+                    startDateYear = media.startDateYear ?: existing.media.startDateYear
+                )
+            } else media
+            val mergedEpisodes = if (episodes.isNotEmpty()) episodes else existing?.episodes.orEmpty()
+            metadataCache[media.mediaId] = OfflineSeriesSnapshot(mergedMedia, mergedEpisodes)
+            runCatching {
+                preparedDirectory(context)
+                persistMetadataLocked(context)
+            }.onFailure { Log.w("OfflineVault", "Could not persist offline series metadata", it) }
+        }
+    }
+
+    private fun persistMetadataLocked(context: Context) {
+        val data = JSONArray()
+        for (snap in metadataCache.values) {
+            val m = snap.media
+            data.put(JSONObject().apply {
+                put("mediaId", m.mediaId)
+                put("title", m.title)
+                put("titleEnglish", m.titleEnglish ?: "")
+                put("titleRomaji", m.titleRomaji ?: "")
+                put("titleNative", m.titleNative ?: "")
+                put("coverUrl", m.coverUrl ?: "")
+                put("bannerUrl", m.bannerUrl ?: "")
+                put("accentColor", m.accentColor ?: "")
+                m.episodes?.let { put("episodes", it) }
+                put("format", m.format ?: "")
+                put("status", m.status ?: "")
+                put("season", m.season ?: "")
+                m.seasonYear?.let { put("seasonYear", it) }
+                m.startDateYear?.let { put("startDateYear", it) }
+                m.averageScore?.let { put("averageScore", it) }
+                put("genres", JSONArray(m.genres))
+                put("description", m.description ?: "")
+                put("isAdult", m.isAdult)
+                put("hasKnownAdultRating", m.hasKnownAdultRating)
+                put("hasEnglishDubCast", m.hasEnglishDubCast)
+                put("episodeList", JSONArray().apply {
+                    snap.episodes.forEach { ep ->
+                        put(JSONObject().apply {
+                            put("episodeNumber", ep.episodeNumber)
+                            put("seasonNumber", ep.seasonNumber)
+                            put("title", ep.title)
+                            put("overview", ep.overview ?: "")
+                            put("thumbnail", ep.thumbnail ?: "")
+                            put("airDate", ep.airDate ?: "")
+                            ep.durationMinutes?.let { put("durationMinutes", it) }
+                        })
+                    }
+                })
+            })
+        }
+        val atomic = metadataIndex(context)
+        val output = atomic.startWrite()
+        try {
+            output.write(data.toString().toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (e: Exception) {
+            atomic.failWrite(output)
+            throw e
+        }
+    }
 
     fun load(context: Context): List<OfflineEpisodeEntry> = synchronized(lock) {
         if (!loaded) {
@@ -120,6 +232,12 @@ internal object OfflineVault {
 
         val next = current - entry
         entries.value = next
+        if (next.none { it.mediaId == mediaId }) {
+            ensureMetadataLoadedLocked(context)
+            if (metadataCache.remove(mediaId) != null) {
+                runCatching { persistMetadataLocked(context) }
+            }
+        }
         if (entry.isCompleted) {
             // The loader skips missing files even if index refresh fails.
             runCatching { persist(context, next) }
@@ -198,4 +316,68 @@ internal fun readOfflineIndex(vaultDir: File, json: String): List<OfflineEpisode
             verifiedAdultEpisode = saved.optBoolean("verifiedAdultEpisode")
         )
     }.distinctBy { it.mediaId to it.episodeNumber }
+}
+
+private fun readOfflineMetadataIndex(json: String): List<OfflineSeriesSnapshot> {
+    val array = JSONArray(json)
+    return (0 until array.length()).mapNotNull { i ->
+        val obj = array.optJSONObject(i) ?: return@mapNotNull null
+        val mediaId = obj.optInt("mediaId")
+        if (mediaId <= 0) return@mapNotNull null
+        val genresArr = obj.optJSONArray("genres")
+        val genres = if (genresArr != null) {
+            (0 until genresArr.length()).mapNotNull { g -> genresArr.optString(g).takeIf { it.isNotBlank() } }
+        } else emptyList()
+        val media = AnimeMedia(
+            mediaId = mediaId,
+            title = obj.optString("title", "Anime"),
+            titleEnglish = obj.optString("titleEnglish").takeIf { it.isNotBlank() },
+            titleRomaji = obj.optString("titleRomaji").takeIf { it.isNotBlank() },
+            coverUrl = obj.optString("coverUrl").takeIf { it.isNotBlank() },
+            bannerUrl = obj.optString("bannerUrl").takeIf { it.isNotBlank() },
+            accentColor = obj.optString("accentColor").takeIf { it.isNotBlank() },
+            episodes = obj.optInt("episodes").takeIf { it > 0 },
+            format = obj.optString("format").takeIf { it.isNotBlank() },
+            status = obj.optString("status").takeIf { it.isNotBlank() },
+            season = obj.optString("season").takeIf { it.isNotBlank() },
+            seasonYear = obj.optInt("seasonYear").takeIf { it > 0 },
+            averageScore = obj.optInt("averageScore").takeIf { it > 0 },
+            genres = genres,
+            description = obj.optString("description").takeIf { it.isNotBlank() },
+            siteUrl = null,
+            isAdult = obj.optBoolean("isAdult", false),
+            nextEpisode = null,
+            nextEpisodeAt = null,
+            externalLinks = emptyList(),
+            listEntryId = null,
+            listStatus = null,
+            progress = 0,
+            score = null,
+            notes = null,
+            isPrivate = false,
+            updatedAt = null,
+            hasEnglishDubCast = obj.optBoolean("hasEnglishDubCast", false),
+            titleNative = obj.optString("titleNative").takeIf { it.isNotBlank() },
+            startDateYear = obj.optInt("startDateYear").takeIf { it > 0 },
+            hasKnownAdultRating = obj.optBoolean("hasKnownAdultRating", true)
+        )
+        val epArr = obj.optJSONArray("episodeList")
+        val eps = if (epArr != null) {
+            (0 until epArr.length()).mapNotNull { e ->
+                val epObj = epArr.optJSONObject(e) ?: return@mapNotNull null
+                val epNum = epObj.optInt("episodeNumber")
+                if (epNum <= 0) return@mapNotNull null
+                CrunchyEpisodeMeta(
+                    episodeNumber = epNum,
+                    seasonNumber = epObj.optInt("seasonNumber", 1).coerceAtLeast(1),
+                    title = epObj.optString("title", "Episode $epNum"),
+                    overview = epObj.optString("overview").takeIf { it.isNotBlank() },
+                    thumbnail = epObj.optString("thumbnail").takeIf { it.isNotBlank() },
+                    airDate = epObj.optString("airDate").takeIf { it.isNotBlank() },
+                    durationMinutes = epObj.optInt("durationMinutes").takeIf { it > 0 }
+                )
+            }
+        } else emptyList()
+        OfflineSeriesSnapshot(media = media, episodes = eps)
+    }
 }

@@ -86,6 +86,40 @@ internal object MoviesDownloadVault {
         selected.size
     }
 
+    fun cachedTitle(imdbId: String): MovieTitle? {
+        val matching = items.value.filter { it.title.imdbId == imdbId }
+        if (matching.isEmpty()) return null
+        val best = matching.maxByOrNull {
+            (if (!it.title.overview.isNullOrBlank()) 4 else 0) +
+                it.title.genres.size + it.title.cast.size +
+                (if (it.title.rating != null) 2 else 0)
+        }?.title ?: return null
+        val savedEps = matching.mapNotNull(MovieDownload::episode)
+            .distinctBy(MovieEpisode::id)
+            .sortedWith(compareBy(MovieEpisode::season, MovieEpisode::episode))
+        return if (best.kind == MovieKind.SERIES) best.copy(episodes = savedEps) else best
+    }
+
+    suspend fun refreshMetadata(context: Context, full: MovieTitle) = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            loadLocked(context)
+            val epById = full.episodes.associateBy(MovieEpisode::id)
+            var changed = false
+            val updated = entries.value.map { entry ->
+                if (entry.title.imdbId != full.imdbId) entry
+                else {
+                    val nextTitle = full.copy(episodes = emptyList())
+                    val nextEp = entry.episode?.let { ep -> epById[ep.id] ?: ep }
+                    if (entry.title != nextTitle || entry.episode != nextEp) {
+                        changed = true
+                        entry.copy(title = nextTitle, episode = nextEp)
+                    } else entry
+                }
+            }
+            if (changed) publishLocked(context, updated)
+        }
+    }
+
     fun completedFile(context: Context, title: MovieTitle, episode: MovieEpisode?): File? =
         items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }?.let { completedFile(context, it) }
 
@@ -300,8 +334,17 @@ private fun encode(item: MovieDownload): JSONObject = JSONObject().apply {
     put("poster", item.title.poster)
     put("backdrop", item.title.backdrop)
     put("year", item.title.year)
+    put("runtime", item.title.runtime)
+    put("overview", item.title.overview)
+    put("genres", JSONArray(item.title.genres))
+    put("logo", item.title.logo)
+    item.title.rating?.let { put("rating", it) }
     put("certification", item.title.certification)
     put("adult", item.title.explicitlyAdult)
+    put("cast", JSONArray(item.title.cast))
+    put("directors", JSONArray(item.title.directors))
+    put("writers", JSONArray(item.title.writers))
+    put("status", item.title.status)
     put("state", item.state.name)
     put("requested", item.requestedAt)
     put("message", item.message)
@@ -313,6 +356,8 @@ private fun encode(item: MovieDownload): JSONObject = JSONObject().apply {
             put("season", episode.season)
             put("number", episode.episode)
             put("thumbnail", episode.thumbnail)
+            put("overview", episode.overview)
+            episode.rating?.let { put("rating", it) }
         })
     }
 }
@@ -327,16 +372,38 @@ private fun readIndex(raw: String): List<MovieDownload> {
             val season = stored.optInt("season", -1)
             val number = stored.optInt("number", -1)
             if (season < 0 || number <= 0) return@mapNotNull null
-            MovieEpisode("$id:$season:$number", stored.optString("name", "Episode $number"), season, number, stored.text("thumbnail"))
+            MovieEpisode(
+                id = "$id:$season:$number",
+                title = stored.optString("name", "Episode $number"),
+                season = season,
+                episode = number,
+                thumbnail = stored.text("thumbnail"),
+                overview = stored.text("overview"),
+                rating = stored.optDouble("rating", Double.NaN).takeIf { !it.isNaN() && it > 0.0 },
+            )
         }
         if ((kind == MovieKind.SERIES) != (episode != null)) return@mapNotNull null
         val state = MovieDownloadState.entries.firstOrNull { it.name == row.optString("state") } ?: return@mapNotNull null
         val size = row.optLong("size")
         MovieDownload(
             MovieTitle(
-                kind = kind, imdbId = id, title = row.optString("title", id),
-                poster = row.text("poster"), backdrop = row.text("backdrop"), year = row.text("year"),
-                certification = row.text("certification"), explicitlyAdult = row.optBoolean("adult"),
+                kind = kind,
+                imdbId = id,
+                title = row.optString("title", id),
+                poster = row.text("poster"),
+                backdrop = row.text("backdrop"),
+                year = row.text("year"),
+                runtime = row.text("runtime"),
+                overview = row.text("overview"),
+                genres = row.stringList("genres"),
+                logo = row.text("logo"),
+                rating = row.optDouble("rating", Double.NaN).takeIf { !it.isNaN() && it > 0.0 },
+                certification = row.text("certification"),
+                explicitlyAdult = row.optBoolean("adult"),
+                cast = row.stringList("cast"),
+                directors = row.stringList("directors"),
+                writers = row.stringList("writers"),
+                status = row.text("status"),
             ),
             episode, state, row.optLong("requested"), row.text("message"), row.text("extension"),
             size.takeIf { it > 0 }?.let { MovieDownloadProgress(it, it) },
@@ -345,3 +412,8 @@ private fun readIndex(raw: String): List<MovieDownload> {
 }
 
 private fun JSONObject.text(key: String): String? = optString(key).takeIf { !isNull(key) && it.isNotBlank() }
+
+private fun JSONObject.stringList(key: String): List<String> {
+    val arr = optJSONArray(key) ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+}

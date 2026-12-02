@@ -905,6 +905,35 @@ private fun MoviesApp(
                     },
                     label = "movies_route_transition",
                 ) { route ->
+                    val castOfflineMovie: (MovieDownload) -> Unit = { item ->
+                        val file = vault.completedFile(activity, item)
+                        if (file == null) {
+                            scope.launch {
+                                vault.markMissing(activity, item)
+                                snackbar.showSnackbar("Saved file missing; tap Retry to download again.")
+                            }
+                        } else {
+                            castTargets[item.key] = item.title to item.episode
+                            val startPos = if (rememberPosition) {
+                                library.progress(item.title.ref, item.episode)?.takeIf { it.canResume }?.position ?: 0L
+                            } else 0L
+                            castController.requestCast(
+                                DownloadedCastMedia(
+                                    key = item.key,
+                                    title = item.episode?.let { "S${it.season}:E${it.episode} • ${it.title}" } ?: item.title.title,
+                                    seriesTitle = if (item.episode != null) item.title.title else null,
+                                    subtitle = if (item.episode != null) item.title.title else "Downloaded Movie",
+                                    seasonNumber = item.episode?.season,
+                                    episodeNumber = item.episode?.episode,
+                                    artworkUrl = item.episode?.thumbnail ?: item.title.poster ?: item.title.backdrop,
+                                    file = file,
+                                    startPositionMs = startPos,
+                                    isMovie = item.title.kind == MovieKind.MOVIE,
+                                ),
+                            )
+                        }
+                    }
+                    val currentActiveCastKey = (castController.activeMedia ?: castController.pendingMedia)?.key
                     when (route) {
                         is MoviesRoute.Detail -> routeStateHolder.SaveableStateProvider(route.stateKey) {
                             MovieDetails(
@@ -925,6 +954,22 @@ private fun MoviesApp(
                                 watchStatus = tracking[route.title.ref],
                                 onWatchStatus = ::track,
                                 isDownloaded = { item, episode -> downloads.isNotEmpty() && vault.completedFile(activity, item, episode) != null },
+                                onCastOffline = castOfflineMovie,
+                                activeCastKey = currentActiveCastKey,
+                                onDeleteDownload = { item ->
+                                    scope.launch {
+                                        runCatching { vault.delete(activity, item) }
+                                            .onFailure { err ->
+                                                snackbar.showSnackbar(err.message ?: "Couldn't remove this download.")
+                                            }
+                                    }
+                                },
+                                onCancelDownload = { item ->
+                                    scope.launch { runCatching { vault.cancel(activity, item.key) } }
+                                },
+                                onRetryDownload = { item ->
+                                    scope.launch { runCatching { vault.retry(activity, item) } }
+                                },
                             )
                         }
                         is MoviesRoute.Tab -> routeStateHolder.SaveableStateProvider(route.stateKey) {
@@ -967,35 +1012,8 @@ private fun MoviesApp(
                                         else openDetail(item)
                                     },
                                     playOffline = { item, episode, file -> if (playback == null) startPlayback(item, episode, file) },
-                                    onCastOffline = { item ->
-                                        val file = vault.completedFile(activity, item)
-                                        if (file == null) {
-                                            scope.launch {
-                                                vault.markMissing(activity, item)
-                                                snackbar.showSnackbar("Saved file missing; tap Retry to download again.")
-                                            }
-                                        } else {
-                                            castTargets[item.key] = item.title to item.episode
-                                            val startPos = if (rememberPosition) {
-                                                library.progress(item.title.ref, item.episode)?.takeIf { it.canResume }?.position ?: 0L
-                                            } else 0L
-                                            castController.requestCast(
-                                                DownloadedCastMedia(
-                                                    key = item.key,
-                                                    title = item.episode?.let { "S${it.season}:E${it.episode} • ${it.title}" } ?: item.title.title,
-                                                    seriesTitle = if (item.episode != null) item.title.title else null,
-                                                    subtitle = if (item.episode != null) item.title.title else "Downloaded Movie",
-                                                    seasonNumber = item.episode?.season,
-                                                    episodeNumber = item.episode?.episode,
-                                                    artworkUrl = item.episode?.thumbnail ?: item.title.poster ?: item.title.backdrop,
-                                                    file = file,
-                                                    startPositionMs = startPos,
-                                                    isMovie = item.title.kind == MovieKind.MOVIE,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    activeCastKey = (castController.activeMedia ?: castController.pendingMedia)?.key,
+                                    onCastOffline = castOfflineMovie,
+                                    activeCastKey = currentActiveCastKey,
                                 )
                                 MoviesNavTab.SEARCH -> MoviesSearchScreen(
                                     catalog = catalog,

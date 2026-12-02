@@ -878,6 +878,40 @@ fun AppNavigation(
                     },
                     label = "Screen transition"
                 ) { route ->
+                    val castOfflineAnime: (OfflineEpisodeEntry) -> Unit = { entry ->
+                        val videoFile = File(entry.vaultFilePath)
+                        if (!videoFile.isFile) {
+                            Toast.makeText(
+                                context,
+                                "Saved file missing; remove or re-download this episode.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            val castKey = "anime:${entry.mediaId}:e${entry.episodeNumber}"
+                            castAnimeTargets[castKey] = entry
+                            scope.launch {
+                                val startMs = if (rememberPosition) {
+                                    val savedSec = prefs.getPositionFlow(entry.mediaId, entry.episodeNumber).first()
+                                    (savedSec * 1000L).takeIf { it >= 10_000L } ?: 0L
+                                } else 0L
+                                castController.requestCast(
+                                    DownloadedCastMedia(
+                                        key = castKey,
+                                        title = "E${entry.episodeNumber} · ${entry.episodeTitle}",
+                                        seriesTitle = entry.animeTitle,
+                                        subtitle = "${entry.quality} · ${entry.audioType}",
+                                        seasonNumber = null,
+                                        episodeNumber = entry.episodeNumber,
+                                        artworkUrl = entry.thumbnailUrl ?: entry.coverUrl,
+                                        file = videoFile,
+                                        startPositionMs = startMs,
+                                        isMovie = false
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val currentActiveCastKey = (castController.activeMedia ?: castController.pendingMedia)?.key
                     when (route) {
                         is ScreenRoute.Anime -> screenStateHolder.SaveableStateProvider(route.stateKey) {
                             if (!hideNsfwContent || route.media.isVisibleWithNsfwHidden) {
@@ -892,7 +926,9 @@ fun AppNavigation(
                                     onMediaUpdated = { profileRefresh++ },
                                     onAnimeClick = { if (route == currentRoute) openAnime(it) },
                                     onUserClick = { if (route == currentRoute) openUser(it) },
-                                    onLoginClick = { openAuthDialog(clearCookies = false) }
+                                    onLoginClick = { openAuthDialog(clearCookies = false) },
+                                    onCastOffline = castOfflineAnime,
+                                    activeCastKey = currentActiveCastKey
                                 )
                             }
                         }
@@ -959,40 +995,8 @@ fun AppNavigation(
                                     onAnimeClick = ::openAnime,
                                     onMediaUpdated = { profileRefresh++ },
                                     onPlaybackVisibilityChange = { isOfflinePlaybackVisible = it },
-                                    onCastOffline = { entry ->
-                                        val videoFile = File(entry.vaultFilePath)
-                                        if (!videoFile.isFile) {
-                                            Toast.makeText(
-                                                context,
-                                                "Saved file missing; remove or re-download this episode.",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else {
-                                            val castKey = "anime:${entry.mediaId}:e${entry.episodeNumber}"
-                                            castAnimeTargets[castKey] = entry
-                                            scope.launch {
-                                                val startMs = if (rememberPosition) {
-                                                    val savedSec = prefs.getPositionFlow(entry.mediaId, entry.episodeNumber).first()
-                                                    (savedSec * 1000L).takeIf { it >= 10_000L } ?: 0L
-                                                } else 0L
-                                                castController.requestCast(
-                                                    DownloadedCastMedia(
-                                                        key = castKey,
-                                                        title = "E${entry.episodeNumber} · ${entry.episodeTitle}",
-                                                        seriesTitle = entry.animeTitle,
-                                                        subtitle = "${entry.quality} · ${entry.audioType}",
-                                                        seasonNumber = null,
-                                                        episodeNumber = entry.episodeNumber,
-                                                        artworkUrl = entry.thumbnailUrl ?: entry.coverUrl,
-                                                        file = videoFile,
-                                                        startPositionMs = startMs,
-                                                        isMovie = false
-                                                    )
-                                                )
-                                            }
-                                        }
-                                    },
-                                    activeCastKey = (castController.activeMedia ?: castController.pendingMedia)?.key
+                                    onCastOffline = castOfflineAnime,
+                                    activeCastKey = currentActiveCastKey
                                 )
                                 NavigationScreen.SEARCH -> SearchScreen(
                                     anilistToken = anilistToken,

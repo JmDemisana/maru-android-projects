@@ -485,7 +485,6 @@ internal class NanamiDownloadedCastController(
             castError = null
             prepareProgressPercent = null
             prepareStatus = "Scanning subtitles…"
-            cleanStagingDirectory()
 
             try {
                 if (!media.file.isFile) error("Downloaded file is missing from vault.")
@@ -507,102 +506,108 @@ internal class NanamiDownloadedCastController(
                 activeSubtitleTrackId = defaultSub?.id
 
                 val containerInfo = withContext(Dispatchers.IO) { inspectContainer(media.file) }
-                var fileToServe = media.file
-                var mimeToServe = containerInfo.mime
+                val cachedMp4 = cachedCastMp4File(media.file)
+                val hasCachedMp4 = containerInfo.needsRemux && cachedMp4.isFile && cachedMp4.length() > 0L
 
-                if (containerInfo.needsRemux) {
-                    prepareStatus = "Preparing Cast-friendly MP4…"
-                    val remuxed = File(stagingDir.apply { mkdirs() }, "cast_ready.mp4")
+                val initialFile = if (hasCachedMp4) cachedMp4 else media.file
+                val initialMime = if (hasCachedMp4) "video/mp4" else containerInfo.mime
+
+                prepareStatus = "Connecting stream to TV…"
+                prepareProgressPercent = null
+                val directServer = DownloadedCastHttpServer.start(
+                    context = appContext,
+                    videoFile = initialFile,
+                    mimeType = initialMime,
+                    subtitles = extractedSubs,
+                )
+                httpServer = directServer
+
+                var loadSucceeded = loadMediaOnClient(
+                    client = client,
+                    server = directServer,
+                    mimeToServe = initialMime,
+                    media = media,
+                    extractedSubs = extractedSubs,
+                    defaultSub = defaultSub,
+                    timeoutMs = if (containerInfo.needsRemux && !hasCachedMp4) 12_000L else 25_000L,
+                )
+
+                // Only convert to MP4 if the TV actually rejected direct MKV/container streaming!
+                if (!loadSucceeded && containerInfo.needsRemux && !hasCachedMp4) {
+                    directServer.close()
+                    httpServer = null
+                    pruneOtherStagedFiles(keepFile = cachedMp4)
+                    prepareStatus = "TV needs MP4; fast-remuxing…"
                     val remuxOk = try {
                         remuxToCastMp4(
                             sourceFile = media.file,
                             sourceMime = containerInfo.mime,
-                            outputFile = remuxed,
+                            outputFile = cachedMp4,
+                            forceAacAudio = false,
                             onProgress = { pct ->
                                 prepareProgressPercent = pct
                                 prepareStatus = if (pct != null) {
-                                    "Preparing Cast-friendly MP4 ($pct%)…"
+                                    "Fast-remuxing for TV ($pct%)…"
                                 } else {
-                                    "Preparing Cast-friendly MP4…"
+                                    "Fast-remuxing for TV…"
                                 }
                             },
                         )
-                        remuxed.isFile && remuxed.length() > 0L
+                        cachedMp4.isFile && cachedMp4.length() > 0L
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w("NanamiDownloadedCast", "MP4 fast remux failed, falling back to direct MKV stream", e)
-                        runCatching { remuxed.delete() }
-                        false
+                        Log.w("NanamiDownloadedCast", "Fast stream-copy remux failed, retrying with AAC audio", e)
+                        runCatching { cachedMp4.delete() }
+                        try {
+                            prepareStatus = "Converting audio for TV…"
+                            remuxToCastMp4(
+                                sourceFile = media.file,
+                                sourceMime = containerInfo.mime,
+                                outputFile = cachedMp4,
+                                forceAacAudio = true,
+                                onProgress = { pct ->
+                                    prepareProgressPercent = pct
+                                    prepareStatus = if (pct != null) {
+                                        "Converting audio for TV ($pct%)…"
+                                    } else {
+                                        "Converting audio for TV…"
+                                    }
+                                },
+                            )
+                            cachedMp4.isFile && cachedMp4.length() > 0L
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (err: Exception) {
+                            Log.w("NanamiDownloadedCast", "AAC remux fallback failed", err)
+                            runCatching { cachedMp4.delete() }
+                            false
+                        }
                     }
+
                     if (remuxOk) {
-                        fileToServe = remuxed
-                        mimeToServe = "video/mp4"
+                        prepareStatus = "Sending MP4 to TV…"
+                        prepareProgressPercent = null
+                        val mp4Server = DownloadedCastHttpServer.start(
+                            context = appContext,
+                            videoFile = cachedMp4,
+                            mimeType = "video/mp4",
+                            subtitles = extractedSubs,
+                        )
+                        httpServer = mp4Server
+                        loadSucceeded = loadMediaOnClient(
+                            client = client,
+                            server = mp4Server,
+                            mimeToServe = "video/mp4",
+                            media = media,
+                            extractedSubs = extractedSubs,
+                            defaultSub = defaultSub,
+                            timeoutMs = 25_000L,
+                        )
                     }
                 }
 
-                prepareStatus = "Starting local Wi-Fi server…"
-                prepareProgressPercent = null
-                val server = DownloadedCastHttpServer.start(
-                    context = appContext,
-                    videoFile = fileToServe,
-                    mimeType = mimeToServe,
-                    subtitles = extractedSubs,
-                )
-                httpServer = server
-
-                val metadata = MediaMetadata(
-                    if (media.isMovie) MediaMetadata.MEDIA_TYPE_MOVIE else MediaMetadata.MEDIA_TYPE_TV_SHOW,
-                ).apply {
-                    putString(MediaMetadata.KEY_TITLE, media.title)
-                    media.seriesTitle?.let { putString(MediaMetadata.KEY_SERIES_TITLE, it) }
-                    media.seasonNumber?.let { putInt(MediaMetadata.KEY_SEASON_NUMBER, it) }
-                    media.episodeNumber?.let { putInt(MediaMetadata.KEY_EPISODE_NUMBER, it) }
-                    media.artworkUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                        runCatching { addImage(WebImage(Uri.parse(url))) }
-                    }
-                }
-
-                val castTracks = extractedSubs.map { sidecar ->
-                    MediaTrack.Builder(sidecar.id, MediaTrack.TYPE_TEXT)
-                        .setName(sidecar.label)
-                        .setSubtype(MediaTrack.SUBTYPE_SUBTITLES)
-                        .setContentId(server.subtitleUrl(sidecar.id))
-                        .setContentType("text/vtt")
-                        .setLanguage(sidecar.language)
-                        .build()
-                }
-
-                val infoBuilder = MediaInfo.Builder(server.videoUrl)
-                    .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-                    .setContentType(mimeToServe)
-                    .setMetadata(metadata)
-                if (castTracks.isNotEmpty()) {
-                    infoBuilder.setMediaTracks(castTracks)
-                    infoBuilder.setTextTrackStyle(
-                        TextTrackStyle().apply {
-                            foregroundColor = AndroidColor.WHITE
-                            backgroundColor = AndroidColor.argb(145, 0, 0, 0)
-                            edgeType = TextTrackStyle.EDGE_TYPE_DROP_SHADOW
-                            edgeColor = AndroidColor.BLACK
-                            fontScale = 1.05f
-                        },
-                    )
-                }
-
-                val reqBuilder = MediaLoadRequestData.Builder()
-                    .setMediaInfo(infoBuilder.build())
-                    .setAutoplay(true)
-                    .setCurrentTime(media.startPositionMs.coerceAtLeast(0L))
-                if (defaultSub != null) {
-                    reqBuilder.setActiveTrackIds(longArrayOf(defaultSub.id))
-                }
-
-                val loaded = CompletableDeferred<Boolean>()
-                client.load(reqBuilder.build()).setResultCallback { result ->
-                    loaded.complete(result.status.isSuccess)
-                }
-                check(withTimeoutOrNull(25_000L) { loaded.await() } == true) {
+                check(loadSucceeded) {
                     "Your TV couldn't play this video format. Try opening the app on Android TV instead."
                 }
 
@@ -635,6 +640,69 @@ internal class NanamiDownloadedCastController(
                 cleanupCastResources(keepError = true)
             }
         }
+    }
+
+    private suspend fun loadMediaOnClient(
+        client: RemoteMediaClient,
+        server: DownloadedCastHttpServer,
+        mimeToServe: String,
+        media: DownloadedCastMedia,
+        extractedSubs: List<CastSubtitleSidecar>,
+        defaultSub: CastSubtitleSidecar?,
+        timeoutMs: Long,
+    ): Boolean {
+        val metadata = MediaMetadata(
+            if (media.isMovie) MediaMetadata.MEDIA_TYPE_MOVIE else MediaMetadata.MEDIA_TYPE_TV_SHOW,
+        ).apply {
+            putString(MediaMetadata.KEY_TITLE, media.title)
+            media.seriesTitle?.let { putString(MediaMetadata.KEY_SERIES_TITLE, it) }
+            media.seasonNumber?.let { putInt(MediaMetadata.KEY_SEASON_NUMBER, it) }
+            media.episodeNumber?.let { putInt(MediaMetadata.KEY_EPISODE_NUMBER, it) }
+            media.artworkUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                runCatching { addImage(WebImage(Uri.parse(url))) }
+            }
+        }
+
+        val castTracks = extractedSubs.map { sidecar ->
+            MediaTrack.Builder(sidecar.id, MediaTrack.TYPE_TEXT)
+                .setName(sidecar.label)
+                .setSubtype(MediaTrack.SUBTYPE_SUBTITLES)
+                .setContentId(server.subtitleUrl(sidecar.id))
+                .setContentType("text/vtt")
+                .setLanguage(sidecar.language)
+                .build()
+        }
+
+        val infoBuilder = MediaInfo.Builder(server.videoUrl)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(mimeToServe)
+            .setMetadata(metadata)
+        if (castTracks.isNotEmpty()) {
+            infoBuilder.setMediaTracks(castTracks)
+            infoBuilder.setTextTrackStyle(
+                TextTrackStyle().apply {
+                    foregroundColor = AndroidColor.WHITE
+                    backgroundColor = AndroidColor.argb(145, 0, 0, 0)
+                    edgeType = TextTrackStyle.EDGE_TYPE_DROP_SHADOW
+                    edgeColor = AndroidColor.BLACK
+                    fontScale = 1.05f
+                },
+            )
+        }
+
+        val reqBuilder = MediaLoadRequestData.Builder()
+            .setMediaInfo(infoBuilder.build())
+            .setAutoplay(true)
+            .setCurrentTime(media.startPositionMs.coerceAtLeast(0L))
+        if (defaultSub != null) {
+            reqBuilder.setActiveTrackIds(longArrayOf(defaultSub.id))
+        }
+
+        val loaded = CompletableDeferred<Boolean>()
+        client.load(reqBuilder.build()).setResultCallback { result ->
+            loaded.complete(result.status.isSuccess)
+        }
+        return withTimeoutOrNull(timeoutMs) { loaded.await() } == true
     }
 
     private fun startRemotePoller(media: DownloadedCastMedia, client: RemoteMediaClient) {
@@ -690,6 +758,7 @@ internal class NanamiDownloadedCastController(
         sourceFile: File,
         sourceMime: String,
         outputFile: File,
+        forceAacAudio: Boolean,
         onProgress: (Int?) -> Unit,
     ) {
         withContext(Dispatchers.Main.immediate) {
@@ -705,8 +774,11 @@ internal class NanamiDownloadedCastController(
             var progressJob: Job? = null
             try {
                 suspendCancellableCoroutine<Unit> { cont ->
-                    val transformer = Transformer.Builder(appContext)
-                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    val builder = Transformer.Builder(appContext)
+                    if (forceAacAudio) {
+                        builder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    }
+                    val transformer = builder
                         .addListener(object : Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                                 progressJob?.cancel()
@@ -757,7 +829,6 @@ internal class NanamiDownloadedCastController(
         httpServer?.close()
         httpServer = null
         NanamiCastKeepaliveService.stop(appContext)
-        cleanStagingDirectory()
         activeMedia = null
         isCastingActive = false
         isRemotePlaying = false
@@ -769,6 +840,20 @@ internal class NanamiDownloadedCastController(
         positionMs = 0L
         durationMs = 0L
         if (!keepError) castError = null
+    }
+
+    private fun cachedCastMp4File(sourceFile: File): File {
+        val dir = stagingDir.apply { mkdirs() }
+        val key = "${sourceFile.name}_${sourceFile.length()}_${sourceFile.lastModified()}".hashCode().toUInt().toString(16)
+        return File(dir, "cast_$key.mp4")
+    }
+
+    private fun pruneOtherStagedFiles(keepFile: File) {
+        runCatching {
+            stagingDir.listFiles()?.forEach { f ->
+                if (f.absolutePath != keepFile.absolutePath) f.deleteRecursively()
+            }
+        }
     }
 
     private fun cleanStagingDirectory() {

@@ -564,16 +564,7 @@ internal fun NetflixContinueCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = buildString {
-                        if (progress.season != null && progress.episode != null) {
-                            append("Episode ${progress.episode}")
-                            if (remainingMin > 0L) append(" • ${remainingMin}m left")
-                        } else if (remainingMin > 0L) {
-                            append("${remainingMin}m remaining")
-                        } else {
-                            append("Resume")
-                        }
-                    },
+                    text = if (remainingMin > 0L) "${remainingMin}m remaining" else "Resume",
                     fontSize = 11.sp,
                     color = NetflixTextMuted,
                     maxLines = 1,
@@ -629,23 +620,6 @@ internal fun NetflixPosterCard(
                     contentDescription = title.title,
                     modifier = Modifier.fillMaxSize(),
                 )
-
-                if (rankNumber != null) {
-                    Surface(
-                        color = NetflixRed,
-                        shape = RoundedCornerShape(bottomEnd = 5.dp),
-                        modifier = Modifier.align(Alignment.TopStart),
-                    ) {
-                        Text(
-                            text = "TOP 10",
-                            color = Color.White,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.4.sp,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                        )
-                    }
-                }
 
                 if (watched) {
                     Surface(

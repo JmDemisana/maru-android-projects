@@ -59,6 +59,7 @@ import io.maru.manime.extensions.StreamDubStatus
 import io.maru.manime.player.PlayerScreen
 import io.maru.manime.torrent.OfflineBatchRequest
 import io.maru.manime.torrent.OfflineEpisodeEntry
+import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
 import io.maru.manime.tv.NanamiDeviceFormFactor
@@ -84,7 +85,9 @@ fun AnimeDetailScreen(
     onMediaUpdated: (AnimeMedia) -> Unit = {},
     onAnimeClick: (AnimeMedia) -> Unit = {},
     onUserClick: (String) -> Unit = {},
-    onLoginClick: () -> Unit = {}
+    onLoginClick: () -> Unit = {},
+    onCastOffline: ((OfflineEpisodeEntry) -> Unit)? = null,
+    activeCastKey: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -108,10 +111,33 @@ fun AnimeDetailScreen(
         }
     }
 
+    val offlineSnapshot = remember(media.mediaId) { OfflineVault.getSeriesMetadata(context, media.mediaId) }
+
     var currentMedia by remember(media.mediaId, trackingToken, trackingAccounts != null) {
         val savedLocal = localEntries[media.mediaId]
         val queued = queuedUpdate()
-        val base = if (isActiveTrackingAccount && trackingToken.isNotBlank()) media else media.withoutTrackingEntry()
+        val cachedMedia = offlineSnapshot?.media
+        val hydratedInput = if (cachedMedia != null) {
+            media.copy(
+                titleEnglish = media.titleEnglish ?: cachedMedia.titleEnglish,
+                titleRomaji = media.titleRomaji ?: cachedMedia.titleRomaji,
+                titleNative = media.titleNative ?: cachedMedia.titleNative,
+                coverUrl = media.coverUrl ?: cachedMedia.coverUrl,
+                bannerUrl = media.bannerUrl ?: cachedMedia.bannerUrl,
+                accentColor = media.accentColor ?: cachedMedia.accentColor,
+                episodes = media.episodes ?: cachedMedia.episodes,
+                format = media.format ?: cachedMedia.format,
+                status = media.status ?: cachedMedia.status,
+                season = media.season ?: cachedMedia.season,
+                seasonYear = media.seasonYear ?: cachedMedia.seasonYear,
+                averageScore = media.averageScore ?: cachedMedia.averageScore,
+                genres = media.genres.ifEmpty { cachedMedia.genres },
+                description = media.description?.takeIf { it.isNotBlank() } ?: cachedMedia.description,
+                hasEnglishDubCast = media.hasEnglishDubCast || cachedMedia.hasEnglishDubCast,
+                startDateYear = media.startDateYear ?: cachedMedia.startDateYear
+            )
+        } else media
+        val base = if (isActiveTrackingAccount && trackingToken.isNotBlank()) hydratedInput else hydratedInput.withoutTrackingEntry()
         val initial = if (trackingToken.isBlank()) {
             if (savedLocal != null) {
                 base.copy(
@@ -504,14 +530,66 @@ fun AnimeDetailScreen(
     val latestAiredEp = currentMedia.latestAiredEpisode
     val hasUncertainReleaseCount = currentMedia.hasUncertainReleaseCount
 
-    val completeEpisodes = remember(animeMappings, streamingEpisodes, currentMedia.episodes, latestAiredEp, hasUncertainReleaseCount) {
-        CrunchyrollStreamEngine.buildCompleteEpisodeList(
+    val completeEpisodes = remember(
+        animeMappings,
+        streamingEpisodes,
+        currentMedia.episodes,
+        latestAiredEp,
+        hasUncertainReleaseCount,
+        offlineSnapshot,
+        offlineVaultList,
+        currentMedia.mediaId
+    ) {
+        val onlineEps = CrunchyrollStreamEngine.buildCompleteEpisodeList(
             mappings = animeMappings,
             anilistStreamingEps = streamingEpisodes,
             totalEpisodes = currentMedia.episodes,
             latestAired = latestAiredEp,
             isReleasing = hasUncertainReleaseCount
         )
+        val cachedEps = offlineSnapshot?.episodes.orEmpty()
+        val baseEps = when {
+            onlineEps.isNotEmpty() -> {
+                if (cachedEps.isEmpty()) onlineEps
+                else {
+                    val cachedByNum = cachedEps.associateBy { it.episodeNumber }
+                    onlineEps.map { ep ->
+                        val fallback = cachedByNum[ep.episodeNumber]
+                        if (fallback != null && ep.overview.isNullOrBlank() && ep.thumbnail.isNullOrBlank()) {
+                            ep.copy(
+                                title = ep.title.ifBlank { fallback.title },
+                                overview = ep.overview ?: fallback.overview,
+                                thumbnail = ep.thumbnail ?: fallback.thumbnail,
+                                durationMinutes = ep.durationMinutes ?: fallback.durationMinutes
+                            )
+                        } else ep
+                    }
+                }
+            }
+            cachedEps.isNotEmpty() -> cachedEps
+            else -> emptyList()
+        }
+        val byNum = baseEps.associateBy { it.episodeNumber }.toMutableMap()
+        val vaultForSeries = offlineVaultList.filter { it.mediaId == currentMedia.mediaId }
+        for (entry in vaultForSeries) {
+            if (entry.episodeNumber !in byNum) {
+                byNum[entry.episodeNumber] = CrunchyEpisodeMeta(
+                    episodeNumber = entry.episodeNumber,
+                    title = entry.episodeTitle.ifBlank { "Episode ${entry.episodeNumber}" },
+                    thumbnail = entry.thumbnailUrl ?: entry.coverUrl
+                )
+            }
+        }
+        byNum.values.sortedBy { it.episodeNumber }
+    }
+
+    LaunchedEffect(currentMedia, completeEpisodes, offlineVaultList) {
+        val hasDownloads = offlineVaultList.any { it.mediaId == currentMedia.mediaId }
+        if (hasDownloads && (!currentMedia.description.isNullOrBlank() || currentMedia.genres.isNotEmpty() || completeEpisodes.isNotEmpty())) {
+            withContext(Dispatchers.IO) {
+                OfflineVault.saveSeriesMetadata(context, currentMedia, completeEpisodes)
+            }
+        }
     }
 
     val isSingleStandalone = currentMedia.isStandaloneFeature && completeEpisodes.size <= 1
@@ -898,8 +976,28 @@ fun AnimeDetailScreen(
                             )
                         }
 
-                        // Standalone 1-Tap Offline Download button (disabled on Android TV)
+                        // Standalone 1-Tap Offline Download & Cast buttons (disabled on Android TV; Cast ONLY when downloaded!)
                         if (!isTv && isSingleStandalone && standaloneEp != null) {
+                            if (standaloneOfflineEntry?.isCompleted == true && onCastOffline != null) {
+                                val isStandaloneCasting = activeCastKey == "anime:${standaloneOfflineEntry.mediaId}:e${standaloneOfflineEntry.episodeNumber}"
+                                Surface(
+                                    onClick = { onCastOffline(standaloneOfflineEntry) },
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (isStandaloneCasting) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
+                                    border = BorderStroke(1.dp, if (isStandaloneCasting) CrunchyOrange else CrunchyBorder),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isStandaloneCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                            contentDescription = "Cast to TV",
+                                            tint = if (isStandaloneCasting) CrunchyOrange else Color.White
+                                        )
+                                    }
+                                }
+                            }
                             Surface(
                                 onClick = {
                                     if (!standalonePending) {
@@ -1399,25 +1497,40 @@ fun AnimeDetailScreen(
                                     }
 
                                     if (!isTv) {
-                                        IconButton(
-                                            enabled = !offlineActionPending,
-                                            onClick = {
-                                                onOfflineAction(streamEp, displayTitle, offlineEntry, if (hasAnyDub) selectedAudioMode else "SUB")
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (offlineEntry?.isCompleted == true && onCastOffline != null) {
+                                                val isEpCasting = activeCastKey == "anime:${offlineEntry.mediaId}:e${offlineEntry.episodeNumber}"
+                                                IconButton(
+                                                    onClick = { onCastOffline(offlineEntry) },
+                                                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isEpCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                                        contentDescription = "Cast episode",
+                                                        tint = if (isEpCasting) CrunchyOrange else Color.White
+                                                    )
+                                                }
                                             }
-                                        ) {
-                                            when {
-                                                offlineActionPending -> CircularProgressIndicator(
-                                                    color = CrunchyOrange,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                offlineEntry?.isCompleted == true ->
-                                                    Icon(Icons.Default.DownloadDone, contentDescription = "Remove download", tint = CrunchyTeal)
-                                                offlineEntry?.failure != null ->
-                                                    Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = CrunchyOrange)
-                                                offlineEntry != null ->
-                                                    Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = CrunchyOrange)
-                                                else -> Icon(Icons.Default.Download, contentDescription = "Download", tint = MaruTextMuted)
+                                            IconButton(
+                                                enabled = !offlineActionPending,
+                                                onClick = {
+                                                    onOfflineAction(streamEp, displayTitle, offlineEntry, if (hasAnyDub) selectedAudioMode else "SUB")
+                                                }
+                                            ) {
+                                                when {
+                                                    offlineActionPending -> CircularProgressIndicator(
+                                                        color = CrunchyOrange,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                    offlineEntry?.isCompleted == true ->
+                                                        Icon(Icons.Default.DownloadDone, contentDescription = "Remove download", tint = CrunchyTeal)
+                                                    offlineEntry?.failure != null ->
+                                                        Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = CrunchyOrange)
+                                                    offlineEntry != null ->
+                                                        Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = CrunchyOrange)
+                                                    else -> Icon(Icons.Default.Download, contentDescription = "Download", tint = MaruTextMuted)
+                                                }
                                             }
                                         }
                                     }
