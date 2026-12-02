@@ -585,13 +585,15 @@ fun ProfileScreen(
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                                     .clickable { onAnimeClick(seriesSummary) }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
                             )
-                            TextButton(onClick = { onAnimeClick(seriesSummary) }) {
-                                Text("Series Page", color = CrunchyOrange, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
                         }
 
                         LazyColumn(
