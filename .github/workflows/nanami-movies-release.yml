@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Stable release tag (e.g. nanami-movies-v0.2.0)"
+        description: "Stable release tag (e.g. nanami-movies-v1.0.0)"
         required: true
       rotator_run:
         description: "Successful Rotator run ID to promote (leave blank for an existing stable tag)"

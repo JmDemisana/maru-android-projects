@@ -136,9 +136,6 @@ class MainActivity : ComponentActivity() {
             disguiseLabel = "Netflix",
         )
         dispatchIncomingAuth(intent?.data)
-        addOnNewIntentListener { newIntent ->
-            dispatchIncomingAuth(newIntent?.data)
-        }
         if (!isAndroidTv(this) && !isInMultiWindowMode && resources.configuration.smallestScreenWidthDp in 1..599) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
@@ -146,7 +143,6 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val catalog = MoviesCatalog()
         val library = MovieLibrary(applicationContext)
         val simkl = Simkl(applicationContext)
@@ -155,6 +151,15 @@ class MainActivity : ComponentActivity() {
                 MoviesApp(this, catalog, library, simkl)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppDisguiseManager.syncTaskDescription(
+            activity = this,
+            defaultLabel = "Nanami Movies",
+            disguiseLabel = "Netflix",
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -262,10 +267,17 @@ private fun MoviesApp(
         }
     }
 
-    fun openSimklWebAuth(@Suppress("UNUSED_PARAMETER") clearCookies: Boolean = false) {
+    fun openSimklWebAuth(clearCookies: Boolean = false) {
         if (isTv) {
             showSimklQrDialog = true
             return
+        }
+        if (clearCookies) {
+            Toast.makeText(
+                activity,
+                "Sign out of your current SIMKL account in the browser if prompted to add another account.",
+                Toast.LENGTH_LONG,
+            ).show()
         }
         scope.launch {
             runCatching {
@@ -539,6 +551,7 @@ private fun MoviesApp(
 
     val castTargets = remember { mutableStateMapOf<String, Pair<MovieTitle, MovieEpisode?>>() }
     val latestReportProgress by rememberUpdatedState(reportProgress)
+    val latestRememberPosition by rememberUpdatedState(rememberPosition)
     val latestDoNotTrackMature by rememberUpdatedState(doNotTrackMature)
     val latestAccountKey by rememberUpdatedState(accountKey)
     val castController = rememberNanamiDownloadedCastController(
@@ -547,15 +560,25 @@ private fun MoviesApp(
         onProgress = { media, posMs, durMs ->
             val target = castTargets[media.key] ?: return@rememberNanamiDownloadedCastController
             val (castTitle, castEpisode) = target
-            if (!latestReportProgress || (latestDoNotTrackMature && castTitle.isMature)) return@rememberNanamiDownloadedCastController
-            val progress = library.record(castTitle.ref, castEpisode, posMs, durMs, MoviesPreferences.completion(activity))
-            if (progress?.completed == true) {
-                latestAccountKey?.let { key ->
-                    if (library.queueWatch(key, progress, true)) {
-                        pendingSyncCount = computePendingCount(key)
-                        syncSignal.trySend(Unit)
+            if (latestDoNotTrackMature && castTitle.isMature) return@rememberNanamiDownloadedCastController
+            if (!latestReportProgress && !latestRememberPosition) return@rememberNanamiDownloadedCastController
+            val progress = library.record(
+                title = castTitle.ref,
+                episode = castEpisode,
+                position = posMs,
+                duration = durMs,
+                completion = MoviesPreferences.completion(activity),
+                allowCompletion = latestReportProgress,
+            )
+            if (progress != null) {
+                if (latestReportProgress && progress.completed) {
+                    latestAccountKey?.let { key ->
+                        if (library.queueWatch(key, progress, true)) {
+                            syncSignal.trySend(Unit)
+                        }
                     }
                 }
+                refreshProgress()
             }
         },
     )
@@ -980,7 +1003,7 @@ private fun MoviesApp(
                                     recent = recent,
                                     ratings = ratings,
                                     isLoggedIn = accountKey != null,
-                                    username = activeSimklAccount?.username ?: "Guest",
+                                    username = activeSimklAccount?.username,
                                     hideMature = hideMature,
                                     onConnectClick = { openSimklWebAuth(clearCookies = false) },
                                     open = ::openDetail,
@@ -1033,11 +1056,17 @@ private fun MoviesApp(
                 surfaceColor = NetflixSurface,
                 borderColor = NetflixBorder,
                 mutedTextColor = NetflixTextMuted,
-                onTokenReceived = { token ->
+                onTokenReceived = {},
+                onAuthComplete = { complete ->
                     showSimklQrDialog = false
                     scope.launch {
                         try {
-                            val account = simkl.connectWithToken(token)
+                            val account = simkl.connectWithToken(
+                                accessToken = complete.accessToken,
+                                refreshToken = complete.refreshToken.orEmpty(),
+                                expiresInSeconds = complete.expiresInSeconds,
+                                scope = complete.scope ?: "media:read media:write",
+                            )
                             refreshAccountModels()
                             syncSignal.trySend(Unit)
                             Toast.makeText(activity, "Connected to SIMKL as ${account.label}", Toast.LENGTH_SHORT).show()
@@ -1072,9 +1101,17 @@ private fun MoviesApp(
                     offlineFile = request.offlineFile,
                     preferredQuality = preferredQuality,
                     onProgress = { position, duration ->
-                        if (!reportProgress || (doNotTrackMature && request.title.isMature)) return@MoviesPlayback
-                        val progress = library.record(request.title.ref, request.episode, position, duration, MoviesPreferences.completion(activity))
-                        if (progress?.completed == true) {
+                        if (doNotTrackMature && request.title.isMature) return@MoviesPlayback
+                        if (!reportProgress && !rememberPosition) return@MoviesPlayback
+                        val progress = library.record(
+                            title = request.title.ref,
+                            episode = request.episode,
+                            position = position,
+                            duration = duration,
+                            completion = MoviesPreferences.completion(activity),
+                            allowCompletion = reportProgress,
+                        )
+                        if (reportProgress && progress?.completed == true) {
                             accountKey?.let { key ->
                                 if (library.queueWatch(key, progress, true)) {
                                     pendingSyncCount = computePendingCount(key)

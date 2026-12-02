@@ -41,6 +41,8 @@ import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionProvider
 import io.maru.manime.extensions.StremioStreamResult
+import io.maru.manime.extensions.SubtitleTrack
+import io.maru.manime.player.BurnInCue
 import io.maru.manime.player.SnippetExportState
 import io.maru.manime.player.SnippetExporter
 import io.maru.manime.player.SnippetRange
@@ -75,6 +77,10 @@ internal fun MoviesPlayerTools(
     dataSource: DataSource.Factory?,
     position: Long,
     duration: Long,
+    activeSubtitle: SubtitleTrack? = null,
+    subtitleBlackFill: Boolean = true,
+    subtitleSizeKey: String = "MEDIUM",
+    captureRecordedCues: () -> List<BurnInCue> = { emptyList() },
     modifier: Modifier = Modifier,
     visible: Boolean = true,
     onClipVisibilityChanged: ((Boolean) -> Unit)? = null,
@@ -113,6 +119,10 @@ internal fun MoviesPlayerTools(
             factory = dataSource,
             position = position,
             duration = duration,
+            activeSubtitle = activeSubtitle,
+            subtitleBlackFill = subtitleBlackFill,
+            subtitleSizeKey = subtitleSizeKey,
+            captureRecordedCues = captureRecordedCues,
             onClose = { showClip = false },
         )
     }
@@ -129,6 +139,10 @@ private fun MoviesClipStudioOverlay(
     factory: DataSource.Factory,
     position: Long,
     duration: Long,
+    activeSubtitle: SubtitleTrack?,
+    subtitleBlackFill: Boolean,
+    subtitleSizeKey: String,
+    captureRecordedCues: () -> List<BurnInCue>,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -138,14 +152,20 @@ private fun MoviesClipStudioOverlay(
     var preview by remember(uri) { mutableStateOf<SnippetRange?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var result by remember { mutableStateOf<SnippetExportState>(SnippetExportState.Idle) }
-    val subtitle = source?.subtitles?.firstOrNull { Uri.parse(it.url).scheme == "https" }
-    var burn by remember(subtitle) { mutableStateOf(subtitle != null) }
+    val subtitle = activeSubtitle ?: source?.subtitles?.firstOrNull {
+        val scheme = Uri.parse(it.url).scheme
+        scheme == "https" || scheme == "file"
+    }
+    val initialCues = remember(uri) { captureRecordedCues() }
+    val hasBurnableSubtitles = subtitle != null || initialCues.isNotEmpty()
+    var burn by remember(hasBurnableSubtitles) { mutableStateOf(hasBurnableSubtitles) }
 
     fun save() {
         if (job?.isActive == true) return
         preview = null
         val selectedRange = range
         val includeSubtitles = burn
+        val recordedCues = captureRecordedCues()
         job = scope.launch {
             var relay: MoviesMediaRelay? = null
             try {
@@ -163,6 +183,9 @@ private fun MoviesClipStudioOverlay(
                     range = selectedRange,
                     burnSubtitles = includeSubtitles,
                     externalSubtitleUrl = subtitle?.url,
+                    fallbackSubtitleCues = recordedCues,
+                    subtitleBlackFill = subtitleBlackFill,
+                    subtitleSize = subtitleSizeKey,
                     onProgress = { result = it },
                 )
             } catch (error: CancellationException) {
@@ -262,7 +285,7 @@ private fun MoviesClipStudioOverlay(
                         }
                     }
 
-                    if (subtitle != null) {
+                    if (hasBurnableSubtitles) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = burn,
@@ -270,7 +293,7 @@ private fun MoviesClipStudioOverlay(
                                 enabled = !busy,
                                 colors = CheckboxDefaults.colors(checkedColor = NetflixRed),
                             )
-                            Text("Burn source subtitles into MP4", fontSize = 13.sp, color = Color.White)
+                            Text("Burn subtitles into MP4", fontSize = 13.sp, color = Color.White)
                         }
                     }
 

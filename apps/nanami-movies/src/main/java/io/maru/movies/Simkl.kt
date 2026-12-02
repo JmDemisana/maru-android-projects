@@ -257,16 +257,22 @@ class Simkl(context: Context) {
 
     internal suspend fun connectWithToken(
         accessToken: String,
+        refreshToken: String = "",
+        expiresInSeconds: Long? = null,
+        scope: String = "media:read media:write",
         labelHint: String = "",
     ): SimklAccount = mutex.withLock {
         val cleaned = accessToken.trim()
         require(cleaned.isNotEmpty()) { "Missing SIMKL access token." }
         val activeClient = resolveEffectiveClientId().ifBlank { MASTER_CLIENT_ID }
+        val expiresAt = expiresInSeconds?.takeIf { it > 0L }
+            ?.let { System.currentTimeMillis() + it * 1_000L }
+            ?: Long.MAX_VALUE
         val token = Token(
             access = cleaned,
-            refresh = "",
-            expiresAt = Long.MAX_VALUE,
-            scope = "media:read media:write",
+            refresh = refreshToken.trim(),
+            expiresAt = expiresAt,
+            scope = scope.ifBlank { "media:read media:write" },
         )
         val viewer = runCatching { fetchViewerProfile(token.access, activeClient) }.getOrNull()
         storeAuthenticatedAccount(token, activeClient, viewer, labelHint)
@@ -773,8 +779,12 @@ class Simkl(context: Context) {
         val ready = if (token.refresh.isNotBlank() && token.expiresAt <= System.currentTimeMillis() + 60_000L) refresh(token) else token
         val requestBody = body?.toString()?.toRequestBody(JSON_TYPE)
         val response = request(path, clientId, requestBody, ready.access, query)
-        if (response.code == 401 && ready === token && ready.refresh.isNotBlank()) {
-            return request(path, clientId, requestBody, refresh(ready).access, query).requireSuccess()
+        if (response.code == 401 && ready === token) {
+            if (ready.refresh.isNotBlank()) {
+                return request(path, clientId, requestBody, refresh(ready).access, query).requireSuccess()
+            }
+            forgetCurrent()
+            throw IOException("Your Simkl connection expired. Connect your account again.")
         }
         return response.requireSuccess()
     }

@@ -3,6 +3,7 @@ package io.maru.movies
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -29,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.disguise.AppDisguiseManager
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.computeTvStreamCacheLimitBytes
+import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -78,6 +81,20 @@ internal fun MoviesSettings(
     var cellular by remember { mutableStateOf(vault.allowCellular(context)) }
     var seedOnWifi by remember { mutableStateOf(vault.seedOnWifi(context)) }
     var disguiseEnabled by remember { mutableStateOf(AppDisguiseManager.isDisguiseEnabled(context)) }
+
+    DisposableEffect(playerPrefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, _ ->
+            playbackSpeed = prefs.getFloat("speed", 1f).coerceIn(0.5f, 2f)
+            autoplay = prefs.getBoolean("autoplay", true)
+            timeline = prefs.getBoolean("persistent_progress", false)
+            swipeGestures = prefs.getBoolean("swipe_gestures", true)
+            autoSkip = prefs.getBoolean("auto_skip_intro", false)
+            subtitleBg = prefs.getBoolean("subtitle_background", true)
+            subtitleSize = prefs.getFloat("subtitle_size", 1f).coerceIn(0.75f, 1.5f)
+        }
+        playerPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { playerPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     val completedDownloads = remember(downloads) { downloads.filter { it.state == MovieDownloadState.COMPLETE } }
     val savedBytes = remember(completedDownloads) { completedDownloads.sumOf { it.progress?.total ?: 0L } }
@@ -211,7 +228,9 @@ internal fun MoviesSettings(
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (isCurrent) NetflixRed.copy(alpha = 0.16f) else NetflixSurface,
                                     border = BorderStroke(1.dp, if (isCurrent) NetflixRed else NetflixBorder),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.015f),
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -288,7 +307,9 @@ internal fun MoviesSettings(
                     ) {
                         Button(
                             onClick = { if (isTv) onOpenQrAuth() else onOpenWebAuth(savedAccounts.isNotEmpty()) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .nanamiFocusHighlight(Color.White, cornerRadius = 4.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
                             shape = RoundedCornerShape(4.dp),
                         ) {
@@ -313,7 +334,9 @@ internal fun MoviesSettings(
                         if (!isTv) {
                             OutlinedButton(
                                 onClick = onOpenQrAuth,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                                 border = BorderStroke(1.dp, NetflixBorder),
                                 shape = RoundedCornerShape(4.dp),
                             ) {
@@ -335,7 +358,9 @@ internal fun MoviesSettings(
                                         Toast.makeText(context, "Switched to Local Guest Mode", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                                 border = BorderStroke(1.dp, NetflixBorder),
                                 shape = RoundedCornerShape(4.dp),
                             ) {
@@ -553,12 +578,12 @@ internal fun MoviesSettings(
                             )
                         }
                         Slider(
-                            value = threshold.toFloat(),
+                            value = threshold.coerceIn(10, 100).toFloat(),
                             onValueChange = { raw ->
-                                threshold = raw.roundToInt().coerceIn(50, 100)
+                                threshold = raw.roundToInt().coerceIn(10, 100)
                                 MoviesPreferences.setCompletion(context, threshold)
                             },
-                            valueRange = 50f..100f,
+                            valueRange = 10f..100f,
                             colors = SliderDefaults.colors(
                                 thumbColor = NetflixRed,
                                 activeTrackColor = NetflixRed,
@@ -571,7 +596,7 @@ internal fun MoviesSettings(
                                 .selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            listOf(75, 80, 85, 90, 95).forEach { preset ->
+                            listOf(50, 75, 80, 90, 95).forEach { preset ->
                                 NetflixSettingChoice("$preset%", threshold == preset, Modifier.weight(1f)) {
                                     threshold = preset
                                     MoviesPreferences.setCompletion(context, preset)
@@ -660,16 +685,23 @@ internal fun MoviesSettings(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     NetflixSectionHeader(
-                        title = if (isTv) "TV Cache & About" else "Downloads & About",
-                        icon = Icons.Default.DownloadDone,
+                        title = if (isTv) "TV Streaming Cache & About" else "Downloads & About",
+                        icon = if (isTv) Icons.Default.Tv else Icons.Default.DownloadDone,
                         color = NetflixMatchGreen,
                         modifier = Modifier,
                     )
 
                     if (isTv) {
+                        val tvLimitBytes = remember(context) { computeTvStreamCacheLimitBytes(context.cacheDir) }
                         Text(
-                            text = "Offline downloads are disabled on Android TV. Streaming caches automatically stay capped to protect TV storage.",
-                            fontSize = 12.5.sp,
+                            text = "Streaming cache limit: ${Formatter.formatFileSize(context, tvLimitBytes)}",
+                            fontSize = 13.5.sp,
+                            color = NetflixMatchGreen,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Offline downloads are disabled on Android TV. Old streaming caches are cleared before playback to stay within the cache budget on low-storage TV devices.",
+                            fontSize = 12.sp,
                             color = NetflixTextMuted,
                             lineHeight = 17.sp,
                         )
@@ -742,7 +774,9 @@ private fun NetflixSettingChoice(
         shape = NetflixPillShape,
         color = if (isSelected) NetflixRed else NetflixSurface,
         border = BorderStroke(1.dp, if (isSelected) NetflixRed else NetflixBorder),
-        modifier = modifier.semantics { selected = isSelected },
+        modifier = modifier
+            .nanamiFocusHighlight(if (isSelected) Color.White else NetflixRed, cornerRadius = 4.dp)
+            .semantics { selected = isSelected },
     ) {
         Box(
             modifier = Modifier

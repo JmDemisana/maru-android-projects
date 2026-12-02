@@ -333,6 +333,7 @@ internal fun NetflixFeatureRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.015f)
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),

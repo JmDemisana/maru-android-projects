@@ -735,7 +735,7 @@ internal fun MoviesMyListScreen(
     isLoggedIn: Boolean,
     pendingSyncCount: Int,
     isSyncingQueue: Boolean,
-    @Suppress("UNUSED_PARAMETER") onConnectClick: () -> Unit,
+    onConnectClick: () -> Unit,
     open: (MovieTitle) -> Unit,
     @Suppress("UNUSED_PARAMETER") resume: (MovieTitle, WatchProgress) -> Unit,
     playOffline: (MovieTitle, MovieEpisode?, File) -> Unit,
@@ -854,6 +854,7 @@ internal fun MoviesMyListScreen(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .width(IntrinsicSize.Max)
+                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp)
                         .selectable(selected = isSelected, role = Role.Tab) {
                             selectedCategory = cat
                             selectedOfflineSeriesImdb = null
@@ -908,6 +909,28 @@ internal fun MoviesMyListScreen(
                 }
             }
             HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
+        } else if (!isLoggedIn && selectedCategory != MoviesLibraryCategory.DOWNLOADS) {
+            Surface(color = NetflixSurface, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Managing lists on this device. Connect SIMKL anytime for cloud sync.",
+                        fontSize = 11.5.sp,
+                        color = NetflixTextMuted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onConnectClick,
+                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                    ) {
+                        Text("Connect", color = NetflixRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+            HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
         }
 
         AnimatedContent(
@@ -954,6 +977,7 @@ internal fun MoviesMyListScreen(
                                     shape = CircleShape,
                                     color = Color(0xFF191920),
                                     border = BorderStroke(1.dp, Color(0xFF32323E)),
+                                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 18.dp),
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1257,7 +1281,16 @@ private fun MoviesDownloadsVaultTab(
                     deleteCandidate = null
                     scope.launch {
                         runCatching { vault.delete(context, target) }
-                        if (seriesDownloads.size <= 1) onSelectSeriesImdb(null)
+                            .onSuccess {
+                                if (seriesDownloads.size <= 1) onSelectSeriesImdb(null)
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "Couldn't remove this download.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                     }
                 }) { Text("Remove", color = NetflixRed, fontWeight = FontWeight.Bold) }
             },
@@ -1406,11 +1439,13 @@ internal fun MoviesSearchScreen(
     recent: List<WatchProgress>,
     ratings: Map<TitleRef, Int>,
     isLoggedIn: Boolean,
-    username: String,
+    username: String?,
     hideMature: Boolean,
     @Suppress("UNUSED_PARAMETER") onConnectClick: () -> Unit,
     open: (MovieTitle) -> Unit,
 ) {
+    val formFactor = rememberDeviceFormFactor()
+    val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 134.dp else 156.dp
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -1537,7 +1572,7 @@ internal fun MoviesSearchScreen(
                 if (showingBrowseHub) {
                     val visibleBrowse = browseItems.visible(hideMature)
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(134.dp),
+                        columns = GridCells.Adaptive(posterMinSize),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1559,7 +1594,8 @@ internal fun MoviesSearchScreen(
                         item(span = { GridItemSpan(maxLineSpan) }, key = "search_browse_title") {
                             val heading = when {
                                 selectedCategory != "For You" -> selectedCategory
-                                isLoggedIn -> "For You, @$username"
+                                isLoggedIn && !username.isNullOrBlank() -> "For You, @$username"
+                                isLoggedIn -> "For You"
                                 seedRefs.isNotEmpty() -> "Recommended From Your List"
                                 else -> "Top Picks"
                             }
@@ -1780,8 +1816,10 @@ private fun PosterGrid(
     contentPadding: PaddingValues = PaddingValues(horizontal = PagePadding, vertical = 12.dp),
     footer: (@Composable () -> Unit)? = null,
 ) {
+    val formFactor = rememberDeviceFormFactor()
+    val gridMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 124.dp else 156.dp
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(124.dp),
+        columns = GridCells.Adaptive(gridMinSize),
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -35,6 +35,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import io.maru.manime.extensions.StremioStreamResult
 import io.maru.manime.extensions.SubtitleTrack
+import io.maru.manime.tv.nanamiFocusHighlight
 import kotlin.math.abs
 
 internal data class MovieTrack(val group: Tracks.Group, val index: Int, val label: String) {
@@ -65,6 +66,7 @@ internal fun movieTrackChoices(tracks: Tracks, type: Int): List<MovieTrack> = bu
 @Composable
 internal fun MoviePlaybackSettingsSheet(
     visible: Boolean,
+    isTv: Boolean = false,
     showVideoSourcesFirst: Boolean,
     options: MoviePlayerOptions,
     onOptions: (MoviePlayerOptions) -> Unit,
@@ -124,7 +126,10 @@ internal fun MoviePlaybackSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        IconButton(onClick = onDismiss) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to video", tint = Color.White)
                         }
                         Text(
@@ -179,7 +184,9 @@ internal fun MoviePlaybackSettingsSheet(
                                             shape = RoundedCornerShape(4.dp),
                                             color = if (sel) NetflixRed else NetflixCardBg,
                                             border = BorderStroke(1.dp, if (sel) NetflixRed else NetflixBorder),
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .nanamiFocusHighlight(if (sel) Color.White else NetflixRed, cornerRadius = 4.dp),
                                         ) {
                                             Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                                 Text(
@@ -205,7 +212,9 @@ internal fun MoviePlaybackSettingsSheet(
                                             shape = RoundedCornerShape(4.dp),
                                             color = if (sel) NetflixRed.copy(alpha = 0.20f) else NetflixCardBg,
                                             border = BorderStroke(1.dp, if (sel) NetflixRed else NetflixBorder),
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                                         ) {
                                             Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                                 Text(
@@ -219,12 +228,14 @@ internal fun MoviePlaybackSettingsSheet(
                                     }
                                 }
 
-                                SheetToggleRow(
-                                    label = "Swipe up/down for brightness & volume",
-                                    subtitle = "Left side adjusts brightness, right side adjusts volume",
-                                    checked = options.swipeGestures,
-                                    onCheckedChange = { onOptions(options.copy(swipeGestures = it)) },
-                                )
+                                if (!isTv) {
+                                    SheetToggleRow(
+                                        label = "Swipe up/down for brightness & volume",
+                                        subtitle = "Left side adjusts brightness, right side adjusts volume",
+                                        checked = options.swipeGestures,
+                                        onCheckedChange = { onOptions(options.copy(swipeGestures = it)) },
+                                    )
+                                }
 
                                 SheetToggleRow(
                                     label = "Persistent bottom progress bar",
@@ -311,7 +322,9 @@ internal fun MoviePlaybackSettingsSheet(
                                             shape = RoundedCornerShape(4.dp),
                                             color = if (sel) NetflixRed else NetflixCardBg,
                                             border = BorderStroke(1.dp, if (sel) NetflixRed else NetflixBorder),
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .nanamiFocusHighlight(if (sel) Color.White else NetflixRed, cornerRadius = 4.dp),
                                         ) {
                                             Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                                 Text(
@@ -359,8 +372,9 @@ internal fun MoviePlaybackSettingsSheet(
                                 } else {
                                     subtitleOptions.take(12).forEach { extSub ->
                                         val isSelected = !subsCurrentlyOff && selectedSubtitle?.url == extSub.url
+                                        val originLabel = if (extSub.url.startsWith("file://")) "Saved" else "Cloud"
                                         SheetTrackRow(
-                                            label = "${languageName(extSub.language)} (Cloud)",
+                                            label = "${languageName(extSub.language)} ($originLabel)",
                                             selected = isSelected,
                                             onClick = {
                                                 onSelectExternal(extSub)
@@ -414,6 +428,7 @@ private fun LazyListScope.movieSourceItems(
                 )
                 TextButton(
                     onClick = onRetrySources,
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(15.dp))
@@ -469,7 +484,9 @@ private fun SheetTrackRow(
         shape = RoundedCornerShape(4.dp),
         color = if (selected) NetflixRed.copy(alpha = 0.20f) else NetflixCardBg,
         border = BorderStroke(1.dp, if (selected) NetflixRed else NetflixBorder),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.015f),
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -504,7 +521,9 @@ private fun SheetSourceRow(
         shape = RoundedCornerShape(4.dp),
         color = if (selected) NetflixRed.copy(alpha = 0.20f) else NetflixCardBg,
         border = BorderStroke(1.dp, if (selected) NetflixRed else NetflixBorder),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.015f),
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -549,7 +568,9 @@ private fun SheetToggleRow(
         shape = RoundedCornerShape(4.dp),
         color = NetflixCardBg,
         border = BorderStroke(1.dp, NetflixBorder),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.015f),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),

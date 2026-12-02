@@ -10,10 +10,10 @@ internal object MoviesPreferences {
 
     private fun general(context: Context) = context.getSharedPreferences("movies_settings", Context.MODE_PRIVATE)
 
-    fun completion(context: Context): Int = general(context).getInt("watched_percent", 90).coerceIn(50, 100)
+    fun completion(context: Context): Int = general(context).getInt("watched_percent", 90).coerceIn(10, 100)
 
     fun setCompletion(context: Context, percent: Int) {
-        general(context).edit().putInt("watched_percent", percent.coerceIn(50, 100)).apply()
+        general(context).edit().putInt("watched_percent", percent.coerceIn(10, 100)).apply()
     }
 
     fun hideMature(context: Context): Boolean = general(context).getBoolean("hide_mature", false)

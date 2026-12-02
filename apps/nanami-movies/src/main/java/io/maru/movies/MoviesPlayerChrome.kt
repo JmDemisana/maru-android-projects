@@ -93,6 +93,7 @@ internal fun MoviePlayerChrome(
     readVolume: () -> Float,
     setVolume: (Float) -> Unit,
     onRetry: () -> Unit,
+    retryLabel: String = "Try Again",
     tools: @Composable (Boolean) -> Unit,
 ) {
     val state by rememberUpdatedState(ui)
@@ -204,7 +205,10 @@ internal fun MoviePlayerChrome(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Column(
@@ -229,7 +233,10 @@ internal fun MoviePlayerChrome(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = onSettings) {
+                    IconButton(
+                        onClick = onSettings,
+                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                    ) {
                         Icon(Icons.Default.Settings, contentDescription = "Playback settings", tint = Color.White)
                     }
                 }
@@ -290,13 +297,14 @@ internal fun MoviePlayerChrome(
                             Spacer(Modifier.height(4.dp))
                             Button(
                                 onClick = onRetry,
+                                modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = NetflixRed,
                                     contentColor = Color.White,
                                 ),
                                 shape = RoundedCornerShape(6.dp),
                             ) {
-                                Text("Try Again", fontWeight = FontWeight.ExtraBold)
+                                Text(retryLabel, fontWeight = FontWeight.ExtraBold)
                             }
                         }
                     }
@@ -313,7 +321,10 @@ internal fun MoviePlayerChrome(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showButtons) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Column(
@@ -490,7 +501,8 @@ internal fun MoviePlayerChrome(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.End))
-                    .padding(end = 18.dp, bottom = if (showButtons) 88.dp else 22.dp),
+                    .padding(end = 18.dp, bottom = if (showButtons) 88.dp else 22.dp)
+                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -531,13 +543,17 @@ internal fun MoviePlayerChrome(
                     }
                     Button(
                         onClick = onNextEpisode,
+                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = NetflixWhite, contentColor = Color.Black),
                         shape = RoundedCornerShape(4.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text("Play Now", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                     }
-                    IconButton(onClick = onCancelNext) {
+                    IconButton(
+                        onClick = onCancelNext,
+                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Cancel autoplay", tint = Color.White)
                     }
                 }

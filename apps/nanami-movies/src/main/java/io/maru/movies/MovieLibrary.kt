@@ -125,10 +125,18 @@ internal class MovieLibrary(context: Context) {
     fun progress(title: TitleRef, episode: MovieEpisode?): WatchProgress? =
         read("progress/${WatchProgress(title, episode?.season, episode?.episode, 0, 0, 0).key}")
 
-    fun record(title: TitleRef, episode: MovieEpisode?, position: Long, duration: Long, completion: Int): WatchProgress? {
+    fun record(
+        title: TitleRef,
+        episode: MovieEpisode?,
+        position: Long,
+        duration: Long,
+        completion: Int,
+        allowCompletion: Boolean = true,
+    ): WatchProgress? {
         if (position <= 0 || duration <= 0) return null
         val previous = progress(title, episode)
-        val completed = previous?.completed == true || position >= duration * completion.coerceIn(50, 100) / 100.0
+        val completed = previous?.completed == true ||
+            (allowCompletion && position >= duration * completion.coerceIn(10, 100) / 100.0)
         val progress = WatchProgress(title, episode?.season, episode?.episode, position, duration, System.currentTimeMillis(), completed)
         if (previous != null && previous.completed && completed) return previous
         if (previous != null && position == previous.position && duration == previous.duration && !completed) return previous

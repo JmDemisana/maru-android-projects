@@ -6,6 +6,7 @@ import android.util.AtomicFile
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.maru.manime.cast.NanamiCastSubtitleHelper
+import io.maru.manime.tv.isAndroidTv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +61,7 @@ internal object MoviesDownloadVault {
     }
 
     suspend fun enqueue(context: Context, title: MovieTitle, episodes: List<MovieEpisode?>): Int = withContext(Dispatchers.IO) {
+        if (isAndroidTv(context)) return@withContext 0
         require(title.imdbId.matches(imdbIdPattern)) { "Invalid IMDb title ID." }
         require(episodes.all { episode ->
             if (title.kind == MovieKind.MOVIE) episode == null else

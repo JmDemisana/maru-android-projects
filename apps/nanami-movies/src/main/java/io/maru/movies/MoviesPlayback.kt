@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +50,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -63,8 +66,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import io.maru.manime.cast.NanamiCastSubtitleHelper
 import io.maru.manime.extensions.StremioStreamResult
 import io.maru.manime.extensions.SubtitleTrack
+import io.maru.manime.player.LiveCueRecorder
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
@@ -220,10 +225,12 @@ private fun MoviePlaybackSession(
     var inPip by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     val supportsPip = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
     var subtitleOptions by remember(streamId) { mutableStateOf<List<SubtitleTrack>?>(null) }
+    var offlineSubtitleTracks by remember(streamId, offlineFile) { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var segmentOptions by remember(streamId) { mutableStateOf(emptyList<MovieSegment>()) }
     var autoSkipped by remember(streamId) { mutableStateOf(false) }
     var externalSubtitle by remember(streamId) { mutableStateOf<SubtitleTrack?>(null) }
     var ensureTextOverride by remember(streamId) { mutableStateOf<String?>(null) }
+    val liveCueRecorder = remember(streamId) { LiveCueRecorder() }
     var showOpeningAdvisory by remember(streamId) { mutableStateOf(false) }
     var advisoryShownForStream by remember(streamId) { mutableStateOf(false) }
     var hasRenderedFrame by remember(streamId) { mutableStateOf(false) }
@@ -376,6 +383,13 @@ private fun MoviePlaybackSession(
                 Log.w("MoviesPlayback", "Media3 playback failed: ${error.errorCodeName}")
                 failure = "This video source stopped playing."
             }
+
+            override fun onCues(cueGroup: CueGroup) {
+                val text = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                liveCueRecorder.onCues(player.currentPosition.coerceAtLeast(0L), text)
+            }
         }
         val session = runCatching {
             val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
@@ -451,6 +465,9 @@ private fun MoviePlaybackSession(
         val unitLabel = if (episode != null) "Episode ${episode.episode}" else "Movie"
         if (useOffline && offlineFile != null) {
             status = "Opening saved download…"
+            offlineSubtitleTracks = withContext(Dispatchers.IO) {
+                NanamiCastSubtitleHelper.loadOfflineVttFiles(offlineFile, context.cacheDir)
+            }.map { SubtitleTrack(url = Uri.fromFile(it.file).toString(), language = it.language) }
             activeMedia = PlayerMedia(Uri.fromFile(offlineFile), DefaultDataSource.Factory(context))
             return@LaunchedEffect
         }
@@ -635,10 +652,18 @@ private fun MoviePlaybackSession(
         resetControls()
     }
 
+    val playerRootFocus = remember { FocusRequester() }
+    LaunchedEffect(controls, showSettingsSheet, problem) {
+        if (!controls && !showSettingsSheet && problem == null) {
+            runCatching { playerRootFocus.requestFocus() }
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(playerRootFocus)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
@@ -816,7 +841,14 @@ private fun MoviePlaybackSession(
                     sourceAttempt++
                 } else lookupAttempt++
             },
+            retryLabel = if (useOffline) "Try Streaming Instead" else "Try Again",
             tools = { visible ->
+                val clipSubSizeKey = when {
+                    options.subtitleSize <= 0.85f -> "SMALL"
+                    options.subtitleSize >= 1.40f -> "EXTRA_LARGE"
+                    options.subtitleSize >= 1.20f -> "LARGE"
+                    else -> "MEDIUM"
+                }
                 MoviesPlayerTools(
                     title = title,
                     episode = episode,
@@ -825,6 +857,13 @@ private fun MoviePlaybackSession(
                     dataSource = activeMedia?.factory,
                     position = ui.position,
                     duration = ui.duration,
+                    activeSubtitle = externalSubtitle ?: offlineSubtitleTracks.firstOrNull(),
+                    subtitleBlackFill = options.subtitleBackground,
+                    subtitleSizeKey = clipSubSizeKey,
+                    captureRecordedCues = {
+                        liveCueRecorder.flush(player.currentPosition.coerceAtLeast(0L))
+                        liveCueRecorder.snapshot()
+                    },
                     visible = visible,
                     onClipVisibilityChanged = { clipOpen ->
                         if (clipOpen) {
@@ -844,6 +883,7 @@ private fun MoviePlaybackSession(
         val addOnSubtitles = selected?.subtitles.orEmpty().filter { Uri.parse(it.url).scheme == "https" }
         MoviePlaybackSettingsSheet(
             visible = showSettingsSheet && !inPip,
+            isTv = isTv,
             showVideoSourcesFirst = showVideoSourcesFirst,
             options = options,
             onOptions = ::setOptions,
@@ -859,7 +899,7 @@ private fun MoviePlaybackSession(
                 showSettingsSheet = false
             },
             tracks = ui.tracks,
-            subtitleOptions = (addOnSubtitles + subtitleOptions.orEmpty()).distinctBy(SubtitleTrack::url),
+            subtitleOptions = (offlineSubtitleTracks + addOnSubtitles + subtitleOptions.orEmpty()).distinctBy(SubtitleTrack::url),
             subtitlesLoading = subtitleOptions == null && !useOffline,
             selectedSubtitle = externalSubtitle,
             onSelectExternal = ::selectExternal,
