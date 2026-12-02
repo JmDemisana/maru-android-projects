@@ -57,6 +57,7 @@ import io.maru.manime.extensions.CrunchyEpisodeMeta
 import io.maru.manime.extensions.CrunchyrollStreamEngine
 import io.maru.manime.extensions.StreamDubStatus
 import io.maru.manime.player.PlayerScreen
+import io.maru.manime.torrent.OfflineBatchRequest
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
@@ -337,49 +338,30 @@ fun AnimeDetailScreen(
             ).show()
             return
         }
-        val targets = episodesToDownload.filter { ep ->
-            pendingOfflineActions.put(anime.mediaId to ep.episodeNumber, Unit) == null
-        }
-        if (targets.isEmpty()) return
         isBatchQueueingUnwatched = true
-        Toast.makeText(
-            context,
-            "Queueing ${targets.size} unwatched episode${if (targets.size == 1) "" else "s"} for offline download…",
-            Toast.LENGTH_SHORT
-        ).show()
-
         scope.launch {
-            var queuedCount = 0
             try {
                 val prefQual = prefs.preferredQuality.first()
-                for (ep in targets) {
-                    val key = anime.mediaId to ep.episodeNumber
-                    try {
-                        val epTitle = ep.title.ifBlank { "Episode ${ep.episodeNumber}" }
-                        val ok = resolveAndEnqueueEpisodeDownload(
-                            anime = anime,
-                            episode = ep,
-                            episodeTitle = epTitle,
-                            audioMode = audioMode,
-                            preferredQuality = prefQual,
-                            silentToast = true
-                        )
-                        if (ok) queuedCount++
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                    } finally {
-                        pendingOfflineActions.remove(key)
-                    }
+                val requests = episodesToDownload.map { ep ->
+                    OfflineBatchRequest(
+                        anime = anime,
+                        episodeNum = ep.episodeNumber,
+                        episodeTitle = ep.title.ifBlank { "Episode ${ep.episodeNumber}" },
+                        thumbnailUrl = ep.thumbnail ?: anime.bannerUrl ?: anime.coverUrl,
+                        preferredAudio = audioMode,
+                        preferredQuality = prefQual
+                    )
+                }
+                val queuedCount = withContext(Dispatchers.IO) {
+                    TorrentStreamService.enqueueOfflineBatch(context, requests)
                 }
                 val summary = when {
-                    queuedCount == 0 -> "No downloadable sources found for unwatched episodes right now."
-                    queuedCount == targets.size -> "Queued $queuedCount unwatched episode${if (queuedCount == 1) "" else "s"} in Downloads."
-                    else -> "Queued $queuedCount of ${targets.size} unwatched episodes in Downloads."
+                    queuedCount == 0 -> "Selected episodes are already downloaded or queued."
+                    queuedCount == 1 -> "Queued 1 unwatched episode in Downloads."
+                    else -> "Queued $queuedCount unwatched episodes in Downloads."
                 }
                 Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
             } finally {
-                targets.forEach { pendingOfflineActions.remove(anime.mediaId to it.episodeNumber) }
                 isBatchQueueingUnwatched = false
             }
         }

@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import io.maru.manime.AnimeMedia
 import io.maru.manime.MAnimePrefs
 import io.maru.manime.NanamiDiagnostics
 import io.maru.manime.cast.NanamiCastSubtitleHelper
@@ -21,6 +22,7 @@ import io.maru.manime.extensions.CrunchyrollStreamEngine
 import io.maru.manime.extensions.StreamLink
 import io.maru.manime.extensions.StremioAddonClient
 import io.maru.manime.extensions.SubtitleTrack
+import io.maru.manime.isExplicitAdultAnime
 import io.maru.manime.readResponse
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.enforceStreamCacheBudget
@@ -56,6 +58,7 @@ import java.net.NetworkInterface
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -81,6 +84,15 @@ data class OfflineDownloadCandidate(
     val headers: Map<String, String> = emptyMap(),
     val verifiedAdultEpisode: Boolean = false,
     val subtitles: List<SubtitleTrack> = emptyList()
+)
+
+data class OfflineBatchRequest(
+    val anime: AnimeMedia,
+    val episodeNum: Int,
+    val episodeTitle: String,
+    val thumbnailUrl: String?,
+    val preferredAudio: String,
+    val preferredQuality: String
 )
 
 internal fun selectDownloadCandidates(
@@ -220,6 +232,7 @@ class TorrentStreamService : Service() {
     companion object {
         const val ACTION_START_STREAM = "io.maru.manime.action.START_STREAM"
         const val ACTION_DOWNLOAD_OFFLINE = "io.maru.manime.action.DOWNLOAD_OFFLINE"
+        const val ACTION_DOWNLOAD_OFFLINE_BATCH = "io.maru.manime.action.DOWNLOAD_OFFLINE_BATCH"
         const val ACTION_SERVE_OFFLINE_CAST = "io.maru.manime.action.SERVE_OFFLINE_CAST"
         private const val ACTION_GENERATE_DIAGNOSTICS = "io.maru.manime.action.GENERATE_DIAGNOSTICS"
         private const val ACTION_CANCEL_DIAGNOSTICS = "io.maru.manime.action.CANCEL_DIAGNOSTICS"
@@ -356,6 +369,7 @@ class TorrentStreamService : Service() {
         suspend fun deleteOfflineEpisode(context: Context, mediaId: Int, episodeNum: Int): Boolean =
             withContext(Dispatchers.IO) {
                 synchronized(OfflineVault.lock) {
+                    pendingBatchQueue.removeIf { it.anime.mediaId == mediaId && it.episodeNum == episodeNum }
                     offlineJobs[mediaId to episodeNum]?.cancel()
                     seedingJobs.remove(mediaId to episodeNum)?.cancel()
                     OfflineVault.delete(context, mediaId, episodeNum)
@@ -402,6 +416,87 @@ class TorrentStreamService : Service() {
                 }
             }
             return requestId
+        }
+
+        private val pendingBatchQueue = ConcurrentLinkedQueue<OfflineBatchRequest>()
+
+        fun enqueueOfflineBatch(
+            context: Context,
+            requests: List<OfflineBatchRequest>
+        ): Int {
+            if (isAndroidTv(context) || requests.isEmpty()) return 0
+            val appCtx = context.applicationContext
+            val queued = mutableListOf<OfflineBatchRequest>()
+            synchronized(OfflineVault.lock) {
+                OfflineVault.load(appCtx)
+                for (req in requests) {
+                    val key = req.anime.mediaId to req.episodeNum
+                    if (offlineJobs[key]?.isActive == true) continue
+                    if (OfflineVault.getCompleted(appCtx, req.anime.mediaId, req.episodeNum) != null) continue
+                    val alreadyQueued = pendingBatchQueue.any {
+                        it.anime.mediaId == req.anime.mediaId && it.episodeNum == req.episodeNum
+                    }
+                    if (alreadyQueued) continue
+                    val finalFile = OfflineVault.episodeFile(appCtx, req.anime.mediaId, req.episodeNum)
+                    val isExplicitAdult = isExplicitAdultAnime(req.anime.isAdult, req.anime.genres)
+                    OfflineVault.update(
+                        appCtx,
+                        OfflineEpisodeEntry(
+                            mediaId = req.anime.mediaId,
+                            animeTitle = req.anime.title,
+                            episodeNumber = req.episodeNum,
+                            episodeTitle = req.episodeTitle,
+                            coverUrl = req.anime.coverUrl,
+                            thumbnailUrl = req.thumbnailUrl ?: req.anime.bannerUrl ?: req.anime.coverUrl,
+                            audioType = req.preferredAudio,
+                            quality = req.preferredQuality,
+                            vaultFilePath = finalFile.absolutePath,
+                            sizeBytes = 0,
+                            downloadedBytes = 0,
+                            progressPercent = 0,
+                            isCompleted = false,
+                            addedAt = System.currentTimeMillis(),
+                            statusText = "Queued for download…",
+                            isAdultContent = isExplicitAdult.takeIf { req.anime.hasKnownAdultRating }
+                        )
+                    )
+                    pendingBatchQueue.add(req)
+                    queued.add(req)
+                }
+            }
+            if (queued.isEmpty()) return 0
+
+            val intent = Intent(appCtx, TorrentStreamService::class.java).apply {
+                action = ACTION_DOWNLOAD_OFFLINE_BATCH
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            } catch (e: Exception) {
+                Log.w("TorrentStreamService", "Could not start batch offline download service", e)
+                synchronized(OfflineVault.lock) {
+                    queued.forEach { req ->
+                        pendingBatchQueue.remove(req)
+                        val existing = OfflineVault.episodes.value.firstOrNull {
+                            it.mediaId == req.anime.mediaId && it.episodeNumber == req.episodeNum && !it.isCompleted
+                        }
+                        if (existing != null) {
+                            OfflineVault.update(
+                                appCtx,
+                                existing.copy(
+                                    failure = "Background download service was blocked. Open the app and tap Retry.",
+                                    statusText = null
+                                )
+                            )
+                        }
+                    }
+                }
+                return 0
+            }
+            return queued.size
         }
 
         fun startOfflineDownload(
@@ -621,6 +716,20 @@ class TorrentStreamService : Service() {
                     candidatesJson = candidatesJson,
                     isAdultContent = isAdultContent
                 )
+            }
+            ACTION_DOWNLOAD_OFFLINE_BATCH -> {
+                if (isAndroidTv(applicationContext)) {
+                    pendingBatchQueue.clear()
+                    stopIfIdle()
+                    return START_NOT_STICKY
+                }
+                var startedAny = false
+                while (true) {
+                    val req = pendingBatchQueue.poll() ?: break
+                    launchBatchOfflineDownload(req)
+                    startedAny = true
+                }
+                if (!startedAny) stopIfIdle()
             }
             ACTION_SERVE_OFFLINE_CAST -> {
                 val rawPath = intent.getStringExtra(EXTRA_OFFLINE_FILE_PATH)
@@ -950,6 +1059,25 @@ class TorrentStreamService : Service() {
         }
     }
 
+    private fun launchBatchOfflineDownload(req: OfflineBatchRequest) {
+        val isExplicitAdult = isExplicitAdultAnime(req.anime.isAdult, req.anime.genres)
+        launchOfflineDownload(
+            magnetUri = "",
+            preferredFileIdx = null,
+            mediaId = req.anime.mediaId,
+            animeTitle = req.anime.title,
+            episodeNum = req.episodeNum,
+            episodeTitle = req.episodeTitle,
+            coverUrl = req.anime.coverUrl,
+            thumbnailUrl = req.thumbnailUrl ?: req.anime.bannerUrl ?: req.anime.coverUrl,
+            audioType = req.preferredAudio,
+            quality = req.preferredQuality,
+            candidatesJson = null,
+            isAdultContent = isExplicitAdult.takeIf { req.anime.hasKnownAdultRating },
+            batchRequest = req
+        )
+    }
+
     private fun launchOfflineDownload(
         magnetUri: String,
         preferredFileIdx: Int?,
@@ -962,23 +1090,30 @@ class TorrentStreamService : Service() {
         audioType: String,
         quality: String,
         candidatesJson: String? = null,
-        isAdultContent: Boolean? = null
+        isAdultContent: Boolean? = null,
+        batchRequest: OfflineBatchRequest? = null
     ) {
         val key = mediaId to episodeNum
         val context = applicationContext
         val decoded = decodeOfflineCandidates(candidatesJson)
-        val candidates = decoded.ifEmpty {
-            listOf(
-                OfflineDownloadCandidate(
-                    url = magnetUri,
-                    isTorrent = magnetUri.startsWith("magnet:", ignoreCase = true),
-                    fileIdx = preferredFileIdx,
-                    audioType = audioType,
-                    quality = quality
+        val initialCandidates = decoded.ifEmpty {
+            if (magnetUri.isBlank()) {
+                emptyList()
+            } else {
+                listOf(
+                    OfflineDownloadCandidate(
+                        url = magnetUri,
+                        isTorrent = magnetUri.startsWith("magnet:", ignoreCase = true),
+                        fileIdx = preferredFileIdx,
+                        audioType = audioType,
+                        quality = quality
+                    )
                 )
-            )
+            }
         }
-        val persistedCandidatesJson = encodeOfflineCandidates(candidates)
+        val persistedCandidatesJson = if (initialCandidates.isNotEmpty()) {
+            encodeOfflineCandidates(initialCandidates)
+        } else null
 
         synchronized(OfflineVault.lock) {
             if (offlineJobs[key]?.isActive == true) return
@@ -1084,6 +1219,51 @@ class TorrentStreamService : Service() {
                         throw OfflineDownloadException(
                             "Cellular downloads are disabled. Connect to Wi-Fi or allow cellular downloads, then tap Retry."
                         )
+                    }
+                    val candidates = if (initialCandidates.isNotEmpty()) {
+                        initialCandidates
+                    } else if (batchRequest != null) {
+                        publishEntry(entry.copy(statusText = "Finding download sources…"))
+                        updateNotification("Finding sources: $animeTitle • Ep $episodeNum", progressPercent = 0)
+                        val anime = batchRequest.anime
+                        val isExplicitAdult = isExplicitAdultAnime(anime.isAdult, anime.genres)
+                        val streams = CrunchyrollStreamEngine.resolveRankedStreams(
+                            anilistId = anime.mediaId,
+                            animeTitle = anime.title,
+                            episodeNum = episodeNum,
+                            preferredAudio = batchRequest.preferredAudio,
+                            preferredQuality = batchRequest.preferredQuality,
+                            isMovie = anime.format == "MOVIE",
+                            altTitles = anime.candidateTitlesForStream,
+                            isStandalone = anime.isStandaloneFeature,
+                            isAdult = anime.isAdult,
+                            genres = anime.genres,
+                            isMusicOrConcert = anime.isMusicOrConcert,
+                            trailerYoutubeId = anime.trailerYoutubeId,
+                            externalLinks = anime.externalLinks
+                        )
+                        val resolved = selectDownloadCandidates(
+                            streams = streams,
+                            preferredAudio = batchRequest.preferredAudio,
+                            requireVerifiedAdultEpisode = isExplicitAdult
+                        )
+                        if (resolved.isEmpty()) {
+                            val audioLabel = if (batchRequest.preferredAudio == "DUB") "English dub" else "playable"
+                            throw OfflineDownloadException("No $audioLabel download source found right now. Tap Retry.")
+                        }
+                        val encoded = encodeOfflineCandidates(resolved)
+                        val primary = resolved.first()
+                        publishEntry(
+                            entry.copy(
+                                audioType = primary.audioType,
+                                quality = primary.quality,
+                                retryCandidatesJson = encoded,
+                                statusText = "Connecting to source…"
+                            )
+                        )
+                        resolved
+                    } else {
+                        throw OfflineDownloadException("No downloadable source found right now. Tap Retry.")
                     }
                     publishEntry(entry.copy(statusText = "Connecting to source…"))
                     updateNotification("Preparing download: $animeTitle • Ep $episodeNum", progressPercent = 0)

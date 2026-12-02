@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -152,6 +153,19 @@ fun ProfileScreen(
     val allOfflineEpisodes by TorrentStreamService.offlineEpisodes.collectAsState()
     val offlineEpisodes = remember(allOfflineEpisodes, hideNsfwContent) {
         if (hideNsfwContent) allOfflineEpisodes.filter { it.isAdultContent == false } else allOfflineEpisodes
+    }
+    val watchedProgressByMediaId = remember(allLists) {
+        buildMap<Int, Int> {
+            allLists.values.asSequence().flatten().forEach { media ->
+                val effectiveProgress = if (media.listStatus == "COMPLETED" && (media.episodes ?: 0) > 0) {
+                    maxOf(media.progress, media.episodes ?: 0)
+                } else {
+                    media.progress
+                }
+                val prev = this[media.mediaId] ?: 0
+                if (effectiveProgress > prev) this[media.mediaId] = effectiveProgress
+            }
+        }
     }
     var activeOfflinePlaying by remember { mutableStateOf<OfflineEpisodeEntry?>(null) }
     var selectedOfflineSeriesId by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -550,11 +564,13 @@ fun ProfileScreen(
                                 NanamiAnimeCastInfoNoticeCard()
                             }
                             items(seriesEps, key = { "${it.mediaId}_${it.episodeNumber}" }) { item ->
+                                val isWatched = (watchedProgressByMediaId[item.mediaId] ?: 0) >= item.episodeNumber
                                 OfflineEpisodeDownloadCard(
                                     item = item,
                                     showSeriesTitle = false,
                                     canPlay = prefs != null,
                                     isActiveCast = activeCastKey == "anime:${item.mediaId}:e${item.episodeNumber}",
+                                    isWatched = isWatched,
                                     onPlay = { activeOfflinePlaying = item },
                                     onCast = { onCastOffline(item) },
                                     onRetry = { retryFailedDownload(item) },
@@ -565,71 +581,53 @@ fun ProfileScreen(
                     }
                 } else {
                     val groupedSeries = remember(offlineEpisodes) {
-                        offlineEpisodes.groupBy { it.mediaId }.values.toList()
+                        offlineEpisodes.groupBy { it.mediaId }.values
+                            .sortedByDescending { eps -> eps.maxOf { it.addedAt } }
                     }
-                    val multiSeries = remember(groupedSeries) { groupedSeries.filter { it.size > 1 } }
-                    val singleDownloads = remember(groupedSeries) { groupedSeries.filter { it.size == 1 }.flatten() }
                     val totalDownloadedBytes = remember(offlineEpisodes) {
                         offlineEpisodes.filter { it.isCompleted }.sumOf { it.sizeBytes }
                     }
 
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(posterMinSize),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
-                        item(key = "dl_cast_notice") {
-                            NanamiAnimeCastInfoNoticeCard()
-                        }
-                        if (totalDownloadedBytes > 0L) {
-                            item(key = "dl_storage_summary") {
-                                val doneCount = offlineEpisodes.count { it.isCompleted }
-                                Text(
-                                    text = "$doneCount downloaded · ${android.text.format.Formatter.formatFileSize(context, totalDownloadedBytes)}",
-                                    fontSize = 12.sp,
-                                    color = MaruTextMuted
-                                )
-                            }
-                        }
-                        if (multiSeries.isNotEmpty()) {
-                            item(key = "dl_series_folders") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                NanamiAnimeCastInfoNoticeCard()
+                                if (totalDownloadedBytes > 0L) {
+                                    val doneCount = offlineEpisodes.count { it.isCompleted }
                                     Text(
-                                        text = "Downloaded Series",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White
+                                        text = "$doneCount downloaded · ${android.text.format.Formatter.formatFileSize(context, totalDownloadedBytes)}",
+                                        fontSize = 12.sp,
+                                        color = MaruTextMuted
                                     )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        items(multiSeries, key = { "dl_series_${it.first().mediaId}" }) { eps ->
-                                            val seriesMedia = eps.first().toAnimeSummary()
-                                            val completedCount = eps.count { it.isCompleted }
-                                            val activeCount = eps.count { !it.isCompleted && it.failure == null }
-                                            val epCountLabel = when {
-                                                activeCount > 0 -> "$completedCount/${eps.size} Ready • Downloading…"
-                                                else -> "${eps.size} Episodes Saved"
-                                            }
-                                            PosterCard(
-                                                media = seriesMedia,
-                                                subtitleOverride = epCountLabel,
-                                                onClick = { selectedOfflineSeriesId = seriesMedia.mediaId },
-                                                modifier = Modifier.width(136.dp)
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
-                        items(singleDownloads, key = { "dl_solo_${it.mediaId}_${it.episodeNumber}" }) { item ->
-                            OfflineEpisodeDownloadCard(
-                                item = item,
-                                showSeriesTitle = true,
-                                canPlay = prefs != null,
-                                isActiveCast = activeCastKey == "anime:${item.mediaId}:e${item.episodeNumber}",
-                                onPlay = { activeOfflinePlaying = item },
-                                onCast = { onCastOffline(item) },
-                                onRetry = { retryFailedDownload(item) },
-                                onDelete = { deleteCandidate = item }
+                        items(groupedSeries, key = { "dl_series_${it.first().mediaId}" }) { eps ->
+                            val seriesMedia = eps.first().toAnimeSummary()
+                            val completedCount = eps.count { it.isCompleted }
+                            val activeCount = eps.count { !it.isCompleted && it.failure == null }
+                            val watchedProg = watchedProgressByMediaId[seriesMedia.mediaId] ?: 0
+                            val watchedCount = eps.count { watchedProg >= it.episodeNumber }
+                            val allEpsWatched = completedCount > 0 && watchedCount >= eps.size && activeCount == 0
+                            val epCountLabel = when {
+                                activeCount > 0 -> "$completedCount/${eps.size} Ready • Downloading…"
+                                allEpsWatched -> "${eps.size} ${if (eps.size == 1) "Ep" else "Eps"} • Watched"
+                                watchedCount > 0 -> "${eps.size} Saved • $watchedCount/${eps.size} Watched"
+                                else -> "${eps.size} ${if (eps.size == 1) "Episode" else "Episodes"} Saved"
+                            }
+                            PosterCard(
+                                media = seriesMedia,
+                                subtitleOverride = epCountLabel,
+                                watched = allEpsWatched,
+                                onClick = { selectedOfflineSeriesId = seriesMedia.mediaId }
                             )
                         }
                     }
@@ -912,6 +910,7 @@ private fun OfflineEpisodeDownloadCard(
     showSeriesTitle: Boolean,
     canPlay: Boolean,
     isActiveCast: Boolean,
+    isWatched: Boolean = false,
     onPlay: () -> Unit,
     onCast: () -> Unit,
     onRetry: () -> Unit,
@@ -922,7 +921,10 @@ private fun OfflineEpisodeDownloadCard(
         animationSpec = tween(250),
         label = "dl_progress"
     )
-    GlassCard(modifier = Modifier.fillMaxWidth()) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        border = if (isWatched) CrunchyTeal.copy(alpha = 0.55f) else MaruGlassBorderSoft
+    ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
                 modifier = Modifier
@@ -962,6 +964,26 @@ private fun OfflineEpisodeDownloadCard(
                             }
                         }
                     }
+                    if (isWatched) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xD8000000),
+                            border = BorderStroke(1.dp, CrunchyTeal),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(20.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Watched",
+                                    tint = CrunchyTeal,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Column(
@@ -982,7 +1004,7 @@ private fun OfflineEpisodeDownloadCard(
                         text = "E${item.episodeNumber} • ${item.episodeTitle}",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = if (isWatched) Color(0xFFD5D8E0) else Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp
@@ -1009,6 +1031,32 @@ private fun OfflineEpisodeDownloadCard(
                         },
                         lineHeight = 15.sp
                     )
+                    if (isWatched) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = CrunchyTeal.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, CrunchyTeal.copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = CrunchyTeal,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Watched",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = CrunchyTeal
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

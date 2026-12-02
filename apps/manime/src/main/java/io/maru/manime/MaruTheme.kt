@@ -13,6 +13,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -401,7 +402,8 @@ fun PosterCard(
     media: AnimeMedia,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    subtitleOverride: String? = null
+    subtitleOverride: String? = null,
+    watched: Boolean = false
 ) {
     val knownDubs by KnownDubRegistry.dubbedIds.collectAsState()
     val isDubbed = media.hasEnglishDub || media.mediaId in knownDubs
@@ -453,6 +455,26 @@ fun PosterCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            if (watched) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xD8000000),
+                    border = BorderStroke(1.dp, CrunchyTeal),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = "Watched",
+                            tint = CrunchyTeal,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
