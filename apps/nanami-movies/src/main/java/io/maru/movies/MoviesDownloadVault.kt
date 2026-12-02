@@ -290,7 +290,7 @@ internal object MoviesDownloadVault {
 private val imdbIdPattern = Regex("tt[0-9]+")
 private val extensions = setOf("mp4", "m4v", "mkv", "webm", "avi", "ts", "mov")
 
-private fun downloadKey(imdbId: String, episode: MovieEpisode?): String =
+internal fun downloadKey(imdbId: String, episode: MovieEpisode?): String =
     if (episode == null) "${imdbId}_movie" else "${imdbId}_s${episode.season}_e${episode.episode}"
 
 private fun encode(item: MovieDownload): JSONObject = JSONObject().apply {

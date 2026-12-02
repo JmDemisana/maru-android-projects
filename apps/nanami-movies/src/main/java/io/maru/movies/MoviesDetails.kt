@@ -124,9 +124,21 @@ internal fun MovieDetails(
 
     val activeSeason = chosenSeason ?: firstEpisode?.season ?: seasons.firstOrNull()
     val episodes = title.episodes.filter { it.season == activeSeason }
+    val allVaultDownloads by MoviesDownloadVault.items.collectAsState()
+    val activeDownloadKeys = remember(allVaultDownloads) {
+        allVaultDownloads.filter { it.isActive }.mapTo(mutableSetOf()) { it.key }
+    }
     val canPlay = verified != null && !blocked && (title.kind == MovieKind.MOVIE && title.available || firstEpisode != null)
     val downloadableEpisodes = episodes.filter {
-        it.available && !isDownloaded(title, it) && progressFor(it)?.completed != true
+        it.available &&
+            !isDownloaded(title, it) &&
+            downloadKey(title.imdbId, it) !in activeDownloadKeys &&
+            progressFor(it)?.completed != true
+    }
+    val activeUnwatchedDownloads = episodes.count {
+        it.available &&
+            downloadKey(title.imdbId, it) in activeDownloadKeys &&
+            progressFor(it)?.completed != true
     }
 
     val activeTab = when {
@@ -399,6 +411,10 @@ internal fun MovieDetails(
                                 text = when {
                                     movieDownloaded -> "Downloaded"
                                     title.kind == MovieKind.MOVIE -> "Download"
+                                    downloadableEpisodes.isEmpty() && activeUnwatchedDownloads > 0 ->
+                                        "Downloading Unwatched ($activeUnwatchedDownloads active)…"
+                                    downloadableEpisodes.isNotEmpty() && activeUnwatchedDownloads > 0 ->
+                                        "Download Unwatched (${downloadableEpisodes.size} left • $activeUnwatchedDownloads active)"
                                     downloadableEpisodes.isNotEmpty() -> "Download Unwatched (${downloadableEpisodes.size})"
                                     else -> "Season Downloaded"
                                 },

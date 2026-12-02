@@ -79,11 +79,20 @@ internal val WhiteButton = NetflixWhite
 internal val TileShape = RoundedCornerShape(6.dp)
 internal val PagePadding = 16.dp
 
-private enum class HomeFilter(val label: String) {
+private enum class HomeFilter(val label: String, val genre: String? = null) {
     ALL("All"),
-    SERIES("TV Shows"),
     MOVIES("Movies"),
-    CARTOONS("Cartoons"),
+    SERIES("TV Shows"),
+    CARTOONS("Cartoons", genre = "Animation"),
+    ACTION("Action", genre = "Action"),
+    COMEDY("Comedy", genre = "Comedy"),
+    SCIFI("Sci-Fi", genre = "Sci-Fi"),
+    THRILLER("Thriller", genre = "Thriller"),
+    HORROR("Horror", genre = "Horror"),
+    DRAMA("Drama", genre = "Drama"),
+    CRIME("Crime", genre = "Crime"),
+    ROMANCE("Romance", genre = "Romance"),
+    FAMILY("Family", genre = "Family"),
 }
 
 private val browseCategories = listOf(
@@ -194,6 +203,12 @@ internal fun MoviesHomeScreen(
                 Shelf("Trending TV Shows", MovieKind.SERIES, MovieFeed.POPULAR),
                 Shelf("New Movie Releases", MovieKind.MOVIE, MovieFeed.NEW),
                 Shelf("New TV Series", MovieKind.SERIES, MovieFeed.NEW),
+                Shelf("Action & Adventure Movies", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Action"),
+                Shelf("Comedy Hits", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Comedy"),
+                Shelf("Sci-Fi & Fantasy", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Sci-Fi"),
+                Shelf("Binge-Worthy Drama Series", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Drama"),
+                Shelf("Thriller & Mystery", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Thriller"),
+                Shelf("Crime & Detective Shows", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Crime"),
                 Shelf("Cartoons & Animation", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Animation"),
                 Shelf("Animated Feature Films", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Animation"),
                 Shelf("Critically Acclaimed Films", MovieKind.MOVIE, MovieFeed.TOP_RATED),
@@ -203,7 +218,13 @@ internal fun MoviesHomeScreen(
                 Shelf("Popular Movies", MovieKind.MOVIE, MovieFeed.POPULAR),
                 Shelf("New Releases", MovieKind.MOVIE, MovieFeed.NEW),
                 Shelf("Action Blockbusters", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Action"),
+                Shelf("Comedy Movies", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Comedy"),
                 Shelf("Sci-Fi & Fantasy", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Sci-Fi"),
+                Shelf("Thrillers & Suspense", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Thriller"),
+                Shelf("Horror Picks", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Horror"),
+                Shelf("Crime & Heists", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Crime"),
+                Shelf("Romance & Feel-Good", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Romance"),
+                Shelf("Drama Features", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Drama"),
                 Shelf("Animated Films", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Animation"),
                 Shelf("Critically Acclaimed", MovieKind.MOVIE, MovieFeed.TOP_RATED),
             )
@@ -211,21 +232,39 @@ internal fun MoviesHomeScreen(
                 Shelf("Popular TV Shows", MovieKind.SERIES, MovieFeed.POPULAR),
                 Shelf("New Episodes & Seasons", MovieKind.SERIES, MovieFeed.NEW),
                 Shelf("Drama Series", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Drama"),
-                Shelf("Sci-Fi & Mystery", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Sci-Fi"),
+                Shelf("Comedy Series", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Comedy"),
+                Shelf("Action & Adventure TV", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Action"),
+                Shelf("Sci-Fi & Fantasy TV", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Sci-Fi"),
+                Shelf("Crime & Mystery", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Crime"),
+                Shelf("Thriller Series", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Thriller"),
                 Shelf("Cartoons & Animation", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Animation"),
+                Shelf("Documentary Series", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Documentary"),
                 Shelf("All-Time Top Series", MovieKind.SERIES, MovieFeed.TOP_RATED),
             )
             HomeFilter.CARTOONS -> listOf(
                 Shelf("Popular Cartoons & Series", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Animation"),
                 Shelf("Animated Movies", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Animation"),
+                Shelf("Top-Rated Cartoons", MovieKind.SERIES, MovieFeed.TOP_RATED, genre = "Animation"),
+                Shelf("Top-Rated Animated Films", MovieKind.MOVIE, MovieFeed.TOP_RATED, genre = "Animation"),
                 Shelf("Family Favorites", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Family"),
                 Shelf("Family TV Shows", MovieKind.SERIES, MovieFeed.POPULAR, genre = "Family"),
+                Shelf("Adventure Animation", MovieKind.MOVIE, MovieFeed.POPULAR, genre = "Adventure"),
             )
+            else -> {
+                val g = filter.genre ?: filter.label
+                listOf(
+                    Shelf("Popular ${filter.label} Movies", MovieKind.MOVIE, MovieFeed.POPULAR, genre = g),
+                    Shelf("Popular ${filter.label} TV Shows", MovieKind.SERIES, MovieFeed.POPULAR, genre = g),
+                    Shelf("Top-Rated ${filter.label} Movies", MovieKind.MOVIE, MovieFeed.TOP_RATED, genre = g),
+                    Shelf("Top-Rated ${filter.label} Series", MovieKind.SERIES, MovieFeed.TOP_RATED, genre = g),
+                )
+            }
         }
     }
 
     val loaded = remember(filter) { mutableStateMapOf<Shelf, List<MovieTitle>>() }
     var continueTitles by remember { mutableStateOf<List<MovieTitle>>(emptyList()) }
+    var recommendedTitles by remember { mutableStateOf<List<MovieTitle>>(emptyList()) }
     var reload by remember { mutableIntStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
     var startingHeroId by remember { mutableStateOf<String?>(null) }
@@ -238,8 +277,8 @@ internal fun MoviesHomeScreen(
         if (reload > 0) isRefreshing = true
         loaded.clear()
         try {
-            shelves.chunked(2).forEach { pair ->
-                pair.map { spec ->
+            shelves.chunked(3).forEach { batch ->
+                batch.map { spec ->
                     async {
                         loaded[spec] = attempt { catalog.discover(spec.kind, spec.feed, genre = spec.genre).titles }
                             .getOrDefault(emptyList())
@@ -253,6 +292,33 @@ internal fun MoviesHomeScreen(
 
     LaunchedEffect(recent, reload) {
         continueTitles = if (recent.isNotEmpty()) catalog.resolve(recent.map(WatchProgress::title)) else emptyList()
+    }
+
+    LaunchedEffect(continueTitles, hideMature, reload) {
+        val seedGenres = continueTitles
+            .flatMap(MovieTitle::genres)
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .take(2)
+        if (seedGenres.isEmpty()) {
+            recommendedTitles = emptyList()
+            return@LaunchedEffect
+        }
+        val excluded = (recent.map(WatchProgress::title) + watchedRefs).toSet()
+        val fetched = seedGenres.flatMap { g ->
+            listOf(
+                async { attempt { catalog.discover(MovieKind.MOVIE, MovieFeed.POPULAR, genre = g).titles }.getOrDefault(emptyList()) },
+                async { attempt { catalog.discover(MovieKind.SERIES, MovieFeed.POPULAR, genre = g).titles }.getOrDefault(emptyList()) },
+            )
+        }.awaitAll().flatten()
+            .distinctBy(MovieTitle::ref)
+            .filter { it.ref !in excluded && it.available }
+            .visible(hideMature)
+            .take(24)
+        recommendedTitles = fetched
     }
 
     val currentShelves = shelves.mapNotNull { shelf ->
@@ -409,10 +475,13 @@ internal fun MoviesHomeScreen(
             // 2. Continue Watching Lane (Tapping opens Info Screen just like Nanami Anime!)
             val continuing = continueTitles.visible(hideMature).filter { title ->
                 when (filter) {
+                    HomeFilter.ALL -> true
                     HomeFilter.MOVIES -> title.kind == MovieKind.MOVIE
                     HomeFilter.SERIES -> title.kind == MovieKind.SERIES
-                    HomeFilter.CARTOONS -> title.genres.any { it.equals("Animation", true) }
-                    HomeFilter.ALL -> true
+                    else -> {
+                        val g = filter.genre
+                        g == null || title.genres.any { it.equals(g, true) }
+                    }
                 }
             }
             if (continuing.isNotEmpty()) {
@@ -445,6 +514,21 @@ internal fun MoviesHomeScreen(
                 }
             }
 
+            // 2b. Personalized "Recommended For You" Lane (All tab)
+            if (filter == HomeFilter.ALL && recommendedTitles.isNotEmpty()) {
+                item(key = "lane_recommended_for_you") {
+                    TitleShelf(
+                        label = "Recommended For You",
+                        titles = recommendedTitles,
+                        ratings = ratings,
+                        watchedRefs = watchedRefs,
+                        posterWidth = posterWidth,
+                        more = null,
+                        open = open,
+                    )
+                }
+            }
+
             // 3. Netflix Top 10 Row with Oversized Outlined Rank Numbers
             if (topTenItems.size >= 5) {
                 item(key = "lane_top_10_${filter.name}") {
@@ -472,6 +556,7 @@ internal fun MoviesHomeScreen(
                                     HomeFilter.SERIES -> "TV Shows Today"
                                     HomeFilter.CARTOONS -> "Cartoons Today"
                                     HomeFilter.ALL -> "Trending Today"
+                                    else -> "${filter.label} Today"
                                 },
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -501,7 +586,7 @@ internal fun MoviesHomeScreen(
             items(currentShelves, key = { it.first.encode() }) { (shelf, titles) ->
                 TitleShelf(
                     label = shelf.label,
-                    titles = titles.take(22),
+                    titles = titles.take(30),
                     ratings = ratings,
                     watchedRefs = watchedRefs,
                     posterWidth = posterWidth,
@@ -944,6 +1029,8 @@ internal fun MoviesMyListScreen(
             if (activeCat == MoviesLibraryCategory.DOWNLOADS && !isTv) {
                 MoviesDownloadsVaultTab(
                     downloads = visibleDownloads,
+                    history = history,
+                    watchedRefs = watchedRefs,
                     selectedSeriesImdb = drilldownImdb,
                     onSelectSeriesImdb = { selectedOfflineSeriesImdb = it },
                     onOpenTitle = open,
@@ -1092,6 +1179,8 @@ private fun MoviesCastInfoNoticeCard(modifier: Modifier = Modifier) {
 @Composable
 private fun MoviesDownloadsVaultTab(
     downloads: List<MovieDownload>,
+    history: List<WatchProgress>,
+    watchedRefs: Set<TitleRef>,
     selectedSeriesImdb: String?,
     onSelectSeriesImdb: (String?) -> Unit,
     onOpenTitle: (MovieTitle) -> Unit,
@@ -1100,9 +1189,36 @@ private fun MoviesDownloadsVaultTab(
     activeCastKey: String?,
 ) {
     val context = LocalContext.current
+    val formFactor = rememberDeviceFormFactor()
+    val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 124.dp else 156.dp
     val scope = rememberCoroutineScope()
     val vault = MoviesDownloadVault
     var deleteCandidate by remember { mutableStateOf<MovieDownload?>(null) }
+
+    fun isDownloadWatched(item: MovieDownload): Boolean {
+        return if (item.episode == null) {
+            item.title.ref in watchedRefs || history.any {
+                it.title == item.title.ref && it.season == null && it.episode == null && it.completed
+            }
+        } else {
+            history.any {
+                it.title == item.title.ref &&
+                    it.season == item.episode.season &&
+                    it.episode == item.episode.episode &&
+                    it.completed
+            }
+        }
+    }
+
+    fun resumeFractionFor(item: MovieDownload): Float? {
+        val prog = history.firstOrNull {
+            it.title == item.title.ref &&
+                it.season == item.episode?.season &&
+                it.episode == item.episode?.episode &&
+                it.canResume && it.duration > 0L
+        } ?: return null
+        return (prog.position.toFloat() / prog.duration).coerceIn(0.03f, 0.99f)
+    }
 
     if (downloads.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1143,7 +1259,10 @@ private fun MoviesDownloadsVaultTab(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { onSelectSeriesImdb(null) }) {
+                IconButton(
+                    onClick = { onSelectSeriesImdb(null) },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                 }
                 Text(
@@ -1171,16 +1290,21 @@ private fun MoviesDownloadsVaultTab(
                     MoviesCastInfoNoticeCard()
                 }
                 items(seriesDownloads, key = MovieDownload::key) { item ->
+                    val watched = isDownloadWatched(item)
+                    val resumeFrac = if (watched) null else resumeFractionFor(item)
                     VaultDownloadCard(
                         item = item,
                         isActiveCast = activeCastKey == item.key,
+                        isWatched = watched,
+                        resumeFraction = resumeFrac,
                         onPlay = {
                             val file = vault.completedFile(context, item)
                             if (file != null) {
                                 val savedEps = seriesDownloads
                                     .filter { it.state == MovieDownloadState.COMPLETE }
                                     .mapNotNull(MovieDownload::episode)
-                                onPlayOffline(item.title.copy(episodes = savedEps), item.episode, file)
+                                val targetTitle = if (item.episode != null) item.title.copy(episodes = savedEps) else item.title
+                                onPlayOffline(targetTitle, item.episode, file)
                             } else {
                                 scope.launch {
                                     vault.markMissing(context, item)
@@ -1197,75 +1321,59 @@ private fun MoviesDownloadsVaultTab(
             }
         }
     } else {
-        val grouped = remember(downloads) { downloads.groupBy { it.title.imdbId }.values.toList() }
-        val seriesFolders = remember(grouped) { grouped.filter { it.size > 1 || it.first().title.kind == MovieKind.SERIES } }
-        val singleMovies = remember(grouped) { grouped.filter { it.size == 1 && it.first().title.kind == MovieKind.MOVIE }.flatten() }
+        val grouped = remember(downloads) {
+            downloads.groupBy { it.title.imdbId }.values
+                .sortedByDescending { group -> group.maxOf { it.requestedAt } }
+        }
         val totalBytes = remember(downloads) {
             downloads.filter { it.state == MovieDownloadState.COMPLETE }.sumOf { it.progress?.total ?: 0L }
         }
 
-        LazyColumn(
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(posterMinSize),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = PagePadding, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = PagePadding, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item(key = "dl_cast_notice") {
-                MoviesCastInfoNoticeCard()
-            }
-            if (totalBytes > 0L) {
-                item(key = "dl_storage_summary") {
-                    Text(
-                        text = "${downloads.count { it.state == MovieDownloadState.COMPLETE }} downloaded • ${Formatter.formatFileSize(context, totalBytes)}",
-                        fontSize = 12.sp,
-                        color = NetflixTextMuted,
-                    )
-                }
-            }
-            if (seriesFolders.isNotEmpty()) {
-                item(key = "dl_series_row") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Downloaded Series", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(seriesFolders, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
-                                val first = group.first()
-                                val readyCount = group.count { it.state == MovieDownloadState.COMPLETE }
-                                val activeCount = group.count { it.isActive }
-                                val subLabel = when {
-                                    activeCount > 0 -> "$readyCount/${group.size} Ready • Downloading…"
-                                    group.size == 1 -> "1 Episode Downloaded"
-                                    else -> "${group.size} Episodes Downloaded"
-                                }
-                                NetflixPosterCard(
-                                    title = first.title,
-                                    subtitleOverride = subLabel,
-                                    onClick = { onSelectSeriesImdb(first.title.imdbId) },
-                                    modifier = Modifier.width(136.dp),
-                                )
-                            }
-                        }
+            item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MoviesCastInfoNoticeCard()
+                    if (totalBytes > 0L) {
+                        Text(
+                            text = "${downloads.count { it.state == MovieDownloadState.COMPLETE }} downloaded • ${Formatter.formatFileSize(context, totalBytes)}",
+                            fontSize = 12.sp,
+                            color = NetflixTextMuted,
+                        )
                     }
                 }
             }
-            items(singleMovies, key = MovieDownload::key) { item ->
-                VaultDownloadCard(
-                    item = item,
-                    isActiveCast = activeCastKey == item.key,
-                    onPlay = {
-                        val file = vault.completedFile(context, item)
-                        if (file != null) {
-                            onPlayOffline(item.title, null, file)
-                        } else {
-                            scope.launch {
-                                vault.markMissing(context, item)
-                                Toast.makeText(context, "Saved file missing; tap Retry to download again.", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onCast = { onCastOffline(item) },
-                    onCancel = { scope.launch { runCatching { vault.cancel(context, item.key) } } },
-                    onRetry = { scope.launch { runCatching { vault.retry(context, item) } } },
-                    onDelete = { deleteCandidate = item },
-                )
+            items(grouped, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
+                val first = group.first()
+                val readyCount = group.count { it.state == MovieDownloadState.COMPLETE }
+                val activeCount = group.count { it.isActive }
+                val watchedCount = group.count(::isDownloadWatched)
+                val allWatched = readyCount > 0 && watchedCount >= group.size && activeCount == 0
+                val isSingleMovie = group.size == 1 && first.title.kind == MovieKind.MOVIE
+                val subLabel = when {
+                    isSingleMovie && activeCount > 0 -> first.message ?: "Downloading…"
+                    isSingleMovie && first.state == MovieDownloadState.FAILED -> "Download failed"
+                    isSingleMovie && allWatched -> first.progress?.total?.let { "Watched • ${Formatter.formatFileSize(context, it)}" } ?: "Watched"
+                    isSingleMovie -> first.progress?.total?.let { "Downloaded • ${Formatter.formatFileSize(context, it)}" } ?: "Downloaded"
+                    activeCount > 0 -> "$readyCount/${group.size} Ready • Downloading…"
+                    allWatched -> "${group.size} ${if (group.size == 1) "Ep" else "Eps"} • Watched"
+                    watchedCount > 0 -> "${group.size} Saved • $watchedCount/${group.size} Watched"
+                    group.size == 1 -> "1 Episode Saved"
+                    else -> "${group.size} Episodes Saved"
+                }
+                Box(modifier = Modifier.animateItem()) {
+                    NetflixPosterCard(
+                        title = first.title,
+                        watched = allWatched,
+                        subtitleOverride = subLabel,
+                        onClick = { onSelectSeriesImdb(first.title.imdbId) },
+                    )
+                }
             }
         }
     }
@@ -1305,6 +1413,8 @@ private fun MoviesDownloadsVaultTab(
 private fun VaultDownloadCard(
     item: MovieDownload,
     isActiveCast: Boolean = false,
+    isWatched: Boolean = false,
+    resumeFraction: Float? = null,
     onPlay: () -> Unit,
     onCast: () -> Unit,
     onCancel: () -> Unit,
@@ -1316,7 +1426,10 @@ private fun VaultDownloadCard(
     val animPct by animateFloatAsState(targetValue = rawPct, animationSpec = tween(250), label = "vault_pct")
     val isComplete = item.state == MovieDownloadState.COMPLETE
 
-    NetflixCard(modifier = Modifier.fillMaxWidth()) {
+    NetflixCard(
+        modifier = Modifier.fillMaxWidth(),
+        border = if (isWatched) NetflixMatchGreen.copy(alpha = 0.55f) else NetflixBorder,
+    ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
                 modifier = Modifier
@@ -1350,6 +1463,41 @@ private fun VaultDownloadCard(
                             }
                         }
                     }
+                    if (isWatched) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xD8000000),
+                            border = BorderStroke(1.dp, NetflixMatchGreen),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(20.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Watched",
+                                    tint = NetflixMatchGreen,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    } else if (resumeFraction != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(Color(0x88000000)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(resumeFraction)
+                                    .fillMaxHeight()
+                                    .background(NetflixRed),
+                            )
+                        }
+                    }
                 }
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1357,7 +1505,7 @@ private fun VaultDownloadCard(
                         text = if (item.episode != null) "S${item.episode.season}:E${item.episode.episode} • ${item.episode.title}" else item.title.title,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = if (isWatched) Color(0xFFD5D8E0) else Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1377,6 +1525,32 @@ private fun VaultDownloadCard(
                             else -> NetflixRed
                         },
                     )
+                    if (isWatched) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = NetflixMatchGreen.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, NetflixMatchGreen.copy(alpha = 0.6f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = NetflixMatchGreen,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "Watched",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = NetflixMatchGreen,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1718,7 +1892,10 @@ private fun MovieCollectionScreen(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
             Text(
@@ -1779,6 +1956,7 @@ internal fun TitleShelf(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
+                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp)
                         .clickable(onClick = more)
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
