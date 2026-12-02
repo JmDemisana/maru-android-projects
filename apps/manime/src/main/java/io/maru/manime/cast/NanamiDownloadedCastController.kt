@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
@@ -169,6 +170,12 @@ internal data class CastRouteItem(
     val isConnecting: Boolean,
 )
 
+internal data class CastAudioTrackOption(
+    val id: Long,
+    val label: String,
+    val language: String?,
+)
+
 internal class NanamiDownloadedCastController(
     context: Context,
     internal var appTitle: String,
@@ -227,6 +234,10 @@ internal class NanamiDownloadedCastController(
     var subtitleTracks by mutableStateOf<List<CastSubtitleSidecar>>(emptyList())
         private set
     var activeSubtitleTrackId by mutableStateOf<Long?>(null)
+        private set
+    var audioTracks by mutableStateOf<List<CastAudioTrackOption>>(emptyList())
+        private set
+    var activeAudioTrackId by mutableStateOf<Long?>(null)
         private set
 
     private var httpServer: DownloadedCastHttpServer? = null
@@ -417,8 +428,42 @@ internal class NanamiDownloadedCastController(
     fun selectSubtitleTrack(trackId: Long?) {
         val client = connectedSession?.remoteMediaClient ?: return
         activeSubtitleTrackId = trackId
-        val activeIds = if (trackId == null) longArrayOf() else longArrayOf(trackId)
+        applyActiveTracks(client)
+    }
+
+    fun selectAudioTrack(trackId: Long) {
+        val client = connectedSession?.remoteMediaClient ?: return
+        activeAudioTrackId = trackId
+        applyActiveTracks(client)
+    }
+
+    private fun applyActiveTracks(client: RemoteMediaClient) {
+        val activeIds = listOfNotNull(activeAudioTrackId, activeSubtitleTrackId).toLongArray()
         runCatching { client.setActiveMediaTracks(activeIds) }
+    }
+
+    private fun syncAudioTracksFromStatus(status: MediaStatus?) {
+        val rawTracks = status?.mediaInfo?.mediaTracks
+            ?.filter { it.type == MediaTrack.TYPE_AUDIO }
+            .orEmpty()
+        if (rawTracks.isEmpty()) return
+        val mapped = rawTracks.mapIndexed { idx, track ->
+            CastAudioTrackOption(
+                id = track.id,
+                label = NanamiCastSubtitleHelper.formatSubtitleLabel(track.name, track.language, idx + 1)
+                    .replace("Subtitle Track", "Audio Track"),
+                language = track.language,
+            )
+        }
+        if (audioTracks != mapped) {
+            audioTracks = mapped
+        }
+        val activeFromTv = status?.activeTrackIds?.firstOrNull { id -> mapped.any { it.id == id } }
+        if (activeFromTv != null) {
+            activeAudioTrackId = activeFromTv
+        } else if (activeAudioTrackId == null || mapped.none { it.id == activeAudioTrackId }) {
+            activeAudioTrackId = mapped.firstOrNull()?.id
+        }
     }
 
     fun disconnect() {
@@ -717,6 +762,7 @@ internal class NanamiDownloadedCastController(
                     break
                 }
                 val status = runCatching { client.mediaStatus }.getOrNull()
+                syncAudioTracksFromStatus(status)
                 val playerState = status?.playerState ?: MediaStatus.PLAYER_STATE_UNKNOWN
                 if (playerState == MediaStatus.PLAYER_STATE_PLAYING ||
                     playerState == MediaStatus.PLAYER_STATE_PAUSED ||
@@ -837,6 +883,8 @@ internal class NanamiDownloadedCastController(
         prepareProgressPercent = null
         subtitleTracks = emptyList()
         activeSubtitleTrackId = null
+        audioTracks = emptyList()
+        activeAudioTrackId = null
         positionMs = 0L
         durationMs = 0L
         if (!keepError) castError = null
@@ -1479,6 +1527,35 @@ internal fun DownloadedCastRemoteDialog(
                                     )
                                     IconButton(onClick = { controller.adjustVolume(0.08) }) {
                                         Icon(Icons.Default.Add, contentDescription = "Volume Up", tint = Color.White)
+                                    }
+                                }
+                            }
+
+                            // Audio Language Track Picker (when Chromecast exposes multiple embedded audio tracks)
+                            if (controller.audioTracks.size > 1) {
+                                HorizontalDivider(color = theme.borderColor, thickness = 1.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Default.Audiotrack, contentDescription = null, tint = theme.accentColor, modifier = Modifier.size(18.dp))
+                                    Text("TV Audio", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    controller.audioTracks.forEach { track ->
+                                        val selected = controller.activeAudioTrackId == track.id
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { controller.selectAudioTrack(track.id) },
+                                            label = { Text(track.label, fontSize = 12.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = theme.accentColor,
+                                                selectedLabelColor = theme.accentOnColor,
+                                            ),
+                                        )
                                     }
                                 }
                             }
