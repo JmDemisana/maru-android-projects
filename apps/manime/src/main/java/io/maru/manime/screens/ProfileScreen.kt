@@ -392,6 +392,7 @@ fun ProfileScreen(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .width(IntrinsicSize.Max)
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                         .selectable(selected = isSelected, role = Role.Tab) {
                             selectedCategory = category
                             selectedOfflineSeriesId = null
@@ -686,7 +687,8 @@ fun ProfileScreen(
                                     onClick = { showSortMenu = true },
                                     shape = RoundedCornerShape(6.dp),
                                     color = CrunchyCardBg,
-                                    border = BorderStroke(1.dp, CrunchyBorder)
+                                    border = BorderStroke(1.dp, CrunchyBorder),
+                                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -760,7 +762,8 @@ fun ProfileScreen(
                                     },
                                     shape = RoundedCornerShape(6.dp),
                                     color = CrunchyCardBg,
-                                    border = BorderStroke(1.dp, CrunchyBorder)
+                                    border = BorderStroke(1.dp, CrunchyBorder),
+                                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -783,7 +786,8 @@ fun ProfileScreen(
                                     },
                                     shape = RoundedCornerShape(6.dp),
                                     color = CrunchyCardBg,
-                                    border = BorderStroke(1.dp, CrunchyBorder)
+                                    border = BorderStroke(1.dp, CrunchyBorder),
+                                    modifier = Modifier.nanamiFocusHighlight(CrunchyTeal, cornerRadius = 6.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

@@ -8,17 +8,26 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.Inflater
 
 internal data class CastSubtitleSidecar(
     val id: Long,
     val label: String,
     val language: String,
     val vttContent: String,
+)
+
+internal data class OfflineVttSubtitleFile(
+    val id: Long,
+    val label: String,
+    val language: String,
+    val file: File,
 )
 
 internal object NanamiCastSubtitleHelper {
@@ -185,6 +194,26 @@ internal object NanamiCastSubtitleHelper {
                 )
             }
         }.getOrDefault(emptyList())
+    }
+
+    internal fun loadOfflineVttFiles(videoFile: File, cacheDir: File): List<OfflineVttSubtitleFile> {
+        val sidecars = loadDownloadedSidecars(videoFile)
+        if (sidecars.isEmpty()) return emptyList()
+        val subDir = File(cacheDir, "offline_subs/${videoFile.name.hashCode().toUInt()}").apply { mkdirs() }
+        return sidecars.mapNotNull { sidecar ->
+            runCatching {
+                val outFile = File(subDir, "sub_${sidecar.id}.vtt")
+                if (!outFile.isFile || outFile.length() == 0L) {
+                    outFile.writeText(sidecar.vttContent, Charsets.UTF_8)
+                }
+                OfflineVttSubtitleFile(
+                    id = sidecar.id,
+                    label = sidecar.label,
+                    language = sidecar.language,
+                    file = outFile,
+                )
+            }.getOrNull()
+        }
     }
 
     internal fun collectAllSubtitlesForCast(videoFile: File): List<CastSubtitleSidecar> {
@@ -373,6 +402,8 @@ internal object NanamiCastSubtitleHelper {
         val name: String?,
         val language: String?,
         val defaultDurationNs: Long,
+        val compressionAlgo: Int? = null,
+        val compressionSettings: ByteArray? = null,
         val cues: MutableList<BurnInCue> = mutableListOf(),
     )
 
@@ -392,6 +423,8 @@ internal object NanamiCastSubtitleHelper {
                 var name: String? = null
                 var language: String? = null
                 var defaultDuration = 0L
+                var compAlgo: Int? = null
+                var compSettings: ByteArray? = null
 
                 while (reader.position < end) {
                     val fId = readElementId(reader) ?: break
@@ -405,6 +438,13 @@ internal object NanamiCastSubtitleHelper {
                         0x22B59CL -> if (fSize in 1L..32L) language = readUtf8(reader, fSize.toInt())
                         0x22B59DL -> if (fSize in 1L..32L) language = readUtf8(reader, fSize.toInt()) // LanguageBCP47
                         0x23E383L -> if (fSize in 1L..8L) defaultDuration = readUIntBE(reader, fSize.toInt())
+                        0x6D80L -> { // ContentEncodings
+                            val parsed = parseContentEncodings(reader, fEnd)
+                            if (parsed != null) {
+                                compAlgo = parsed.first
+                                compSettings = parsed.second
+                            }
+                        }
                     }
                     reader.seek(fEnd)
                 }
@@ -415,11 +455,54 @@ internal object NanamiCastSubtitleHelper {
                         name = name,
                         language = language,
                         defaultDurationNs = defaultDuration,
+                        compressionAlgo = compAlgo,
+                        compressionSettings = compSettings,
                     )
                 }
             }
             reader.seek(end)
         }
+    }
+
+    private fun parseContentEncodings(
+        reader: BufferedSeekReader,
+        encodingsEnd: Long,
+    ): Pair<Int, ByteArray?>? {
+        while (reader.position < encodingsEnd) {
+            val id = readElementId(reader) ?: break
+            val size = readVintDataSize(reader) ?: break
+            val end = if (size < 0L) encodingsEnd else (reader.position + size).coerceAtMost(encodingsEnd)
+            if (id == 0x6240L) { // ContentEncoding
+                while (reader.position < end) {
+                    val ceId = readElementId(reader) ?: break
+                    val ceSize = readVintDataSize(reader) ?: break
+                    val ceEnd = if (ceSize < 0L) end else (reader.position + ceSize).coerceAtMost(end)
+                    if (ceId == 0x5034L) { // ContentCompression (EBML default algo = 0 / zlib)
+                        var algo = 0
+                        var settings: ByteArray? = null
+                        while (reader.position < ceEnd) {
+                            val ccId = readElementId(reader) ?: break
+                            val ccSize = readVintDataSize(reader) ?: break
+                            val ccEnd = if (ccSize < 0L) ceEnd else (reader.position + ccSize).coerceAtMost(ceEnd)
+                            when (ccId) {
+                                0x4254L -> if (ccSize in 1L..4L) algo = readUIntBE(reader, ccSize.toInt()).toInt()
+                                0x4255L -> if (ccSize in 1L..1024L) {
+                                    val bytes = ByteArray(ccSize.toInt())
+                                    reader.readFully(bytes)
+                                    settings = bytes
+                                }
+                            }
+                            reader.seek(ccEnd)
+                        }
+                        reader.seek(encodingsEnd)
+                        return algo to settings
+                    }
+                    reader.seek(ceEnd)
+                }
+            }
+            reader.seek(end)
+        }
+        return null
     }
 
     private fun readBlockForSubtitle(
@@ -441,7 +524,10 @@ internal object NanamiCastSubtitleHelper {
 
         val payloadLen = (blockEnd - reader.position).toInt()
         if (payloadLen <= 0 || payloadLen > 64 * 1024) return
-        val rawText = readUtf8(reader, payloadLen)
+        val rawBytes = ByteArray(payloadLen)
+        reader.readFully(rawBytes)
+        val decodedBytes = decodeCompressedBlockPayload(rawBytes, track.compressionAlgo, track.compressionSettings) ?: return
+        val rawText = decodedBytes.toString(Charsets.UTF_8).trimEnd('\u0000')
         val dialogue = extractMkvTextPayload(rawText, track.codecId)
         if (dialogue.isBlank()) return
 
@@ -460,6 +546,42 @@ internal object NanamiCastSubtitleHelper {
             endMs = startMs + durationMs,
             text = dialogue,
         )
+    }
+
+    private fun decodeCompressedBlockPayload(
+        raw: ByteArray,
+        algo: Int?,
+        settings: ByteArray?,
+    ): ByteArray? = when (algo) {
+        null -> raw
+        0 -> inflateZlibBounded(raw, maxBytes = 128 * 1024)
+        3 -> if (settings != null && settings.isNotEmpty()) settings + raw else raw
+        else -> null
+    }
+
+    private fun inflateZlibBounded(input: ByteArray, maxBytes: Int): ByteArray? {
+        val inflater = Inflater()
+        return try {
+            inflater.setInput(input)
+            val out = ByteArrayOutputStream(minOf(input.size * 3, maxBytes))
+            val buf = ByteArray(4096)
+            var total = 0
+            while (!inflater.finished()) {
+                val count = inflater.inflate(buf)
+                if (count == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) break
+                } else {
+                    total += count
+                    if (total > maxBytes) return null
+                    out.write(buf, 0, count)
+                }
+            }
+            out.toByteArray()
+        } catch (_: Exception) {
+            null
+        } finally {
+            inflater.end()
+        }
     }
 
     private fun extractMkvTextPayload(raw: String, codecId: String): String {

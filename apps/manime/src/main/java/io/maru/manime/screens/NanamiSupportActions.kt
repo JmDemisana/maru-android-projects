@@ -124,10 +124,14 @@ internal fun NanamiSupportActions() {
                 } else {
                     downloadedApk = null
                     updateBusy = true
-                    updateText = "Checking stable releases…"
+                    updateText = if (NanamiUpdater.isRotatorChannel(context)) {
+                        "Checking Rotator updates…"
+                    } else {
+                        "Checking for updates…"
+                    }
                     scope.launch {
                         try {
-                            val release = NanamiUpdater.latestStable()
+                            val release = NanamiUpdater.checkUpdate(context)
                             updateText = when {
                                 release == null -> "No in-app update has been published yet."
                                 release.code <= NanamiUpdater.installedCode(context) -> "Nanami Anime is up to date."

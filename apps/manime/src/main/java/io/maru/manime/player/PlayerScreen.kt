@@ -46,6 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -86,6 +88,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import io.maru.manime.*
+import io.maru.manime.cast.NanamiCastSubtitleHelper
 import io.maru.manime.extensions.AniSkipInterval
 import io.maru.manime.extensions.CrunchyrollStreamEngine
 import io.maru.manime.extensions.ExternalSubtitleItem
@@ -101,6 +104,7 @@ import io.maru.manime.torrent.STREAM_READ_TIMEOUT_MS
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.canPlayWithRating
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -670,14 +674,17 @@ private fun EpisodePlayerScreen(
                 isResolvingStreams = false
                 activeQuality = offlineEntry.quality
                 sourceHeaders = emptyMap()
-                sourceSubtitles = emptyList()
+                val offlineFile = File(offlineEntry.vaultFilePath)
+                sourceSubtitles = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    NanamiCastSubtitleHelper.loadOfflineVttFiles(offlineFile, context.cacheDir)
+                }.map { SubtitleTrack(url = Uri.fromFile(it.file).toString(), language = it.language) }
                 if (offlineEntry.audioType != "DUAL_AUDIO") activeAudioMode = offlineEntry.audioType
                 if (offlineEntry.audioType != "SUB") detectedDualOrDubInStreams = true
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
                     .setPreferredAudioLanguage(if (activeAudioMode == "DUB") "en" else "ja")
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !(subtitlesEnabled ?: (activeAudioMode != "DUB")))
                     .build()
-                prepareVideo(Uri.fromFile(File(offlineEntry.vaultFilePath)), null)
+                prepareVideo(Uri.fromFile(offlineFile), null)
                 return@LaunchedEffect
             }
             if (offlineOnly) {
@@ -1058,8 +1065,8 @@ private fun EpisodePlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, wantsPlayback, showFullSettingsPage, showSnippetEditor, hasRenderedFrame, controlsInteraction, isScrubbing) {
-        if (showControls && wantsPlayback && hasRenderedFrame && !showFullSettingsPage && !showSnippetEditor && !isScrubbing) {
+    LaunchedEffect(showControls, wantsPlayback, isScreenLocked, showFullSettingsPage, showSnippetEditor, hasRenderedFrame, controlsInteraction, isScrubbing) {
+        if (showControls && (wantsPlayback || isScreenLocked) && hasRenderedFrame && !showFullSettingsPage && !showSnippetEditor && !isScrubbing) {
             delay(4000)
             showControls = false
         }
@@ -1207,6 +1214,11 @@ private fun EpisodePlayerScreen(
         when {
             showSnippetEditor -> dismissSnippetEditor()
             showFullSettingsPage -> showFullSettingsPage = false
+            isScreenLocked -> {
+                isScreenLocked = false
+                showControls = true
+                controlsInteraction++
+            }
             isTv && showControls -> showControls = false
             else -> onBack()
         }
@@ -1306,12 +1318,20 @@ private fun EpisodePlayerScreen(
         label = "snippet_video_bottom_inset"
     )
 
+    val playerRootFocus = remember { FocusRequester() }
+    LaunchedEffect(controlsShowing, showFullSettingsPage, showSnippetEditor, resolveError) {
+        if (!controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null) {
+            runCatching { playerRootFocus.requestFocus() }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .clipToBounds()
             .onSizeChanged { viewportSize = it }
+            .focusRequester(playerRootFocus)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
@@ -1986,7 +2006,10 @@ private fun EpisodePlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            IconButton(onClick = { showFullSettingsPage = false }) {
+                            IconButton(
+                                onClick = { showFullSettingsPage = false },
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to video", tint = Color.White)
                             }
                             Text(
@@ -2018,6 +2041,7 @@ private fun EpisodePlayerScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
                                             val sel = playbackSpeed == spd
+                                            val speedLabel = "${spd.toString().removeSuffix(".0")}×"
                                             Surface(
                                                 onClick = {
                                                     playbackSpeed = spd
@@ -2027,11 +2051,13 @@ private fun EpisodePlayerScreen(
                                                 shape = RoundedCornerShape(4.dp),
                                                 color = if (sel) CrunchyOrange else CrunchyCardBg,
                                                 border = BorderStroke(1.dp, if (sel) CrunchyOrange else CrunchyBorder),
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .nanamiFocusHighlight(if (sel) Color.White else CrunchyOrange, cornerRadius = 4.dp)
                                             ) {
                                                 Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                                     Text(
-                                                        text = "${spd}×",
+                                                        text = speedLabel,
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.ExtraBold,
                                                         color = if (sel) Color.Black else Color.White
@@ -2053,7 +2079,9 @@ private fun EpisodePlayerScreen(
                                                 shape = RoundedCornerShape(4.dp),
                                                 color = if (sel) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
                                                 border = BorderStroke(1.dp, if (sel) CrunchyOrange else CrunchyBorder),
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
                                             ) {
                                                 Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                                     Text(
@@ -2084,6 +2112,15 @@ private fun EpisodePlayerScreen(
                                         checked = autoplayNextEpisode,
                                         onCheckedChange = { enabled ->
                                             scope.launch { prefs.setAutoplayNextEpisode(enabled) }
+                                        }
+                                    )
+
+                                    GlassFeatureRow(
+                                        label = "Skip intros automatically",
+                                        subtitle = "Jump past openings automatically using AniSkip timestamps",
+                                        checked = autoSkipIntro,
+                                        onCheckedChange = { enabled ->
+                                            scope.launch { prefs.setAutoSkipIntro(enabled) }
                                         }
                                     )
 
@@ -2120,7 +2157,9 @@ private fun EpisodePlayerScreen(
                                                     shape = RoundedCornerShape(4.dp),
                                                     color = if (isSelected) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
                                                     border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.015f)
                                                 ) {
                                                     Row(
                                                         modifier = Modifier.padding(14.dp),
@@ -2158,7 +2197,9 @@ private fun EpisodePlayerScreen(
                                                     shape = RoundedCornerShape(4.dp),
                                                     color = if (selected) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
                                                     border = BorderStroke(1.dp, if (selected) CrunchyOrange else CrunchyBorder),
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
                                                 ) {
                                                     Box(modifier = Modifier.padding(vertical = 13.dp, horizontal = 10.dp), contentAlignment = Alignment.Center) {
                                                         Text(label, color = if (selected) CrunchyOrange else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
@@ -2202,7 +2243,9 @@ private fun EpisodePlayerScreen(
                                                 shape = RoundedCornerShape(4.dp),
                                                 color = if (sel) CrunchyOrange else CrunchyCardBg,
                                                 border = BorderStroke(1.dp, if (sel) CrunchyOrange else CrunchyBorder),
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .nanamiFocusHighlight(if (sel) Color.White else CrunchyOrange, cornerRadius = 4.dp)
                                             ) {
                                                 Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                                     Text(
@@ -2231,7 +2274,9 @@ private fun EpisodePlayerScreen(
                                         shape = RoundedCornerShape(4.dp),
                                         color = if (subsCurrentlyOff) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
                                         border = BorderStroke(1.dp, if (subsCurrentlyOff) CrunchyOrange else CrunchyBorder),
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.015f)
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(14.dp),
@@ -2270,7 +2315,9 @@ private fun EpisodePlayerScreen(
                                                 shape = RoundedCornerShape(4.dp),
                                                 color = if (isSelected) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
                                                 border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.015f)
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(14.dp),
@@ -2297,7 +2344,9 @@ private fun EpisodePlayerScreen(
                                                 shape = RoundedCornerShape(4.dp),
                                                 color = if (isSelected) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
                                                 border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.015f)
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(14.dp),
@@ -2357,7 +2406,9 @@ private fun LazyListScope.videoSourceItems(
             shape = RoundedCornerShape(4.dp),
             color = if (isCurrent) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
             border = BorderStroke(1.dp, if (isCurrent) CrunchyOrange else CrunchyBorder),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.015f)
         ) {
             Row(
                 modifier = Modifier.padding(14.dp),

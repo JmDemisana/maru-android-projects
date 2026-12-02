@@ -11,6 +11,7 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,16 +63,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
@@ -98,6 +103,7 @@ import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.MediaTrack
 import com.google.android.gms.cast.TextTrackStyle
 import com.google.android.gms.cast.framework.CastContext
@@ -165,8 +171,8 @@ internal data class CastRouteItem(
 
 internal class NanamiDownloadedCastController(
     context: Context,
-    private val appTitle: String,
-    private val onProgress: (DownloadedCastMedia, Long, Long) -> Unit = { _, _, _ -> },
+    internal var appTitle: String,
+    internal var onProgress: (DownloadedCastMedia, Long, Long) -> Unit = { _, _, _ -> },
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -484,6 +490,13 @@ internal class NanamiDownloadedCastController(
             try {
                 if (!media.file.isFile) error("Downloaded file is missing from vault.")
 
+                NanamiCastKeepaliveService.start(
+                    context = appContext,
+                    appTitle = appTitle,
+                    mediaTitle = media.title,
+                    deviceName = connectedDeviceName ?: "Chromecast",
+                )
+
                 val extractedSubs = withContext(Dispatchers.IO) {
                     NanamiCastSubtitleHelper.collectAllSubtitlesForCast(media.file)
                 }
@@ -628,9 +641,29 @@ internal class NanamiDownloadedCastController(
         pollerJob?.cancel()
         pollerJob = scope.launch {
             var lastReportedAt = 0L
+            var sawNonIdleState = false
             while (true) {
                 val active = connectedSession
                 if (active == null || !active.isConnected) {
+                    cleanupCastResources()
+                    break
+                }
+                val status = runCatching { client.mediaStatus }.getOrNull()
+                val playerState = status?.playerState ?: MediaStatus.PLAYER_STATE_UNKNOWN
+                if (playerState == MediaStatus.PLAYER_STATE_PLAYING ||
+                    playerState == MediaStatus.PLAYER_STATE_PAUSED ||
+                    playerState == MediaStatus.PLAYER_STATE_BUFFERING
+                ) {
+                    sawNonIdleState = true
+                }
+                if (sawNonIdleState && playerState == MediaStatus.PLAYER_STATE_IDLE) {
+                    val idleReason = status?.idleReason ?: MediaStatus.IDLE_REASON_NONE
+                    val finalDur = durationMs.coerceAtLeast(
+                        runCatching { client.streamDuration.coerceAtLeast(0L) }.getOrDefault(0L),
+                    )
+                    if (idleReason == MediaStatus.IDLE_REASON_FINISHED && finalDur > 0L) {
+                        onProgress(media, finalDur, finalDur)
+                    }
                     cleanupCastResources()
                     break
                 }
@@ -745,22 +778,27 @@ internal class NanamiDownloadedCastController(
     private data class ContainerProbe(val mime: String, val needsRemux: Boolean)
 
     private fun inspectContainer(file: File): ContainerProbe {
-        val header = ByteArray(12)
-        runCatching {
+        val header = ByteArray(64)
+        val read = runCatching {
             RandomAccessFile(file, "r").use { raf -> raf.read(header) }
-        }
-        val isMatroska = header[0] == 0x1A.toByte() &&
+        }.getOrDefault(0)
+        val isMatroska = read >= 4 &&
+            header[0] == 0x1A.toByte() &&
             header[1] == 0x45.toByte() &&
             header[2] == 0xDF.toByte() &&
             header[3] == 0xA3.toByte()
         if (isMatroska) {
-            return if (file.extension.equals("webm", ignoreCase = true)) {
+            val headerAscii = header.copyOf(read.coerceAtLeast(0)).toString(Charsets.ISO_8859_1)
+            val isWebm = file.extension.equals("webm", ignoreCase = true) ||
+                headerAscii.contains("webm", ignoreCase = true)
+            return if (isWebm) {
                 ContainerProbe("video/webm", needsRemux = false)
             } else {
                 ContainerProbe("video/x-matroska", needsRemux = true)
             }
         }
-        val isMp4 = header[4] == 'f'.code.toByte() &&
+        val isMp4 = read >= 8 &&
+            header[4] == 'f'.code.toByte() &&
             header[5] == 't'.code.toByte() &&
             header[6] == 'y'.code.toByte() &&
             header[7] == 'p'.code.toByte()
@@ -768,6 +806,9 @@ internal class NanamiDownloadedCastController(
         return when (file.extension.lowercase()) {
             "webm" -> ContainerProbe("video/webm", needsRemux = false)
             "mkv" -> ContainerProbe("video/x-matroska", needsRemux = true)
+            "avi" -> ContainerProbe("video/x-msvideo", needsRemux = true)
+            "ts" -> ContainerProbe("video/mp2t", needsRemux = true)
+            "mov" -> ContainerProbe("video/quicktime", needsRemux = true)
             else -> ContainerProbe("video/mp4", needsRemux = false)
         }
     }
@@ -907,6 +948,7 @@ private class DownloadedCastHttpServer private constructor(
                 "HTTP/1.1 $status",
                 "Connection: close",
                 "Access-Control-Allow-Origin: *",
+                "Access-Control-Allow-Private-Network: true",
                 "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges",
             ) + fields
         ).joinToString("\r\n", postfix = "\r\n\r\n")
@@ -935,7 +977,9 @@ private class DownloadedCastHttpServer private constructor(
         @Suppress("DEPRECATION")
         private fun lanIpv4(context: Context): Inet4Address? {
             val cm = context.getSystemService(ConnectivityManager::class.java)
-            return cm.allNetworks.asSequence()
+            val orderedNetworks = sequenceOf(cm.activeNetwork).filterNotNull() +
+                cm.allNetworks.asSequence().filter { it != cm.activeNetwork }
+            return orderedNetworks
                 .filter { network ->
                     val caps = cm.getNetworkCapabilities(network)
                     caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
@@ -976,8 +1020,16 @@ internal fun rememberNanamiDownloadedCastController(
     appTitle: String,
     onProgress: (DownloadedCastMedia, Long, Long) -> Unit = { _, _, _ -> },
 ): NanamiDownloadedCastController {
-    val controller = remember(context.applicationContext, appTitle) {
-        NanamiDownloadedCastController(context.applicationContext, appTitle, onProgress)
+    val latestOnProgress by rememberUpdatedState(onProgress)
+    val controller = remember(context.applicationContext) {
+        NanamiDownloadedCastController(
+            context = context.applicationContext,
+            appTitle = appTitle,
+            onProgress = { media, pos, dur -> latestOnProgress(media, pos, dur) },
+        )
+    }
+    SideEffect {
+        controller.appTitle = appTitle
     }
     DisposableEffect(controller) {
         controller.attach()
@@ -1063,6 +1115,10 @@ internal fun DownloadedCastRemoteDialog(
     if (!controller.isRemoteSheetOpen) return
     val connected = controller.connectedSession?.takeIf { it.isConnected } != null
     val active = controller.activeMedia ?: controller.pendingMedia
+    val dialogFocus = remember { FocusRequester() }
+    LaunchedEffect(connected) {
+        runCatching { dialogFocus.requestFocus() }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1072,6 +1128,8 @@ internal fun DownloadedCastRemoteDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp)
+                .focusRequester(dialogFocus)
+                .focusable()
                 .onPreviewKeyEvent { keyEvent ->
                     val native = keyEvent.nativeKeyEvent
                     if (connected && native.action == KeyEvent.ACTION_DOWN) {

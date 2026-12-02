@@ -224,7 +224,9 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (isCurrent) CrunchyOrange.copy(alpha = 0.16f) else CrunchySurface,
                                     border = BorderStroke(1.dp, if (isCurrent) CrunchyOrange else CrunchyBorder),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.015f)
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -534,7 +536,8 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                            SettingChoice("${spd}×", playbackSpeed == spd, Modifier.weight(1f)) {
+                            val label = "${spd.toString().removeSuffix(".0")}×"
+                            SettingChoice(label, playbackSpeed == spd, Modifier.weight(1f)) {
                                 onSelectPlaybackSpeed(spd)
                             }
                         }
@@ -629,7 +632,7 @@ fun SettingsScreen(
                     )
                     GlassFeatureRow(
                         label = "App Name & Icon Tricking",
-                        subtitle = "Disguises app launcher name and icon as Crunchyroll (Off keeps Nanami Anime)",
+                        subtitle = "Disguises app launcher name and icon as Crunchyroll (Off keeps Nanami Anime). Your home screen may briefly refresh and remove pinned shortcuts.",
                         checked = disguiseEnabled,
                         onCheckedChange = { checked ->
                             disguiseEnabled = checked
@@ -673,7 +676,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Offline downloads are disabled on Android TV. Live torrents stream inside the capped temporary cache for low-storage TV devices.",
+                            text = "Offline downloads are disabled on Android TV. Old streaming caches are cleared before playback to stay within the cache budget on low-storage TV devices.",
                             fontSize = 12.sp,
                             color = MaruTextMuted,
                             lineHeight = 17.sp
@@ -703,7 +706,7 @@ fun SettingsScreen(
                             onCheckedChange = onToggleAllowCellularDownload
                         )
                         GlassFeatureRow(
-                            label = "Seed My Download on WiFi",
+                            label = "Seed Downloads on Wi-Fi",
                             subtitle = "Shares completed torrent pieces over Wi-Fi (using zero extra storage or mobile data) to keep rare and older anime alive and fast for everyone",
                             checked = seedDownloadOnWifi,
                             onCheckedChange = onToggleSeedDownloadOnWifi
@@ -857,7 +860,9 @@ private fun SettingChoice(label: String, isSelected: Boolean, modifier: Modifier
         shape = MaruPillShape,
         color = if (isSelected) CrunchyOrange else CrunchySurface,
         border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
-        modifier = modifier.semantics { selected = isSelected }
+        modifier = modifier
+            .nanamiFocusHighlight(if (isSelected) Color.White else CrunchyOrange, cornerRadius = 4.dp)
+            .semantics { selected = isSelected }
     ) {
         Box(
             modifier = Modifier

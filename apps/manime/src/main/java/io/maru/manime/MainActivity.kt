@@ -219,7 +219,9 @@ fun AppNavigation(
     var showAnilistAuthDialog by remember { mutableStateOf(false) }
     var authClearCookies by remember { mutableStateOf(false) }
     var showQrAuthDialog by remember { mutableStateOf(false) }
-    var pendingOAuthState by remember { mutableStateOf<String?>(null) }
+    val oauthPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("manime_oauth", android.content.Context.MODE_PRIVATE)
+    }
     var showTopAccountMenu by remember { mutableStateOf(false) }
     var isOfflinePlaybackVisible by remember { mutableStateOf(false) }
 
@@ -227,9 +229,13 @@ fun AppNavigation(
         !(currentRoute.screen == NavigationScreen.PROFILE && isOfflinePlaybackVisible)
 
     fun openAuthDialog(clearCookies: Boolean = false) {
+        if (formFactor == NanamiDeviceFormFactor.TV) {
+            showQrAuthDialog = true
+            return
+        }
         if (!clearCookies) {
             val stateToken = "app_${UUID.randomUUID()}"
-            pendingOAuthState = stateToken
+            oauthPrefs.edit().putString("pending_state", stateToken).apply()
             val authUrl = Uri.parse("https://anilist.co/api/v2/oauth/authorize").buildUpon()
                 .appendQueryParameter("client_id", AniListClient.MASTER_CLIENT_ID)
                 .appendQueryParameter("redirect_uri", AniListClient.REDIRECT_URI)
@@ -243,6 +249,7 @@ fun AppNavigation(
                     .launchUrl(context, authUrl)
             }.isSuccess
             if (launchedCustomTab) return
+            oauthPrefs.edit().remove("pending_state").apply()
         }
         authClearCookies = clearCookies
         showAnilistAuthDialog = true
@@ -336,13 +343,15 @@ fun AppNavigation(
 
     LaunchedEffect(authRedirects) {
         for (uri in authRedirects) {
+            val expectedState = oauthPrefs.getString("pending_state", null)
             val returnedState = uri.getQueryParameter("state")
-            if (!returnedState.isNullOrBlank() && pendingOAuthState != null && returnedState != pendingOAuthState) {
+            if (expectedState.isNullOrBlank() || returnedState != expectedState) {
+                Toast.makeText(context, "AniList sign-in expired or didn't match. Please try again.", Toast.LENGTH_SHORT).show()
                 continue
             }
+            oauthPrefs.edit().remove("pending_state").apply()
             val authCode = uri.getQueryParameter("code")
             val accessToken = uri.getQueryParameter("access_token")
-            pendingOAuthState = null
             if (authCode.isNullOrBlank() && accessToken.isNullOrBlank()) {
                 Toast.makeText(context, "AniList sign-in was interrupted. Please try again.", Toast.LENGTH_SHORT).show()
                 continue
@@ -539,7 +548,12 @@ fun AppNavigation(
     }
 
     val effectiveUser = session?.takeIf { it.token.isNotBlank() && it.username.isNotBlank() }?.let {
-        AniListUser(id = 0, name = it.username, avatarUrl = it.avatarUrl, scoreFormat = scoreFormat)
+        AniListUser(
+            id = trackingAccounts.active?.id ?: 0,
+            name = it.username,
+            avatarUrl = it.avatarUrl,
+            scoreFormat = scoreFormat
+        )
     }
 
     val completedDownloads = remember(offlineEpisodes, hideNsfwContent) {
@@ -622,11 +636,13 @@ fun AppNavigation(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.ic_nanami_anime_logo),
-                                        contentDescription = "Nanami Anime",
-                                        modifier = Modifier.size(34.dp)
-                                    )
+                                    if (!useSideRail) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_nanami_anime_logo),
+                                            contentDescription = "Nanami Anime",
+                                            modifier = Modifier.size(34.dp)
+                                        )
+                                    }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = "nanami",
@@ -652,13 +668,7 @@ fun AppNavigation(
                             }
                         },
                         actions = {
-                            if (selectedScreen == NavigationScreen.DASHBOARD) {
-                                IconButton(onClick = { selectedScreen = NavigationScreen.SEARCH }) {
-                                    Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White)
-                                }
-                            }
-
-                            // Quick 1-Tap Account Switcher in TopAppBar when accounts are saved!
+                            // Quick 1-Tap Account Switcher in TopAppBar when accounts are saved, or Sign In pill on Home
                             if (savedAccounts.isNotEmpty()) {
                                 Box {
                                     Surface(
@@ -666,7 +676,9 @@ fun AppNavigation(
                                         shape = RoundedCornerShape(18.dp),
                                         color = CrunchyCardBg,
                                         border = BorderStroke(1.dp, if (anilistToken.isNotBlank()) CrunchyOrange else CrunchyBorder),
-                                        modifier = Modifier.padding(end = 8.dp)
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -749,6 +761,35 @@ fun AppNavigation(
                                         }
                                     }
                                 }
+                            } else if (selectedScreen == NavigationScreen.DASHBOARD) {
+                                Surface(
+                                    onClick = { openAuthDialog(clearCookies = false) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = CrunchyCardBg,
+                                    border = BorderStroke(1.dp, CrunchyBorder),
+                                    modifier = Modifier
+                                        .padding(end = 10.dp)
+                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (formFactor == NanamiDeviceFormFactor.TV) Icons.Default.QrCode2 else Icons.Default.PersonOutline,
+                                            contentDescription = null,
+                                            tint = CrunchyOrange,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (formFactor == NanamiDeviceFormFactor.TV) "QR Sign In" else "Sign In",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -761,10 +802,13 @@ fun AppNavigation(
             bottomBar = {
                 if (showNavigationBars) {
                     Column {
-                        DownloadedNowCastingBar(
-                            controller = castController,
-                            theme = castTheme
-                        )
+                        if (formFactor != NanamiDeviceFormFactor.TV) {
+                            DownloadedNowCastingBar(
+                                controller = castController,
+                                theme = castTheme,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                         if (!useSideRail) {
                             HorizontalDivider(color = Color(0xFF1A1B20), thickness = 1.dp)
                             NavigationBar(
@@ -937,7 +981,7 @@ fun AppNavigation(
                                             }
                                         }
                                     },
-                                    activeCastKey = castController.activeMedia?.key
+                                    activeCastKey = (castController.activeMedia ?: castController.pendingMedia)?.key
                                 )
                                 NavigationScreen.SEARCH -> SearchScreen(
                                     anilistToken = anilistToken,
@@ -1079,6 +1123,7 @@ fun AppNavigation(
             AniListAuthDialog(
                 prefs = prefs,
                 clearCookies = authClearCookies,
+                onConnected = { profileRefresh++ },
                 onClose = { showAnilistAuthDialog = false }
             )
         }
@@ -1089,6 +1134,7 @@ fun AppNavigation(
 private fun AniListAuthDialog(
     prefs: MAnimePrefs,
     clearCookies: Boolean = false,
+    onConnected: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1112,8 +1158,10 @@ private fun AniListAuthDialog(
             prefs.setAnilistSession(token, viewer)
             viewer
         }
-        val message = result.getOrNull()?.let { "Connected as @${it.name}." }
-            ?: "Couldn't connect to AniList. Please try again."
+        val message = result.getOrNull()?.let {
+            onConnected()
+            "Connected as @${it.name}."
+        } ?: "Couldn't connect to AniList. Please try again."
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         onClose()
     }

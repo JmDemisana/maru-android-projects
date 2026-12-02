@@ -257,6 +257,7 @@ internal fun PlayerTransportButton(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(size)
+            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = size / 2)
             .background(
                 color = if (primary) CrunchyOrange else Color(0x880D0E12),
                 shape = CircleShape
@@ -563,7 +564,7 @@ internal fun CrunchySkipButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp),
         shape = RoundedCornerShape(4.dp),
         color = Color(0xF0FFFFFF),
         shadowElevation = 6.dp
@@ -719,13 +720,17 @@ internal fun PlayerUpNext(
             }
             Button(
                 onClick = onPlay,
+                modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 4.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
                 shape = RoundedCornerShape(4.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text("Play Now", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
             }
-            IconButton(onClick = onDismiss) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+            ) {
                 Icon(Icons.Default.Close, contentDescription = "Cancel autoplay", tint = Color.White)
             }
         }

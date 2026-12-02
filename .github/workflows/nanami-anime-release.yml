@@ -197,6 +197,8 @@ jobs:
             APK="out/nanami-anime-${NANAMI_ANIME_VERSION_NAME}.apk"
             cp "$APK" latest/nanami-anime-latest.apk
             cp "$APK" stable/nanami-anime-stable.apk
+            cp out/update.json latest/update.json
+            cp out/update.json stable/update.json
             (cd latest && sha256sum nanami-anime-latest.apk > SHA256SUMS.txt)
             (cd stable && sha256sum nanami-anime-stable.apk > SHA256SUMS.txt)
             echo "publish=true" >> "$GITHUB_OUTPUT"
@@ -216,6 +218,7 @@ jobs:
           files: |
             latest/nanami-anime-latest.apk
             latest/SHA256SUMS.txt
+            latest/update.json
           body: |
             Current stable release: **${{ env.NANAMI_ANIME_VERSION_NAME }}**.
             [Release notes](https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }})
@@ -234,6 +237,7 @@ jobs:
           files: |
             stable/nanami-anime-stable.apk
             stable/SHA256SUMS.txt
+            stable/update.json
           body: |
             Compatibility download for the Maru website. Current version: **${{ env.NANAMI_ANIME_VERSION_NAME }}**.
             [Current stable release](https://github.com/${{ github.repository }}/releases/tag/nanami-anime-latest)

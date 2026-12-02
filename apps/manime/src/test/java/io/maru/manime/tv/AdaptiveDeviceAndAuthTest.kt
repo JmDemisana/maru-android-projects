@@ -78,6 +78,18 @@ class AdaptiveDeviceAndAuthTest {
             TvQrPollResult.Complete("secret-access-token"),
             NanamiTvQrAuthClient.parsePollResponse(200, """{"status":"complete","access_token":"secret-access-token"}""")
         )
+        assertEquals(
+            TvQrPollResult.Complete(
+                accessToken = "simkl-access",
+                refreshToken = "simkl-refresh",
+                expiresInSeconds = 86400L,
+                scope = "media:read media:write",
+            ),
+            NanamiTvQrAuthClient.parsePollResponse(
+                200,
+                """{"status":"complete","access_token":"simkl-access","refresh_token":"simkl-refresh","expires_in":86400,"scope":"media:read media:write"}"""
+            )
+        )
         assertTrue(
             NanamiTvQrAuthClient.parsePollResponse(410, """{"error":"Expired"}""") is TvQrPollResult.Expired
         )

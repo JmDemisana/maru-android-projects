@@ -103,6 +103,20 @@ jobs:
           mkdir -p out
           cp "$BUILT_APK" out/nanami-anime-rotator.apk
           (cd out && sha256sum nanami-anime-rotator.apk > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          apk = Path("out/nanami-anime-rotator.apk")
+          metadata = {
+              "versionName": os.environ["NANAMI_ANIME_VERSION_NAME"],
+              "versionCode": int(os.environ["NANAMI_ANIME_VERSION_CODE"]),
+              "sha256": Path("out/SHA256SUMS.txt").read_text().split()[0],
+              "apkSize": apk.stat().st_size,
+          }
+          Path("out/update.json").write_text(json.dumps(metadata, indent=2) + "\n")
+          PY
           ls -lh out
 
       - name: Upload artifact
@@ -124,6 +138,7 @@ jobs:
           files: |
             out/nanami-anime-rotator.apk
             out/SHA256SUMS.txt
+            out/update.json
           body: |
             Rolling development build for **Nanami Anime** (`${{ env.NANAMI_ANIME_VERSION_NAME }}`).
 

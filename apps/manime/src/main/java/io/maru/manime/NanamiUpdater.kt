@@ -24,13 +24,18 @@ internal data class NanamiRelease(
     val version: String,
     val code: Long,
     val sha256: String,
-    val bytes: Long
+    val bytes: Long,
+    val apkFileName: String = "nanami-anime-$version.apk"
 )
 
 class NanamiUpdateFileProvider : FileProvider()
 
 internal object NanamiUpdater {
     private const val REPO = "JmDemisana/maru-android-projects"
+    private const val ROTATOR_TAG = "nanami-anime-rotator"
+    private const val ROTATOR_APK = "nanami-anime-rotator.apk"
+    private const val LATEST_TAG = "nanami-anime-latest"
+    private const val LATEST_APK = "nanami-anime-latest.apk"
     private const val MAX_APK_BYTES = 160L * 1024L * 1024L
     private val stableTag = Regex("""nanami-anime-v(\d{1,4})\.(\d{1,4})\.(\d{1,4})""")
     private val sha256Pattern = Regex("[0-9a-f]{64}")
@@ -46,6 +51,34 @@ internal object NanamiUpdater {
     @Suppress("DEPRECATION")
     fun installedCode(context: Context): Long =
         context.packageManager.getPackageInfo(context.packageName, 0).code()
+
+    @Suppress("DEPRECATION")
+    fun installedVersionName(context: Context): String =
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+
+    fun isRotatorChannel(context: Context): Boolean =
+        installedVersionName(context).contains("-rotator.", ignoreCase = true)
+
+    suspend fun checkUpdate(context: Context): NanamiRelease? = withContext(Dispatchers.IO) {
+        if (isRotatorChannel(context)) {
+            readChannelMetadata(ROTATOR_TAG, ROTATOR_APK)
+        } else {
+            readChannelMetadata(LATEST_TAG, LATEST_APK) ?: latestStable()
+        }
+    }
+
+    private suspend fun readChannelMetadata(tag: String, apkFileName: String): NanamiRelease? {
+        val raw = fetchText(assetUrl(tag, "update.json"), acceptNotFound = true) ?: return null
+        val data = JSONObject(raw)
+        val version = data.optString("versionName").trim()
+        val code = data.getLong("versionCode")
+        val hash = data.getString("sha256").lowercase()
+        val bytes = data.getLong("apkSize")
+        check(version.isNotBlank() && code > 0 && bytes in 1..MAX_APK_BYTES && sha256Pattern.matches(hash)) {
+            "The published update information is invalid."
+        }
+        return NanamiRelease(tag, version, code, hash, bytes, apkFileName)
+    }
 
     suspend fun latestStable(): NanamiRelease? = withContext(Dispatchers.IO) {
         val api = "https://api.github.com/repos/$REPO"
@@ -97,7 +130,7 @@ internal object NanamiUpdater {
         check(directory.isDirectory || directory.mkdirs()) { "Couldn't prepare update storage." }
         val temporary = File.createTempFile("download-", ".apk", directory)
         try {
-            val request = Request.Builder().url(assetUrl(release.tag, "nanami-anime-${release.version}.apk")).build()
+            val request = Request.Builder().url(assetUrl(release.tag, release.apkFileName)).build()
             downloadClient.newCall(request).readResponse { response ->
                 if (!response.isSuccessful) throw IOException("Update download returned HTTP ${response.code}.")
                 val body = response.body ?: throw IOException("The update download was empty.")

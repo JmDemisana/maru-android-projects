@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import io.maru.manime.MAnimePrefs
 import io.maru.manime.NanamiDiagnostics
 import io.maru.manime.cast.NanamiCastSubtitleHelper
+import io.maru.manime.extensions.CrunchyrollStreamEngine
 import io.maru.manime.extensions.StreamLink
 import io.maru.manime.extensions.StremioAddonClient
 import io.maru.manime.extensions.SubtitleTrack
@@ -1045,7 +1046,7 @@ class TorrentStreamService : Service() {
                         true
                     }
 
-                fun finalizeStagingFile(stagingFile: File, totalBytes: Long, candidate: OfflineDownloadCandidate) {
+                suspend fun finalizeStagingFile(stagingFile: File, totalBytes: Long, candidate: OfflineDownloadCandidate) {
                     if (!commitFile(stagingFile, totalBytes, candidate)) {
                         val copy = File.createTempFile("episode_", ".tmp", finalFile.parentFile)
                         try {
@@ -1057,8 +1058,19 @@ class TorrentStreamService : Service() {
                             copy.delete()
                         }
                     }
-                    if (candidate.subtitles.isNotEmpty()) {
-                        runCatching { NanamiCastSubtitleHelper.saveDownloadedSubtitles(finalFile, candidate.subtitles) }
+                    val subsToSave = if (candidate.subtitles.isNotEmpty()) {
+                        candidate.subtitles
+                    } else {
+                        runCatching {
+                            CrunchyrollStreamEngine.fetchOpenSubtitles(
+                                anilistId = mediaId,
+                                animeTitle = animeTitle,
+                                episodeNum = episodeNum
+                            ).map { SubtitleTrack(url = it.url, language = it.langCode) }
+                        }.getOrDefault(emptyList())
+                    }
+                    if (subsToSave.isNotEmpty()) {
+                        runCatching { NanamiCastSubtitleHelper.saveDownloadedSubtitles(finalFile, subsToSave) }
                     }
                 }
 

@@ -9,6 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.Deflater
 
 class NanamiCastSubtitleHelperTest {
     @get:Rule
@@ -72,7 +73,34 @@ class NanamiCastSubtitleHelperTest {
         assertTrue(track.vttContent.contains("Welcome back!"))
     }
 
-    private fun buildSyntheticMkvWithSubtitles(): ByteArray {
+    @Test
+    fun extractsZlibCompressedEmbeddedMkvSubtitles() {
+        val mkvFile = File(tempFolder.newFolder(), "compressed.mkv")
+        mkvFile.writeBytes(buildSyntheticMkvWithSubtitles(zlibCompressed = true))
+
+        val extracted = NanamiCastSubtitleHelper.extractEmbeddedMkvSubtitles(mkvFile)
+        assertEquals(1, extracted.size)
+        val track = extracted.single()
+        assertEquals("eng", track.language)
+        assertTrue(track.vttContent.contains("00:00:01.000 --> 00:00:03.500"))
+        assertTrue(track.vttContent.contains("Welcome back!"))
+    }
+
+    private fun deflateZlib(raw: ByteArray): ByteArray {
+        val deflater = Deflater()
+        deflater.setInput(raw)
+        deflater.finish()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            if (n > 0) out.write(buf, 0, n)
+        }
+        deflater.end()
+        return out.toByteArray()
+    }
+
+    private fun buildSyntheticMkvWithSubtitles(zlibCompressed: Boolean = false): ByteArray {
         val ebmlHeader = element(0x1A45DFA3, byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
 
         val timecodeScale = element(0x2AD7B1, uintBe(1_000_000L, 4)) // 1ms ticks
@@ -86,6 +114,18 @@ class NanamiCastSubtitleHelperTest {
                 element(0x86, "V_MPEG4/ISO/AVC".toByteArray()),
             ),
         )
+        val contentEncodings = if (zlibCompressed) {
+            element(
+                0x6D80,
+                element(
+                    0x6240,
+                    element(
+                        0x5034,
+                        element(0x4254, byteArrayOf(0)), // zlib
+                    ),
+                ),
+            )
+        } else ByteArray(0)
         val subTrackEntry = element(
             0xAE,
             concat(
@@ -94,6 +134,7 @@ class NanamiCastSubtitleHelperTest {
                 element(0x86, "S_TEXT/ASS".toByteArray()),
                 element(0x536E, "English Signs".toByteArray()),
                 element(0x22B59C, "eng".toByteArray()),
+                contentEncodings,
             ),
         )
         val tracks = element(0x1654AE6B, concat(videoTrackEntry, subTrackEntry))
@@ -104,7 +145,8 @@ class NanamiCastSubtitleHelperTest {
             byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x00, 0xAA.toByte(), 0xBB.toByte()),
         )
         // Subtitle BlockGroup for track 2 at 1000ms for 2500ms
-        val assLine = "1,0,Default,,0,0,0,,{\\an8}Welcome back!".toByteArray(Charsets.UTF_8)
+        val rawAss = "1,0,Default,,0,0,0,,{\\an8}Welcome back!".toByteArray(Charsets.UTF_8)
+        val assLine = if (zlibCompressed) deflateZlib(rawAss) else rawAss
         val subPayload = concat(
             byteArrayOf(0x82.toByte(), 0x00, 0x00, 0x00), // track 2 vint, relTime=0, flags=0
             assLine,

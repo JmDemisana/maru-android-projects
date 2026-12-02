@@ -1,5 +1,6 @@
 package io.maru.manime.auth
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -55,6 +56,8 @@ import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -72,7 +75,12 @@ internal data class TvQrSession(
 
 internal sealed interface TvQrPollResult {
     data object Pending : TvQrPollResult
-    data class Complete(val accessToken: String) : TvQrPollResult
+    data class Complete(
+        val accessToken: String,
+        val refreshToken: String? = null,
+        val expiresInSeconds: Long? = null,
+        val scope: String? = null,
+    ) : TvQrPollResult
     data class Expired(val message: String) : TvQrPollResult
 }
 
@@ -106,7 +114,15 @@ internal object NanamiTvQrAuthClient {
         val status = json.optString("status").trim().lowercase()
         val token = json.optString("access_token").trim()
         if (status == "complete" && token.isNotEmpty()) {
-            return TvQrPollResult.Complete(token)
+            val refresh = json.optString("refresh_token").trim().takeIf { it.isNotEmpty() }
+            val expiresIn = json.optLong("expires_in", 0L).takeIf { it > 0L }
+            val scope = json.optString("scope").trim().takeIf { it.isNotEmpty() }
+            return TvQrPollResult.Complete(
+                accessToken = token,
+                refreshToken = refresh,
+                expiresInSeconds = expiresIn,
+                scope = scope,
+            )
         }
         if (statusCode == 410 || status == "expired") {
             return TvQrPollResult.Expired(json.optString("error").ifBlank { "QR code expired." })
@@ -231,6 +247,7 @@ internal fun NanamiQrAuthDialog(
     borderColor: Color,
     mutedTextColor: Color,
     onTokenReceived: (String) -> Unit,
+    onAuthComplete: ((TvQrPollResult.Complete) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var refreshNonce by remember { mutableIntStateOf(0) }
@@ -253,29 +270,40 @@ internal fun NanamiQrAuthDialog(
             return@LaunchedEffect
         }
         session = created
+        val deadlineMs = SystemClock.elapsedRealtime() + created.expiresInSeconds * 1_000L
         remainingSeconds = created.expiresInSeconds
         isStarting = false
 
-        var elapsedMs = 0L
-        while (remainingSeconds > 0) {
-            delay(1_000L)
-            remainingSeconds = (remainingSeconds - 1).coerceAtLeast(0)
-            elapsedMs += 1_000L
-            if (elapsedMs % 2_000L == 0L) {
+        val poller = launch {
+            while (isActive && SystemClock.elapsedRealtime() < deadlineMs) {
+                delay(2_000L)
                 when (val result = NanamiTvQrAuthClient.pollSession(created.deviceToken)) {
                     is TvQrPollResult.Complete -> {
-                        onTokenReceived(result.accessToken)
-                        return@LaunchedEffect
+                        if (onAuthComplete != null) onAuthComplete(result) else onTokenReceived(result.accessToken)
+                        return@launch
                     }
                     is TvQrPollResult.Expired -> {
                         errorMessage = result.message
-                        return@LaunchedEffect
+                        return@launch
                     }
                     TvQrPollResult.Pending -> Unit
                 }
             }
         }
-        errorMessage = "QR code expired. Generate a new code."
+
+        try {
+            while (isActive && poller.isActive) {
+                val left = ((deadlineMs - SystemClock.elapsedRealtime() + 999L) / 1_000L).toInt().coerceAtLeast(0)
+                remainingSeconds = left
+                if (left <= 0) break
+                delay(500L)
+            }
+            if (errorMessage == null && poller.isActive) {
+                errorMessage = "QR code expired. Generate a new code."
+            }
+        } finally {
+            poller.cancel()
+        }
     }
 
     Dialog(
