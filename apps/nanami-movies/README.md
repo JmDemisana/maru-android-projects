@@ -2,14 +2,21 @@
 
 Nanami Movies is an Android movie, series, and cartoon player with SIMKL synchronization.
 
-[Download the latest stable APK (v1.0.0)](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-latest/nanami-movies-latest.apk)
+[Download the latest stable APK (v1.0.1)](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-latest/nanami-movies-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-rotator/nanami-movies-rotator.apk)
+
+## What's new in 1.0.1
+
+* **Universal Phone, Tablet & Android TV support.** Responsive left `NavigationRail` on tablets and Android TV, Leanback launcher banner, full D-pad focus highlights across browsing, My List, Settings, and the video player, TV remote shortcuts, and capped streaming cache management on TV.
+* **Downloads-only Chromecast with WebVTT subtitles.** Cast completed movies and episodes directly from **My List → Downloads** with full Remote Controls, Now-Casting mini-bar, automatic MKV subtitle extraction (including zlib-compressed tracks), optional MP4 remuxing, keepalive stability, and live Continue Watching + SIMKL sync.
+* **QR Sign-In & refreshable SIMKL tokens.** Sign in on Android TV or phones via QR code / 8-character code (`maruchan.pages.dev/tv-auth`) with full refreshable OAuth token storage, automatic 401 session recovery, and mobile PKCE persistence.
+* **Offline subtitles, Clip Studio burn-in & App Disguise.** Offline downloads now play with saved WebVTT subtitle sidecars on-device and offer a `"Try Streaming Instead"` fallback on error; Clip Studio burns both external and live-recorded embedded subtitles with your chosen styling; optional **App Name & Icon Tricking** (off by default, disguising as Netflix); live-synced playback settings, Guest Mode banner in My List, `10% to 100%` watched threshold parity, and battery-friendly screen keep-awake scoped strictly to playback.
 
 ## Highlights in 1.0.0
 
 * **Netflix OLED interface.** Browse full bleed featured billboards with transparent title logos, Top 10 numbered rows, Continue Watching resume cards, category chips, unified Search, and clean title details with a 3 column More Like This grid.
-* **Consumer first playback engine.** Clean dark loading screen with live buffering progress, translucent half screen in video Playback Settings with Video Sources (`Source 1` through `Source N`), 60fps canvas timeline with IntroDB chapter markers, vertical brightness and volume gestures, Clip Studio export, and Chromecast support.
-* **SIMKL account linking and Guest Mode.** Connect one or more SIMKL accounts via browser Custom Tab PKCE sign in or 8 character PIN code, switch accounts anytime, sync Watching, Plan to Watch, Completed, On Hold, Dropped, and ratings automatically, or track everything locally in Guest Mode.
-* **Private offline vault.** Download individual movies or batch unwatched seasons into app private storage with cellular protection and optional WiFi seeding.
+* **Consumer first playback engine.** Clean dark loading screen with live buffering progress, translucent half screen in video Playback Settings with Video Sources (`Source 1` through `Source N`), 60fps canvas timeline with IntroDB chapter markers, vertical brightness and volume gestures, and Clip Studio export.
+* **SIMKL account linking and Guest Mode.** Connect one or more SIMKL accounts via browser Custom Tab PKCE sign in, QR sign in, or 8 character PIN code, switch accounts anytime, sync Watching, Plan to Watch, Completed, On Hold, Dropped, and ratings automatically, or track everything locally in Guest Mode.
+* **Private offline vault.** Download individual movies or batch unwatched seasons into app private storage with cellular protection, optional Wi-Fi seeding, and Downloads-only TV casting.
 
 ## Installation and updates
 

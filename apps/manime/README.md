@@ -4,6 +4,14 @@ Nanami Anime is an Android anime player and AniList companion.
 
 [Download the latest stable APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-latest/nanami-anime-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-rotator/nanami-anime-rotator.apk)
 
+## What's new in 2.1.3
+
+- **Universal Phone, Tablet & Android TV support.** Responsive left `NavigationRail` on tablets and Android TV, Leanback launcher banner, D-pad focus highlights across lists, settings, and player controls, TV remote shortcuts, and capped streaming cache management on Android TV (with downloads disabled on TV).
+- **Downloads-only Chromecast with WebVTT subtitles.** Cast completed episodes directly from **My Lists → Downloads** with a full Remote Controls sheet, Now-Casting mini-bar, automatic MKV subtitle extraction (including zlib-compressed tracks), optional MP4 remuxing, keepalive stability, and automatic AniList progress sync.
+- **Offline subtitle playback & OpenSubtitles fallback.** Saved `.subs.json` subtitle sidecars now load directly inside the offline player as well as Chromecast, and downloads automatically save OpenSubtitles fallback tracks when a source lacks bundled subtitles.
+- **QR Sign-In & hardened Custom Tab OAuth.** Sign in on Android TV or secondary devices by scanning a QR code or entering an 8-character code via `maruchan.pages.dev/tv-auth`, alongside persisted OAuth state validation for AniList Custom Tabs.
+- **App Disguise mode & player polish.** Optional **App Name & Icon Tricking** (off by default, disguising as Crunchyroll), screen-lock unlock on Back, auto-hiding unlock pill, in-player Auto-Skip Intro toggle, channel-aware in-app updater (`update.json` for both Stable and Rotator), and dark OLED launch theme.
+
 ## What's new in 2.1.2
 
 - **Switch sources while loading.** Open Playback Settings to choose from available sources before playback starts. Nanami remembers your choice for replays and prefers a matching source on later episodes.
@@ -20,7 +28,7 @@ Nanami Anime is an Android anime player and AniList companion.
 
 ## Playback and library
 
-- **Native player.** Seek with the progress bar or double taps, use brightness and volume gestures, adjust subtitle size and background, and cast with Chromecast. The player remembers playback speed and offers an optional persistent progress bar.
+- **Native player.** Seek with the progress bar or double taps, use brightness and volume gestures, adjust subtitle size and background, export clips with burned-in subtitles, and cast completed downloads from **My Lists → Downloads**. The player remembers playback speed and offers an optional persistent progress bar.
 - **AniList or Guest Mode.** Switch between saved accounts, manage lists, and set the percentage at which episodes count as watched. AniList updates can queue offline and sync when you reconnect. Guest Mode saves watchlist activity on the device.
 - **Browse and pick something to watch.** Search the catalog, filter for dubs, sort My Lists, or use **Random** and **Random Dub**.
 - **Offline viewing.** Supported downloads are saved in the app’s private storage. Download availability depends on the source and format.
