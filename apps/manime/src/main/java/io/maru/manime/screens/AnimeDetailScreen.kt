@@ -887,8 +887,6 @@ fun AnimeDetailScreen(
                             )
 
                             val metaPieces = buildList {
-                                if (hasAnyDub) add(if (streamDubStatus.hasStreamDubOrDual && !currentMedia.hasEnglishDubCast) "Dual Audio" else "Dub | Sub")
-                                else add("Subtitled")
                                 if (currentMedia.averageScore != null && currentMedia.averageScore!! > 0) add("★ ${currentMedia.averageScore}%")
                                 if (!isSingleStandalone) {
                                     if (isReleasing && latestAiredEp != null) add("$latestAiredEp Released")
@@ -896,13 +894,15 @@ fun AnimeDetailScreen(
                                 }
                                 if (!currentMedia.format.isNullOrBlank()) add(currentMedia.format!!)
                             }
-                            Text(
-                                text = metaPieces.joinToString("  •  "),
-                                fontSize = 12.sp,
-                                color = MaruTextMuted,
-                                fontWeight = FontWeight.Medium,
-                                lineHeight = 16.sp
-                            )
+                            if (metaPieces.isNotEmpty()) {
+                                Text(
+                                    text = metaPieces.joinToString("  •  "),
+                                    fontSize = 12.sp,
+                                    color = MaruTextMuted,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 16.sp
+                                )
+                            }
 
                             if (currentMedia.listStatus != null) {
                                 val scoreStr = currentMedia.score?.let { formatScoreDisplay(it, userScoreFormat) }
@@ -1693,7 +1693,7 @@ fun AnimeDetailScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
-                                            text = "S${streamEp.seasonNumber} E$episodeNum  •  ${if (hasAnyDub) "Dub | Sub" else "Subtitled"}",
+                                            text = "S${streamEp.seasonNumber} E$episodeNum",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = CrunchyOrange
