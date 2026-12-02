@@ -1098,6 +1098,67 @@ object AniListClient {
         return parsePageMedia(data)
     }
 
+    suspend fun browseHomeShelf(
+        sort: List<String> = listOf("TRENDING_DESC", "POPULARITY_DESC"),
+        genre: String? = null,
+        tag: String? = null,
+        format: String? = null,
+        status: String? = null,
+        page: Int = 1,
+        perPage: Int = 28,
+        hideNsfwContent: Boolean = false
+    ): SearchPage {
+        val allowedSorts = setOf(
+            "TRENDING_DESC", "POPULARITY_DESC", "SCORE_DESC", "FAVOURITES_DESC", "START_DATE_DESC"
+        )
+        val safeSorts = sort.filter { it in allowedSorts }.ifEmpty { listOf("TRENDING_DESC", "POPULARITY_DESC") }
+        val allowedFormats = setOf("TV", "TV_SHORT", "MOVIE", "SPECIAL", "OVA", "ONA", "MUSIC")
+        val safeFormat = format?.takeIf { it in allowedFormats }
+        val allowedStatuses = setOf("FINISHED", "RELEASING", "NOT_YET_RELEASED")
+        val safeStatus = status?.takeIf { it in allowedStatuses }
+
+        val args = buildList {
+            add("type: ANIME")
+            add("sort: [${safeSorts.joinToString(", ")}]")
+            if (safeFormat != null) add("format: $safeFormat")
+            if (safeStatus != null) add("status: $safeStatus")
+            if (!genre.isNullOrBlank()) add("genre: \$genre")
+            if (!tag.isNullOrBlank()) add("tag: \$tag")
+            if (hideNsfwContent) add("isAdult: false")
+        }.joinToString(", ")
+
+        val varDecls = buildList {
+            add("\$page: Int")
+            add("\$perPage: Int")
+            if (!genre.isNullOrBlank()) add("\$genre: String")
+            if (!tag.isNullOrBlank()) add("\$tag: String")
+        }.joinToString(", ")
+
+        val vars = buildMap<String, Any?> {
+            put("page", page.coerceAtLeast(1))
+            put("perPage", perPage.coerceIn(1, 50))
+            if (!genre.isNullOrBlank()) put("genre", genre)
+            if (!tag.isNullOrBlank()) put("tag", tag)
+        }
+
+        val data = query("""
+            query ($varDecls) {
+              Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                pageInfo { total hasNextPage }
+                media($args) { ${mediaFields(includeDubCast = false)} }
+              }
+            }
+        """, vars)
+
+        val page0 = data.getJSONObject("Page")
+        val info = page0.optJSONObject("pageInfo")
+        return SearchPage(
+            results = parseMediaArray(page0.optJSONArray("media")).filterNsfw(hideNsfwContent).distinctBy(AnimeMedia::mediaId),
+            hasNextPage = info?.optBoolean("hasNextPage") ?: false,
+            total = info?.optInt("total")?.takeIf { it > 0 }
+        )
+    }
+
     suspend fun browseHentaiSuggestions(
         seedMediaIds: List<Int> = emptyList(),
         perPage: Int = 40,

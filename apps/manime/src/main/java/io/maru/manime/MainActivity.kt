@@ -493,8 +493,8 @@ fun AppNavigation(
     LaunchedEffect(dashboardRefresh) {
         isDashboardLoading = true
         dashboardLoadFailed = false
-        val trending = async { loadAniList { AniListClient.getTrending(18) } }
-        val simulcasts = async { loadAniList { AniListClient.getSimulcastSchedule(18) } }
+        val trending = async { loadAniList { AniListClient.getTrending(28) } }
+        val simulcasts = async { loadAniList { AniListClient.getSimulcastSchedule(28) } }
         val trendingResult = trending.await().onSuccess { trendingList = it }
         val simulcastResult = simulcasts.await().onSuccess { simulcastList = it }
         dashboardLoadFailed = trendingResult.isFailure || simulcastResult.isFailure
@@ -910,30 +910,41 @@ fun AppNavigation(
                         }
                         is ScreenRoute.Tab -> screenStateHolder.SaveableStateProvider(route.stateKey) {
                             when (route.screen) {
-                                NavigationScreen.DASHBOARD -> DashboardScreen(
-                                    user = effectiveUser,
-                                    anilistToken = anilistToken,
-                                    watchingList = watchingList,
-                                    trendingList = trendingList.filterNsfw(hideNsfwContent),
-                                    simulcastList = simulcastList.filterNsfw(hideNsfwContent),
-                                    activitiesList = if (hideNsfwActivities) activitiesList.filter {
-                                        it.type == "TEXT" || it.rawMedia?.isVisibleWithNsfwHidden == true
-                                    } else activitiesList,
-                                    isLoading = isDashboardLoading,
-                                    loadFailed = dashboardLoadFailed,
-                                    isActivityLoading = isActivityLoading,
-                                    activityLoadFailed = activityLoadFailed,
-                                    onLoginClick = { openAuthDialog(clearCookies = false) },
-                                    onActivityPosted = { posted ->
-                                        activitiesList = listOf(posted) + activitiesList
-                                    },
-                                    onRefresh = {
-                                        dashboardRefresh++
-                                        profileRefresh++
-                                    },
-                                    onAnimeClick = ::openAnime,
-                                    onUserClick = ::openUser
-                                )
+                                NavigationScreen.DASHBOARD -> {
+                                    val homeLibrarySeeds = remember(watchingList, visibleLists) {
+                                        buildList {
+                                            addAll(watchingList.map { it.mediaId })
+                                            addAll(visibleLists["COMPLETED"].orEmpty().take(8).map { it.mediaId })
+                                            addAll(visibleLists["PLANNING"].orEmpty().take(4).map { it.mediaId })
+                                        }.distinct().take(12)
+                                    }
+                                    DashboardScreen(
+                                        user = effectiveUser,
+                                        anilistToken = anilistToken,
+                                        watchingList = watchingList,
+                                        trendingList = trendingList.filterNsfw(hideNsfwContent),
+                                        simulcastList = simulcastList.filterNsfw(hideNsfwContent),
+                                        activitiesList = if (hideNsfwActivities) activitiesList.filter {
+                                            it.type == "TEXT" || it.rawMedia?.isVisibleWithNsfwHidden == true
+                                        } else activitiesList,
+                                        isLoading = isDashboardLoading,
+                                        loadFailed = dashboardLoadFailed,
+                                        isActivityLoading = isActivityLoading,
+                                        activityLoadFailed = activityLoadFailed,
+                                        onLoginClick = { openAuthDialog(clearCookies = false) },
+                                        onActivityPosted = { posted ->
+                                            activitiesList = listOf(posted) + activitiesList
+                                        },
+                                        onRefresh = {
+                                            dashboardRefresh++
+                                            profileRefresh++
+                                        },
+                                        onAnimeClick = ::openAnime,
+                                        onUserClick = ::openUser,
+                                        hideNsfwContent = hideNsfwContent,
+                                        librarySeeds = homeLibrarySeeds
+                                    )
+                                }
                                 NavigationScreen.PROFILE -> ProfileScreen(
                                     allLists = visibleLists,
                                     anilistToken = anilistToken,
