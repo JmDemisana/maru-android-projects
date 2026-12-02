@@ -268,8 +268,8 @@ private val ersTimeRange = Regex(
     """(\d{1,2}:\d{2}\s*(?:AM|PM))\s*-\s*(\d{1,2}:\d{2}\s*(?:AM|PM))""",
     RegexOption.IGNORE_CASE,
 )
-private val ersTrailingDayChain = Regex("""([A-Za-z]+(?:\s*[/,-]\s*[A-Za-z]+)*)\s*$""")
-private val ersTrailingDayChainNoSlash = Regex("""([A-Za-z]+(?:\s*[,-]\s*[A-Za-z]+)*)\s*$""")
+private val ersTrailingDayChain = Regex("""(?:^|\s)([A-Za-z]+(?:\s*[/,]\s*[A-Za-z]+|-[A-Za-z]+)*)\s*$""")
+private val ersTrailingDayChainNoSlash = Regex("""(?:^|[\s/])([A-Za-z]+(?:\s*,\s*[A-Za-z]+|-[A-Za-z]+)*)\s*$""")
 private val ersTrailingWord = Regex("""([A-Za-z]+)\s*$""")
 private val ersExtraSpaces = Regex("""\s+""")
 
@@ -343,9 +343,10 @@ private fun parseErsSessions(raw: String): List<ErsSession> {
             segments.isNotEmpty() && segments.all(::isPureDayToken)
         }
         val chosen = validChain ?: ersTrailingWord.find(before)
+        val tokenGroup = chosen?.groups?.get(1)
 
-        dayStarts[index] = if (chosen == null) match.range.first else chunkStart + chosen.range.first
-        dayTokens[index] = chosen?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        dayStarts[index] = if (tokenGroup == null) match.range.first else chunkStart + tokenGroup.range.first
+        dayTokens[index] = tokenGroup?.value?.trim().orEmpty()
     }
 
     val section = text.substring(0, dayStarts[0])

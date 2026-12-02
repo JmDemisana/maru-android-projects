@@ -54,6 +54,17 @@ class MaruStudyCoreTest {
         val meetings = record.meetings()
         assertEquals(listOf(StudyDay.MONDAY, StudyDay.WEDNESDAY, StudyDay.FRIDAY), meetings.map { it.day })
         assertTrue(meetings.all { it.room == "RM 204" && it.section == "BSECE-1A" })
+
+        val multi = ErsSubjectRecord(
+            code = "ECE415",
+            title = "DSP",
+            schedule = "BSECE-4A - M 08:00AM-10:00AM LAB 1/T-TH 01:00PM-02:30PM RM 31",
+        )
+        val multiMeetings = multi.meetings()
+        assertEquals(listOf(StudyDay.MONDAY, StudyDay.TUESDAY, StudyDay.THURSDAY), multiMeetings.map { it.day })
+        assertEquals("LAB 1", multiMeetings[0].room)
+        assertEquals("RM 31", multiMeetings[1].room)
+        assertEquals("RM 31", multiMeetings[2].room)
     }
 
     @Test
