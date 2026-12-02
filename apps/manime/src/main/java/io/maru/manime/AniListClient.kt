@@ -1159,6 +1159,75 @@ object AniListClient {
         )
     }
 
+    internal data class HomeShelfQuerySpec(
+        val id: String,
+        val sort: List<String> = listOf("TRENDING_DESC", "POPULARITY_DESC"),
+        val genre: String? = null,
+        val tag: String? = null,
+        val format: String? = null,
+        val status: String? = null
+    )
+
+    internal suspend fun browseHomeShelvesBatch(
+        specs: List<HomeShelfQuerySpec>,
+        perPage: Int = 25,
+        hideNsfwContent: Boolean = false
+    ): Map<String, List<AnimeMedia>> {
+        if (specs.isEmpty()) return emptyMap()
+        val allowedSorts = setOf("TRENDING_DESC", "POPULARITY_DESC", "SCORE_DESC", "FAVOURITES_DESC", "START_DATE_DESC")
+        val allowedFormats = setOf("TV", "TV_SHORT", "MOVIE", "SPECIAL", "OVA", "ONA", "MUSIC")
+        val allowedStatuses = setOf("FINISHED", "RELEASING", "NOT_YET_RELEASED")
+        val fields = mediaFields(includeDubCast = false)
+        val safePerPage = perPage.coerceIn(1, 50)
+
+        val out = LinkedHashMap<String, List<AnimeMedia>>(specs.size)
+        for (chunk in specs.chunked(6)) {
+            val varDecls = mutableListOf<String>()
+            val vars = LinkedHashMap<String, Any?>()
+            val bodyParts = mutableListOf<String>()
+
+            chunk.forEachIndexed { idx, spec ->
+                val alias = "s$idx"
+                val safeSorts = spec.sort.filter { it in allowedSorts }.ifEmpty { listOf("TRENDING_DESC", "POPULARITY_DESC") }
+                val safeFormat = spec.format?.takeIf { it in allowedFormats }
+                val safeStatus = spec.status?.takeIf { it in allowedStatuses }
+                val args = buildList {
+                    add("type: ANIME")
+                    add("sort: [${safeSorts.joinToString(", ")}]")
+                    if (safeFormat != null) add("format: $safeFormat")
+                    if (safeStatus != null) add("status: $safeStatus")
+                    if (!spec.genre.isNullOrBlank()) {
+                        varDecls += "\$g$idx: String"
+                        vars["g$idx"] = spec.genre
+                        add("genre: \$g$idx")
+                    }
+                    if (!spec.tag.isNullOrBlank()) {
+                        varDecls += "\$t$idx: String"
+                        vars["t$idx"] = spec.tag
+                        add("tag: \$t$idx")
+                    }
+                    if (hideNsfwContent) add("isAdult: false")
+                }.joinToString(", ")
+
+                bodyParts += "$alias: Page(page: 1, perPage: $safePerPage) { media($args) { $fields } }"
+            }
+
+            val header = if (varDecls.isEmpty()) "query" else "query (${varDecls.joinToString(", ")})"
+            val gql = "$header {\n${bodyParts.joinToString("\n")}\n}"
+            val data = query(gql, vars)
+            chunk.forEachIndexed { idx, spec ->
+                val pageObj = data.optJSONObject("s$idx")
+                val list = parseMediaArray(pageObj?.optJSONArray("media"))
+                    .filterNsfw(hideNsfwContent)
+                    .distinctBy(AnimeMedia::mediaId)
+                if (list.isNotEmpty()) {
+                    out[spec.id] = list
+                }
+            }
+        }
+        return out
+    }
+
     suspend fun browseHentaiSuggestions(
         seedMediaIds: List<Int> = emptyList(),
         perPage: Int = 40,
@@ -1592,7 +1661,7 @@ object AniListClient {
         return parsed.distinctBy { it.episodeNumber }.sortedBy { it.episodeNumber }
     }
 
-    suspend fun getCast(mediaId: Int): List<CastMember> {
+    suspend fun getCast(mediaId: Int, token: String? = null): List<CastMember> {
         val data = query("""
             query (${'$'}id: Int) {
               Media(id: ${'$'}id, type: ANIME) {
@@ -1614,7 +1683,7 @@ object AniListClient {
                 }
               }
             }
-        """, mapOf("id" to mediaId))
+        """, mapOf("id" to mediaId), token)
 
         val media = data.optJSONObject("Media") ?: return emptyList()
         val edges = media.optJSONObject("characters")?.optJSONArray("edges") ?: return emptyList()

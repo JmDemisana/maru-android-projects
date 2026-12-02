@@ -294,32 +294,35 @@ fun DashboardScreen(
             }
         }
         try {
-            missing.chunked(2).forEachIndexed { idx, batch ->
-                if (idx > 0) delay(160)
-                batch.map { shelf ->
-                    async(Dispatchers.IO) {
-                        val items = try {
-                            AniListClient.browseHomeShelf(
-                                sort = shelf.sort,
-                                genre = shelf.genre,
-                                tag = shelf.tag,
-                                format = shelf.format,
-                                status = shelf.status,
-                                page = 1,
-                                perPage = 25,
-                                hideNsfwContent = hideNsfwContent
-                            ).results
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                        shelf to items
+            val specs = missing.map { shelf ->
+                AniListClient.HomeShelfQuerySpec(
+                    id = shelf.id,
+                    sort = shelf.sort,
+                    genre = shelf.genre,
+                    tag = shelf.tag,
+                    format = shelf.format,
+                    status = shelf.status
+                )
+            }
+            specs.chunked(6).forEachIndexed { idx, chunk ->
+                if (idx > 0) delay(150)
+                val fetched = withContext(Dispatchers.IO) {
+                    try {
+                        AniListClient.browseHomeShelvesBatch(
+                            specs = chunk,
+                            perPage = 25,
+                            hideNsfwContent = hideNsfwContent
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyMap()
                     }
-                }.awaitAll().forEach { (shelf, items) ->
+                }
+                fetched.forEach { (shelfId, items) ->
                     if (items.isNotEmpty()) {
-                        loadedShelves[shelf.id] = items
-                        AnimeHomeShelfCache.put("${shelf.id}:$nsfwTag", items)
+                        loadedShelves[shelfId] = items
+                        AnimeHomeShelfCache.put("$shelfId:$nsfwTag", items)
                     }
                 }
             }
