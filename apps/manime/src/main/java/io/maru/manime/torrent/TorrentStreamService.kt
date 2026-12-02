@@ -1861,12 +1861,26 @@ class TorrentStreamService : Service() {
     }
 
     private fun buildNotification(text: String, progressPercent: Int? = null): Notification {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentIntent = launchIntent?.let {
+            android.app.PendingIntent.getActivity(
+                this,
+                0,
+                it,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+        }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Nanami Anime")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(if (progressPercent != null) android.R.drawable.stat_sys_download else android.R.drawable.ic_media_play)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+        }
         if (progressPercent != null) {
             builder.setProgress(100, progressPercent.coerceIn(0, 100), progressPercent <= 0)
         }

@@ -1,7 +1,13 @@
 ﻿package io.maru.manime.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -251,6 +257,20 @@ fun AnimeDetailScreen(
     val offlineVaultList by TorrentStreamService.offlineEpisodes.collectAsState()
     val pendingOfflineActions = remember { mutableStateMapOf<Pair<Int, Int>, Unit>() }
     var isBatchQueueingUnwatched by remember(currentMedia.mediaId) { mutableStateOf(false) }
+    var promptedNotifications by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    fun ensureDownloadNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !promptedNotifications &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            promptedNotifications = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     suspend fun resolveAndEnqueueEpisodeDownload(
         anime: AnimeMedia,
@@ -335,6 +355,8 @@ fun AnimeDetailScreen(
                     return@launch
                 }
 
+                ensureDownloadNotificationPermission()
+
                 resolveAndEnqueueEpisodeDownload(
                     anime = anime,
                     episode = episode,
@@ -364,6 +386,7 @@ fun AnimeDetailScreen(
             ).show()
             return
         }
+        ensureDownloadNotificationPermission()
         isBatchQueueingUnwatched = true
         scope.launch {
             try {
