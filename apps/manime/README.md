@@ -4,6 +4,14 @@ Nanami Anime is an Android anime player and AniList companion.
 
 [Download the latest stable APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-latest/nanami-anime-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-rotator/nanami-anime-rotator.apk)
 
+## What's new in 2.1.4
+
+- **Expanded Home catalog & batched AniList loading.** Added a 12-pill Home category and genre filter bar (`All`, `TV Series`, `Movies`, `Simulcasts`, `Top Rated`, `Action`, `Romance`, `Slice of Life`, `Fantasy`, `Comedy`, `Sci-Fi`, `Music & Idols`, plus `Surprise Me`), personalized `Recommended For You`, 11 curated discovery shelves with paginated `Explore All` drilldowns, and batched GraphQL shelf queries to stay gentle on AniList rate limits.
+- **Swipeable My Lists & uniform vertical Downloads grid.** Swipe left or right across all My Lists tabs with an auto-scrolling tab bar, browse Downloads in the same adaptive vertical poster grid as your other lists, and open the full Series Page directly from Downloads even offline via persisted metadata (`vault_meta.json`).
+- **Reliable multi-episode unwatched batch downloads.** Batch queueing now runs inside `TorrentStreamService`, persisting all selected episodes immediately so navigating away after Episode 1 never cancels Episodes 2..N.
+- **Instant direct-first casting & TV Audio language picker.** Casting now streams downloaded files directly first (starting in seconds without slow pre-remuxing), only falling back to cached stream-copy MP4 remux if needed, adds a live **TV Audio** track picker alongside **TV Subtitles** on the phone remote, and shows Cast buttons strictly on completed downloaded episodes.
+- **Cleaner single status indicators.** Removed redundant duplicate indicators across Downloads and episode rows so each status shows once cleanly.
+
 ## What's new in 2.1.3
 
 - **Universal Phone, Tablet & Android TV support.** Responsive left `NavigationRail` on tablets and Android TV, Leanback launcher banner, D-pad focus highlights across lists, settings, and player controls, TV remote shortcuts, and capped streaming cache management on Android TV (with downloads disabled on TV).

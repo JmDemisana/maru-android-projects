@@ -11,7 +11,7 @@ android {
     defaultConfig {
         applicationId = "io.maru.nanamianime"
         versionCode = System.getenv("NANAMI_ANIME_VERSION_CODE")?.toIntOrNull() ?: 2
-        versionName = System.getenv("NANAMI_ANIME_VERSION_NAME") ?: "2.1.3"
+        versionName = System.getenv("NANAMI_ANIME_VERSION_NAME") ?: "2.1.4"
     }
 
     val keystorePropsFile = rootProject.file("apps/manime/keystore.properties")

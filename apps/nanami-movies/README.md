@@ -2,7 +2,14 @@
 
 Nanami Movies is an Android movie, series, and cartoon player with SIMKL synchronization.
 
-[Download the latest stable APK (v1.0.1)](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-latest/nanami-movies-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-rotator/nanami-movies-rotator.apk)
+[Download the latest stable APK (v1.0.2)](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-latest/nanami-movies-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-rotator/nanami-movies-rotator.apk)
+
+## What's new in 1.0.2
+
+* **Expanded Home catalog & genre filters.** Added 13 Home category and genre filter pills (`All`, `Movies`, `TV Shows`, `Cartoons`, `Action`, `Comedy`, `Sci-Fi`, `Thriller`, `Horror`, `Drama`, `Crime`, `Romance`, `Family`, plus `Surprise Me`), up to 14 curated shelves per tab with 30-item horizontal rows and `Explore All` pagination, and a personalized `Recommended For You` lane.
+* **Swipeable My List & offline Title Pages from Downloads.** Swipe left or right across all My List tabs with an auto-scrolling tab bar, browse Downloads in the same adaptive vertical poster grid as your other lists, and open the full Title Page directly from Downloads even offline via rich saved metadata.
+* **Instant direct-first casting & TV Audio language picker.** Casting now streams downloaded files directly first (starting in seconds without slow pre-remuxing), only falling back to cached stream-copy MP4 remux if needed, adds a live **TV Audio** track picker alongside **TV Subtitles** on the phone remote, and shows Cast buttons strictly on completed downloaded movies and episodes.
+* **Cleaner single status indicators & batch download status.** Removed redundant secondary indicators across cards, hero metadata, and episode rows, and updated `Download Unwatched` to reflect active queued downloads accurately.
 
 ## What's new in 1.0.1
 
