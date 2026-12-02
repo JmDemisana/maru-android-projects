@@ -237,8 +237,8 @@ private val MARU_STUDY_SCRIPT = """
       '"update":[{"id":"EXAM_ID","room":"Room 204"}],"delete":["EXAM_ID"]},' +
       '"homework":{"add":[{"title":"Problem set 3","subject":"MATH 101","due":"2026-10-30"}],' +
       '"update":[{"id":"TASK_ID","done":true}],"delete":["TASK_ID"]},' +
-      '"grades":{"single":{"course":"MATH 101","prelim":"1.5","midterm":"1.75"},' +
-      '"bulk":[{"course":"MATH 101","prelim":"1.5","midterm":"1.75"}]}}\n' +
+      '"grades":{"single":{"course":"MATH 101","prelim":"7.5","midterm":"8.0"},' +
+      '"bulk":[{"course":"MATH 101","prelim":"7.5","midterm":"8.0"}]}}\n' +
       '[[/MARU_CHANGE]]\n' +
       'Only include the keys you actually need. Use the ids from the data for update and delete. ' +
       'If they send a photo of a new timetable or say to replace the whole class schedule, use schedule.replace ' +

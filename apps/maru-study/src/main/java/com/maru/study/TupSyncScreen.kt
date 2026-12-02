@@ -1030,28 +1030,33 @@ private fun ErsGradePill(label: String, value: String) {
         )
         Text(
             value,
-            color = MaruTextStrong,
+            color = ersGradeColor(value).takeIf { it != MaruTextFaint } ?: MaruTextStrong,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Bold,
         )
     }
 }
 
-private fun ersGradeColor(value: String, status: String = ""): Color {
+internal val ErsAmber = Color(0xFFE8B465)
+
+internal fun ersGradeColor(value: String, status: String = ""): Color {
     val statusColor = ersStatusColor(status)
     if (statusColor != MaruTextFaint) return statusColor
     val grade = value.trim().toDoubleOrNull() ?: return MaruTextFaint
+    // TUP grading system: 5.0 is passing, 10.0 is highest.
     return when {
-        grade <= 3.0 -> MaruSuccess
-        grade <= 4.0 -> Color(0xFFE8B465)
+        grade >= 5.0 -> MaruSuccess
+        grade >= 4.0 -> ErsAmber
         else -> MaruDanger
     }
 }
 
-private fun ersStatusColor(status: String): Color {
+internal fun ersStatusColor(status: String): Color {
     val value = status.trim().lowercase(Locale.US)
     return when {
-        value.startsWith("fail") || value == "f" -> MaruDanger
+        value.startsWith("fail") || value == "f" ||
+            value.startsWith("drp") || value.contains("drop") -> MaruDanger
+        value.startsWith("inc") || value.contains("incomp") -> ErsAmber
         value.startsWith("pass") || value == "p" -> MaruSuccess
         value.contains("satisf") || value.contains("good") ||
             value.contains("superior") || value.contains("excellent") -> MaruSuccess

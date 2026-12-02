@@ -114,4 +114,16 @@ class MaruStudyCoreTest {
         assertEquals(0, upcoming?.dayOffset)
         assertEquals(30, upcoming?.startsInMinutes)
     }
+
+    @Test
+    fun ersGradeColor_followsTupFivePassingTenHighestScale() {
+        assertEquals(MaruSuccess, ersGradeColor("10.0"))
+        assertEquals(MaruSuccess, ersGradeColor("8.5"))
+        assertEquals(MaruSuccess, ersGradeColor("5.0"))
+        assertEquals(ErsAmber, ersGradeColor("4.5"))
+        assertEquals(MaruDanger, ersGradeColor("3.0"))
+        assertEquals(MaruDanger, ersGradeColor("4.5", "Failed"))
+        assertEquals(MaruSuccess, ersGradeColor("5.0", "Passed"))
+        assertEquals(ErsAmber, ersGradeColor("", "INC"))
+    }
 }

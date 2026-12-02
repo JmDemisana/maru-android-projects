@@ -87,7 +87,7 @@ fun buildStudyContext(
         }
 
         add("")
-        add("GRADE SOLVER (required endterm, lower is easier):")
+        add("GRADE SOLVER (TUP 0-10 scale: 5.0 is passing, 10.0 is highest; lower required endterm is easier):")
         val gradeLines = buildList {
             if (grades.course.isNotBlank() || grades.prelim.isNotBlank() || grades.midterm.isNotBlank()) {
                 add(gradeLine(grades.course.ifBlank { "Current subject" }, grades.prelim, grades.midterm))
