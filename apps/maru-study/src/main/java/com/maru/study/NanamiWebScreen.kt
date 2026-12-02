@@ -112,7 +112,7 @@ private val MARU_STUDY_SCRIPT = """
       event.stopPropagation();
       return;
     }
-    if (target.tagName === 'IMG') {
+    if (target.tagName === 'IMG' && !target.closest('button')) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -279,22 +279,37 @@ private val MARU_STUDY_SCRIPT = """
     return (text.slice(0, start) + text.slice(end + CHANGE_END.length)).trim();
   }
 
-  function processRaw(raw) {
-    var parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (error) {
-      return raw;
+  function extractText(raw, isSse) {
+    if (!isSse) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') { return ''; }
+        if (typeof parsed.text === 'string') { return parsed.text; }
+        if (typeof parsed.message === 'string') { return parsed.message; }
+      } catch (error) {}
+      return '';
     }
-    if (!parsed || typeof parsed !== 'object') { return raw; }
+    var doneText = null;
+    var chunkText = '';
+    var lines = raw.split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var trimmed = lines[i].trim();
+      if (trimmed.indexOf('data:') !== 0) { continue; }
+      var dataStr = trimmed.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') { continue; }
+      try {
+        var evt = JSON.parse(dataStr);
+        if (evt.type === 'chunk' && typeof evt.chunk === 'string') {
+          chunkText += evt.chunk;
+        } else if (evt.type === 'done' && evt.result && typeof evt.result.text === 'string') {
+          doneText = evt.result.text;
+        }
+      } catch (error) {}
+    }
+    return doneText !== null ? doneText : chunkText;
+  }
 
-    var key = typeof parsed.text === 'string' ? 'text'
-      : (typeof parsed.message === 'string' ? 'message' : null);
-    if (!key) { return raw; }
-
-    var payload = changePayload(parsed[key]);
-    if (!payload) { return raw; }
-
+  function dispatchChange(payload) {
     try {
       if (window.MaruStudy && window.MaruStudy.proposeChanges) {
         window.MaruStudy.proposeChanges(payload);
@@ -302,16 +317,74 @@ private val MARU_STUDY_SCRIPT = """
     } catch (error) {
       console.log('MARU/change error ' + error);
     }
-
-    parsed[key] = withoutChange(parsed[key]);
-    return JSON.stringify(parsed);
   }
 
-  function respond(raw, response) {
-    return new Response(processRaw(raw), {
+  function processRaw(raw, isSse) {
+    var fullText = extractText(raw, isSse);
+    var payload = changePayload(fullText);
+    if (!payload) { return raw; }
+
+    dispatchChange(payload);
+    var cleaned = withoutChange(fullText);
+
+    if (!isSse) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          var key = typeof parsed.text === 'string' ? 'text'
+            : (typeof parsed.message === 'string' ? 'message' : null);
+          if (key) {
+            parsed[key] = cleaned;
+            return JSON.stringify(parsed);
+          }
+        }
+      } catch (error) {}
+      return raw;
+    }
+
+    var out = [];
+    var emittedCleanChunk = false;
+    var lines = raw.split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var trimmed = lines[i].trim();
+      if (trimmed.indexOf('data:') !== 0) { continue; }
+      var dataStr = trimmed.slice(5).trim();
+      if (!dataStr) { continue; }
+      if (dataStr === '[DONE]') {
+        out.push('data: [DONE]\n\n');
+        continue;
+      }
+      try {
+        var evt = JSON.parse(dataStr);
+        if (evt.type === 'chunk') {
+          if (!emittedCleanChunk && cleaned) {
+            emittedCleanChunk = true;
+            out.push('data: ' + JSON.stringify({ type: 'chunk', chunk: cleaned }) + '\n\n');
+          }
+        } else if (evt.type === 'done' && evt.result && typeof evt.result === 'object') {
+          if (!emittedCleanChunk && cleaned) {
+            emittedCleanChunk = true;
+            out.push('data: ' + JSON.stringify({ type: 'chunk', chunk: cleaned }) + '\n\n');
+          }
+          if (typeof evt.result.text === 'string') {
+            evt.result.text = cleaned;
+          }
+          out.push('data: ' + JSON.stringify(evt) + '\n\n');
+        } else {
+          out.push('data: ' + dataStr + '\n\n');
+        }
+      } catch (error) {}
+    }
+    return out.length ? out.join('') : raw;
+  }
+
+  function respond(raw, response, isSse) {
+    var headers = new Headers(response.headers);
+    headers.delete('content-length');
+    return new Response(processRaw(raw, isSse), {
       status: response.status,
       statusText: response.statusText,
-      headers: response.headers
+      headers: headers
     });
   }
 
@@ -328,7 +401,6 @@ private val MARU_STUDY_SCRIPT = """
 
     var method = init && init.method ? String(init.method).toUpperCase() : 'GET';
     var body = init && typeof init.body === 'string' ? init.body : null;
-    console.log('MARU/request ' + method + ' ' + url + ' body=' + (body ? 'yes' : 'no'));
     if (url.indexOf('/api/chat') === -1 || method !== 'POST' || !body) {
       return originalFetch.apply(this, arguments);
     }
@@ -339,7 +411,7 @@ private val MARU_STUDY_SCRIPT = """
     } catch (error) {
       return originalFetch.apply(this, arguments);
     }
-    if (!payload || typeof payload.message !== 'string') {
+    if (!payload || typeof payload.message !== 'string' || payload.message === 'ping_gate') {
       return originalFetch.apply(this, arguments);
     }
 
@@ -349,6 +421,8 @@ private val MARU_STUDY_SCRIPT = """
     });
 
     return originalFetch.call(self, input, firstInit).then(function (response) {
+      if (!response.ok) { return response; }
+      var isSse = (response.headers.get('content-type') || '').toLowerCase().indexOf('text/event-stream') !== -1;
       var clone;
       try {
         clone = response.clone();
@@ -357,9 +431,11 @@ private val MARU_STUDY_SCRIPT = """
       }
 
       return clone.text().then(function (raw) {
-        console.log('MARU/response len=' + raw.length + ' marker=' + (raw.indexOf(MARKER) !== -1));
-        if (raw.indexOf(MARKER) === -1) {
-          return respond(raw, response);
+        var text = extractText(raw, isSse);
+        var needsData = text.indexOf(MARKER) !== -1;
+        console.log('MARU/response sse=' + isSse + ' len=' + raw.length + ' marker=' + needsData);
+        if (!needsData) {
+          return respond(raw, response, isSse);
         }
 
         var secondInit = Object.assign({}, init, {
@@ -367,6 +443,8 @@ private val MARU_STUDY_SCRIPT = """
         });
         console.log('MARU/second request sent');
         return originalFetch.call(self, input, secondInit).then(function (second) {
+          if (!second.ok) { return second; }
+          var isSse2 = (second.headers.get('content-type') || '').toLowerCase().indexOf('text/event-stream') !== -1;
           var secondClone;
           try {
             secondClone = second.clone();
@@ -374,8 +452,9 @@ private val MARU_STUDY_SCRIPT = """
             return second;
           }
           return secondClone.text().then(function (raw2) {
-            console.log('MARU/second len=' + raw2.length + ' change=' + (raw2.indexOf(CHANGE_START) !== -1));
-            return respond(raw2, second);
+            var text2 = extractText(raw2, isSse2);
+            console.log('MARU/second sse=' + isSse2 + ' len=' + raw2.length + ' change=' + (text2.indexOf(CHANGE_START) !== -1));
+            return respond(raw2, second, isSse2);
           }).catch(function () {
             return second;
           });
@@ -411,9 +490,14 @@ fun NanamiWebScreen(
         filePathCallback = null
         if (callback == null) return@rememberLauncherForActivityResult
         if (result.resultCode == Activity.RESULT_OK) {
-            callback.onReceiveValue(
-                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data),
-            )
+            val data = result.data
+            val clipData = data?.clipData
+            val uris = if (clipData != null && clipData.itemCount > 0) {
+                Array(clipData.itemCount) { idx -> clipData.getItemAt(idx).uri }
+            } else {
+                WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+            }
+            callback.onReceiveValue(uris)
         } else {
             callback.onReceiveValue(null)
         }
@@ -592,7 +676,12 @@ fun NanamiWebScreen(
                             failed = false
                             loading = true
                             progress = 0
-                            webView?.reload()
+                            val currentUrl = webView?.url
+                            if (currentUrl.isNullOrBlank() || currentUrl == "about:blank") {
+                                webView?.loadUrl(NANAMI_AI_URL)
+                            } else {
+                                webView?.reload()
+                            }
                         },
                     )
                     MaruGhostButton(

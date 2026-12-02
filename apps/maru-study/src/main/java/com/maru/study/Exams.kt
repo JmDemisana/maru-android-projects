@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 
 data class ExamEntry(
     val id: String,
@@ -26,12 +27,19 @@ class ExamStore(context: Context) {
         val raw = prefs.getString(KEY_EXAMS, null) ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
+            val seenIds = mutableSetOf<String>()
             buildList {
                 for (index in 0 until array.length()) {
                     val item = array.optJSONObject(index) ?: continue
+                    val rawId = item.optString("id").ifBlank { "exam-${UUID.randomUUID()}" }
+                    val uniqueId = if (seenIds.add(rawId)) {
+                        rawId
+                    } else {
+                        "exam-${UUID.randomUUID()}".also { seenIds.add(it) }
+                    }
                     add(
                         ExamEntry(
-                            id = item.optString("id").ifBlank { "exam-$index" },
+                            id = uniqueId,
                             title = item.optString("title"),
                             date = item.optString("date"),
                             start = item.optString("start"),

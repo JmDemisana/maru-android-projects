@@ -1,7 +1,11 @@
 package com.maru.study
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.time.LocalDate
+import java.util.UUID
 
 internal enum class ScheduleViewMode(val label: String) {
     GRID("Grid"),
@@ -87,7 +93,7 @@ fun ScheduleScreen(
 
     fun openNew() {
         editorEntry = ScheduleEntry(
-            id = "entry-${System.currentTimeMillis()}",
+            id = "entry-${UUID.randomUUID()}",
             day = StudyDay.fromDate(LocalDate.now()) ?: StudyDay.MONDAY,
             startMinute = 8 * 60,
             endMinute = 9 * 60 + 30,
@@ -448,6 +454,7 @@ private fun ScheduleEditorDialog(
     ) {
         Surface(
             Modifier
+                .imePadding()
                 .fillMaxWidth(0.96f)
                 .fillMaxHeight(0.92f),
             shape = MaruShape,
@@ -517,7 +524,10 @@ private fun ScheduleEditorDialog(
                     )
 
                     SectionLabel("Day")
-                    StudyDay.entries.chunked(3).forEach { rowDays ->
+                    listOf(
+                        StudyDay.entries.take(4),
+                        StudyDay.entries.drop(4),
+                    ).forEach { rowDays ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             rowDays.forEach { day ->
                                 val active = draft.day == day
@@ -643,7 +653,18 @@ private fun ScheduleEditorDialog(
                     MaruGhostButton(text = "Cancel", onClick = onDismiss)
                     MaruPrimaryButton(
                         text = if (isNew) "Add" else "Save",
-                        onClick = { onSave(draft) },
+                        onClick = {
+                            onSave(
+                                draft.copy(
+                                    courseCode = draft.courseCode.trim(),
+                                    title = draft.title.trim(),
+                                    section = draft.section.trim(),
+                                    instructor = draft.instructor.trim(),
+                                    room = draft.room.trim(),
+                                    notes = draft.notes.trim(),
+                                ),
+                            )
+                        },
                         enabled = canSave,
                     )
                 }
@@ -757,6 +778,14 @@ private fun NotificationSettingsDialog(
     var enabled by remember { mutableStateOf(settings.enabled) }
     var lead by remember { mutableStateOf(settings.leadMinutes) }
     var allowed by remember { mutableStateOf(MaruReminders.canNotify(context)) }
+    var permissionRequested by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        allowed = granted || MaruReminders.canNotify(context)
+        permissionRequested = true
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -846,14 +875,19 @@ private fun NotificationSettingsDialog(
                     }
 
                     if (!allowed) {
+                        val canAskRuntime = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissionRequested
                         MaruGhostButton(
-                            text = "Open notification settings",
+                            text = if (canAskRuntime) "Allow notifications" else "Open notification settings",
                             onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    )
+                                if (canAskRuntime) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),

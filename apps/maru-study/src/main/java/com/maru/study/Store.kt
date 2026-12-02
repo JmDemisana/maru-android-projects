@@ -3,6 +3,7 @@ package com.maru.study
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 class StudyStore(context: Context) {
 
@@ -20,10 +21,17 @@ class StudyStore(context: Context) {
 
     private fun parseDocument(root: JSONObject): ScheduleDocument {
         val entriesJson = root.optJSONArray("entries") ?: JSONArray()
+        val seenIds = mutableSetOf<String>()
         val entries = buildList {
             for (index in 0 until entriesJson.length()) {
                 val item = entriesJson.optJSONObject(index) ?: continue
-                add(parseEntry(item))
+                val parsed = parseEntry(item)
+                val uniqueId = if (seenIds.add(parsed.id)) {
+                    parsed.id
+                } else {
+                    "entry-${UUID.randomUUID()}".also { seenIds.add(it) }
+                }
+                add(if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId))
             }
         }
         return ScheduleDocument(entries = entries)
@@ -39,7 +47,7 @@ class StudyStore(context: Context) {
         val start = item.optInt("startMinute", DAY_START_MINUTE).coerceIn(0, 23 * 60 + 58)
         val end = item.optInt("endMinute", start + 90).coerceIn(start + 1, 23 * 60 + 59)
         return ScheduleEntry(
-            id = item.optString("id").ifBlank { "entry-${System.currentTimeMillis()}-$start" },
+            id = item.optString("id").ifBlank { "entry-${UUID.randomUUID()}" },
             day = day,
             startMinute = start,
             endMinute = end,

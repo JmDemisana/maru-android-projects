@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +56,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 
 @Composable
 fun ExamScheduleScreen(
@@ -67,7 +69,7 @@ fun ExamScheduleScreen(
 
     fun openNew() {
         editorExam = ExamEntry(
-            id = "exam-${System.currentTimeMillis()}",
+            id = "exam-${UUID.randomUUID()}",
             date = LocalDate.now().toString(),
         )
         editorIsNew = true
@@ -249,9 +251,9 @@ private fun ExamRow(exam: ExamEntry, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 val meta = listOfNotNull(
+                    examDateLabel(exam.date).takeIf { parseExamDate(exam.date) == null },
                     examTimeRange(exam.start, exam.end).takeIf { it.isNotBlank() },
                     exam.room.takeIf { it.isNotBlank() },
-                    examDateLabel(exam.date).takeIf { exam.date.isBlank() },
                 ).joinToString("  ·  ")
                 Text(
                     meta.ifBlank { "Time and room not set" },
@@ -291,7 +293,10 @@ private fun ExamEditorDialog(
     var datePickerVisible by remember { mutableStateOf(false) }
 
     val dateValid = draft.date.isBlank() || parseExamDate(draft.date) != null
-    val canSave = draft.title.isNotBlank() && dateValid
+    val startMin = parseExamMinute(draft.start)
+    val endMin = parseExamMinute(draft.end)
+    val timeValid = startMin == null || endMin == null || endMin > startMin
+    val canSave = draft.title.isNotBlank() && dateValid && timeValid
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -299,6 +304,7 @@ private fun ExamEditorDialog(
     ) {
         Surface(
             Modifier
+                .imePadding()
                 .fillMaxWidth(0.96f)
                 .fillMaxHeight(0.92f),
             shape = MaruShape,
@@ -390,12 +396,29 @@ private fun ExamEditorDialog(
                             raw = draft.start,
                             modifier = Modifier.weight(1f),
                             onClick = { timeTarget = ExamTimeField.START },
+                            onClear = if (draft.start.isNotBlank()) {
+                                { draft = draft.copy(start = "") }
+                            } else {
+                                null
+                            },
                         )
                         ExamTimeFieldButton(
                             label = "End",
                             raw = draft.end,
                             modifier = Modifier.weight(1f),
                             onClick = { timeTarget = ExamTimeField.END },
+                            onClear = if (draft.end.isNotBlank()) {
+                                { draft = draft.copy(end = "") }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                    if (!timeValid) {
+                        Text(
+                            "End time must be after the start time.",
+                            color = MaruDanger,
+                            fontSize = 10.5.sp,
                         )
                     }
 
@@ -471,7 +494,13 @@ private fun ExamEditorDialog(
             initialMinute = parseExamMinute(draft.start) ?: (9 * 60),
             onDismiss = { timeTarget = null },
             onConfirm = { minute ->
-                draft = draft.copy(start = minuteToRaw(minute))
+                val currentEnd = parseExamMinute(draft.end)
+                val nextEnd = if (currentEnd != null && currentEnd <= minute) {
+                    minuteToRaw((minute + 120).coerceAtMost(23 * 60 + 59))
+                } else {
+                    draft.end
+                }
+                draft = draft.copy(start = minuteToRaw(minute), end = nextEnd)
                 timeTarget = null
             },
         )
@@ -512,28 +541,49 @@ private fun ExamTimeFieldButton(
     raw: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onClear: (() -> Unit)? = null,
 ) {
-    Column(
+    Row(
         modifier
             .background(MaruPanel)
             .border(1.dp, MaruBorderSoft)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            label.uppercase(),
-            color = MaruTextFaint,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.9.sp,
-        )
-        Text(
-            if (raw.isBlank()) "Set" else examTimeLabel(raw),
-            color = if (raw.isBlank()) MaruTextFaint else MaruTextStrong,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                label.uppercase(),
+                color = MaruTextFaint,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.9.sp,
+            )
+            Text(
+                if (raw.isBlank()) "Set" else examTimeLabel(raw),
+                color = if (raw.isBlank()) MaruTextFaint else MaruTextStrong,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (onClear != null) {
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clickable(onClick = onClear),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = "Clear $label time",
+                    tint = MaruTextFaint,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
     }
 }
 
@@ -583,6 +633,7 @@ private fun ExamDatePickerDialog(
     )
     DatePickerDialog(
         onDismissRequest = onDismiss,
+        shape = MaruShape,
         confirmButton = {
             TextButton(
                 onClick = {

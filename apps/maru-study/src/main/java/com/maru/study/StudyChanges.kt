@@ -2,11 +2,13 @@ package com.maru.study
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 
 data class StudySnapshot(
     val document: ScheduleDocument,
@@ -177,6 +179,7 @@ fun parseStudyChange(raw: String, snapshot: StudySnapshot): StudyChangeProposal?
                 var state = current.grades
                 edit.single?.let { single ->
                     state = state.copy(
+                        bulkMode = if (edit.bulk.isEmpty()) false else state.bulkMode,
                         course = single.course,
                         prelim = single.prelim,
                         midterm = single.midterm,
@@ -186,7 +189,7 @@ fun parseStudyChange(raw: String, snapshot: StudySnapshot): StudyChangeProposal?
                     state = state.copy(
                         bulkMode = true,
                         bulkSubjects = edit.bulk,
-                        nextId = edit.bulk.size + 1,
+                        nextId = (edit.bulk.maxOfOrNull { it.id } ?: 0) + 1,
                     )
                 }
                 state
@@ -202,19 +205,34 @@ fun parseStudyChange(raw: String, snapshot: StudySnapshot): StudyChangeProposal?
 private fun parseScheduleEdit(block: JSONObject?, existing: List<ScheduleEntry>): ScheduleEdit? {
     if (block == null) return null
 
-    val deletes = block.optJSONArray("delete").toStringList()
+    val existingIds = existing.map { it.id }.toSet()
+    val deletes = block.optJSONArray("delete").toStringList().filter { it in existingIds }.distinct()
+    val replaceSeen = mutableSetOf<String>()
     val replace = block.optJSONArray("replace")?.toObjects()?.mapIndexedNotNull { index, item ->
         if (!item.has("day") && !item.has("title") && !item.has("courseCode")) {
             null
         } else {
-            entryFromJson(item, "ai-${System.currentTimeMillis()}-r$index")
+            val parsed = entryFromJson(item, "ai-${UUID.randomUUID()}-r$index")
+            val uniqueId = if (replaceSeen.add(parsed.id)) {
+                parsed.id
+            } else {
+                "ai-${UUID.randomUUID()}-r$index".also { replaceSeen.add(it) }
+            }
+            if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId)
         }
     }?.takeIf { it.isNotEmpty() }
+    val usedAddIds = (existingIds - deletes.toSet()).toMutableSet()
     val adds = block.optJSONArray("add").toObjects().mapIndexedNotNull { index, item ->
         if (!item.has("day") && !item.has("title") && !item.has("courseCode")) {
             null
         } else {
-            entryFromJson(item, "ai-${System.currentTimeMillis()}-$index")
+            val parsed = entryFromJson(item, "ai-${UUID.randomUUID()}-$index")
+            val uniqueId = if (usedAddIds.add(parsed.id)) {
+                parsed.id
+            } else {
+                "ai-${UUID.randomUUID()}-$index".also { usedAddIds.add(it) }
+            }
+            if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId)
         }
     }
     val updates = block.optJSONArray("update").toObjects().mapNotNull { item ->
@@ -301,10 +319,18 @@ private fun entryLabel(entry: ScheduleEntry): String {
 private fun parseHomeworkEdit(block: JSONObject?, existing: List<HomeworkTask>): HomeworkEdit? {
     if (block == null) return null
 
-    val deletes = block.optJSONArray("delete").toStringList()
+    val existingIds = existing.map { it.id }.toSet()
+    val deletes = block.optJSONArray("delete").toStringList().filter { it in existingIds }.distinct()
+    val usedIds = (existingIds - deletes.toSet()).toMutableSet()
     val adds = block.optJSONArray("add").toObjects().mapIndexedNotNull { index, item ->
         if (item.optString("title").isBlank()) return@mapIndexedNotNull null
-        taskFromJson(item, "ai-hw-${System.currentTimeMillis()}-$index")
+        val parsed = taskFromJson(item, "ai-hw-${UUID.randomUUID()}-$index")
+        val uniqueId = if (usedIds.add(parsed.id)) {
+            parsed.id
+        } else {
+            "ai-hw-${UUID.randomUUID()}-$index".also { usedIds.add(it) }
+        }
+        if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId)
     }
     val updates = block.optJSONArray("update").toObjects().mapNotNull { item ->
         val id = item.optString("id")
@@ -357,19 +383,34 @@ private fun homeworkLabel(task: HomeworkTask): String {
 private fun parseExamEdit(block: JSONObject?, existing: List<ExamEntry>): ExamEdit? {
     if (block == null) return null
 
-    val deletes = block.optJSONArray("delete").toStringList()
+    val existingIds = existing.map { it.id }.toSet()
+    val deletes = block.optJSONArray("delete").toStringList().filter { it in existingIds }.distinct()
+    val replaceSeen = mutableSetOf<String>()
     val replace = block.optJSONArray("replace")?.toObjects()?.mapIndexedNotNull { index, item ->
         if (item.optString("title").isBlank()) {
             null
         } else {
-            examFromJson(item, "ai-exam-${System.currentTimeMillis()}-r$index")
+            val parsed = examFromJson(item, "ai-exam-${UUID.randomUUID()}-r$index")
+            val uniqueId = if (replaceSeen.add(parsed.id)) {
+                parsed.id
+            } else {
+                "ai-exam-${UUID.randomUUID()}-r$index".also { replaceSeen.add(it) }
+            }
+            if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId)
         }
     }?.takeIf { it.isNotEmpty() }
+    val usedIds = (existingIds - deletes.toSet()).toMutableSet()
     val adds = block.optJSONArray("add").toObjects().mapIndexedNotNull { index, item ->
         if (item.optString("title").isBlank()) {
             null
         } else {
-            examFromJson(item, "ai-exam-${System.currentTimeMillis()}-$index")
+            val parsed = examFromJson(item, "ai-exam-${UUID.randomUUID()}-$index")
+            val uniqueId = if (usedIds.add(parsed.id)) {
+                parsed.id
+            } else {
+                "ai-exam-${UUID.randomUUID()}-$index".also { usedIds.add(it) }
+            }
+            if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId)
         }
     }
     val updates = block.optJSONArray("update").toObjects().mapNotNull { item ->
@@ -409,17 +450,22 @@ private fun examLabel(exam: ExamEntry): String = buildList {
     if (exam.room.isNotBlank()) add(exam.room)
 }.joinToString(" · ")
 
+private val examDateFormats = listOf(
+    DateTimeFormatter.ofPattern("MMM d yyyy", Locale.US),
+    DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US),
+    DateTimeFormatter.ofPattern("MMMM d yyyy", Locale.US),
+    DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.US),
+    DateTimeFormatter.ofPattern("M/d/yyyy", Locale.US),
+)
+
 private fun normalizeExamDate(raw: String): String {
     val value = raw.trim()
     if (value.isBlank()) return ""
     parseExamDate(value)?.let { return it.toString() }
-    val withYear = runCatching {
-        LocalDate.parse(
-            value,
-            DateTimeFormatter.ofPattern("MMM d yyyy", Locale.US),
-        )
-    }.getOrNull()
-    return withYear?.toString() ?: value
+    examDateFormats.forEach { formatter ->
+        runCatching { LocalDate.parse(value, formatter) }.getOrNull()?.let { return it.toString() }
+    }
+    return value
 }
 
 private fun normalizeExamTime(raw: String): String {
@@ -534,7 +580,15 @@ private fun parseDue(raw: String): Long? {
     if (value.isBlank()) return null
 
     val zone = ZoneId.systemDefault()
+    runCatching { Instant.parse(value) }.getOrNull()?.let { instant ->
+        return instant.toEpochMilli()
+    }
     runCatching { LocalDateTime.parse(value) }.getOrNull()?.let { dateTime ->
+        return dateTime.atZone(zone).toInstant().toEpochMilli()
+    }
+    runCatching {
+        LocalDateTime.parse(value, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US))
+    }.getOrNull()?.let { dateTime ->
         return dateTime.atZone(zone).toInstant().toEpochMilli()
     }
     runCatching { LocalDate.parse(value) }.getOrNull()?.let { date ->

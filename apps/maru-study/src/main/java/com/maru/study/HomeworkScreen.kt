@@ -1,5 +1,11 @@
 package com.maru.study
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,10 +15,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +72,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 
 @Composable
 fun HomeworkScreen(
@@ -97,7 +107,7 @@ fun HomeworkScreen(
                 icon = Icons.Filled.Add,
                 label = "Add homework",
                 onClick = {
-                    editor = HomeworkTask(id = "task-${System.currentTimeMillis()}")
+                    editor = HomeworkTask(id = "task-${UUID.randomUUID()}")
                     editorIsNew = true
                 },
             )
@@ -112,7 +122,7 @@ fun HomeworkScreen(
                 item {
                     EmptyStateCard(
                         title = "No homework yet",
-                        subtitle = "Tap + to add a deadline.",
+                        subtitle = "Use Add homework in the toolbar to add a deadline.",
                     )
                 }
             }
@@ -249,7 +259,7 @@ private fun HomeworkCard(
                     Text(meta, color = statusColor, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (task.reminder && !task.done) {
+            if (task.reminder && !task.done && task.dueAtMillis != null) {
                 Icon(
                     Icons.Outlined.NotificationsActive,
                     contentDescription = "Reminder set",
@@ -272,10 +282,21 @@ private fun HomeworkEditorDialog(
     onSave: (HomeworkTask) -> Unit,
     onDelete: () -> Unit,
 ) {
+    val context = LocalContext.current
     var title by remember(initial.id) { mutableStateOf(initial.title) }
     var subject by remember(initial.id) { mutableStateOf(initial.subject) }
     var notes by remember(initial.id) { mutableStateOf(initial.notes) }
+    var hasDeadline by remember(initial.id) { mutableStateOf(isNew || initial.dueAtMillis != null) }
     var reminder by remember(initial.id) { mutableStateOf(initial.reminder) }
+    var notificationsAllowed by remember { mutableStateOf(MaruReminders.canNotify(context)) }
+    var permissionRequested by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsAllowed = granted || MaruReminders.canNotify(context)
+        permissionRequested = true
+    }
 
     val initialDue = initial.dueAtMillis
         ?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDateTime() }
@@ -294,8 +315,9 @@ private fun HomeworkEditorDialog(
     ) {
         Surface(
             Modifier
+                .imePadding()
                 .fillMaxWidth(0.94f)
-                .fillMaxSize(0.9f),
+                .fillMaxHeight(0.9f),
             shape = MaruShape,
             color = MaruPanelDeepSolid,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaruBorderSoft),
@@ -339,33 +361,17 @@ private fun HomeworkEditorDialog(
                         onAddSubject = onAddSubject,
                     )
 
-                    SectionLabel("Deadline")
-                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        DueField(
-                            label = "Date",
-                            value = dueDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)),
-                            modifier = Modifier.weight(1f),
-                            onClick = { datePickerVisible = true },
-                        )
-                        DueField(
-                            label = "Time",
-                            value = dueTime.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US)),
-                            modifier = Modifier.weight(1f),
-                            onClick = { timePickerVisible = true },
-                        )
-                    }
-
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "Remind me 30 min before",
+                            "Has deadline",
                             color = MaruTextStrong,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
                         )
                         Switch(
-                            checked = reminder,
-                            onCheckedChange = { reminder = it },
+                            checked = hasDeadline,
+                            onCheckedChange = { hasDeadline = it },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = MaruAccentDeep,
@@ -373,6 +379,64 @@ private fun HomeworkEditorDialog(
                                 uncheckedTrackColor = MaruPanelDeep,
                             ),
                         )
+                    }
+
+                    if (hasDeadline) {
+                        SectionLabel("Deadline")
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            DueField(
+                                label = "Date",
+                                value = dueDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)),
+                                modifier = Modifier.weight(1f),
+                                onClick = { datePickerVisible = true },
+                            )
+                            DueField(
+                                label = "Time",
+                                value = dueTime.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US)),
+                                modifier = Modifier.weight(1f),
+                                onClick = { timePickerVisible = true },
+                            )
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Remind me 30 min before",
+                                color = MaruTextStrong,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = reminder,
+                                onCheckedChange = { reminder = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = MaruAccentDeep,
+                                    uncheckedThumbColor = MaruTextFaint,
+                                    uncheckedTrackColor = MaruPanelDeep,
+                                ),
+                            )
+                        }
+
+                        if (reminder && !notificationsAllowed) {
+                            val canAskRuntime = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissionRequested
+                            MaruGhostButton(
+                                text = if (canAskRuntime) "Allow notifications" else "Open notification settings",
+                                onClick = {
+                                    if (canAskRuntime) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
 
                     MaruTextField(
@@ -411,12 +475,16 @@ private fun HomeworkEditorDialog(
                                 initial.copy(
                                     title = title.trim(),
                                     subject = subject.trim(),
-                                    dueAtMillis = dueDate
-                                        .atTime(dueTime)
-                                        .atZone(ZoneId.systemDefault())
-                                        .toInstant()
-                                        .toEpochMilli(),
-                                    reminder = reminder,
+                                    dueAtMillis = if (hasDeadline) {
+                                        dueDate
+                                            .atTime(dueTime)
+                                            .atZone(ZoneId.systemDefault())
+                                            .toInstant()
+                                            .toEpochMilli()
+                                    } else {
+                                        null
+                                    },
+                                    reminder = hasDeadline && reminder,
                                     notes = notes.trim(),
                                 )
                             )
@@ -569,6 +637,29 @@ private fun SubjectPicker(
                         )
                     } else {
                         LazyColumn(Modifier.heightIn(max = 330.dp)) {
+                            if (value.isNotBlank()) {
+                                item(key = "__none__") {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                onSelect("")
+                                                open = false
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "No subject",
+                                            color = MaruTextMuted,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    MaruDivider(color = MaruBorderSoft.copy(alpha = 0.4f))
+                                }
+                            }
                             items(subjects, key = { it }) { subject ->
                                 Row(
                                     Modifier

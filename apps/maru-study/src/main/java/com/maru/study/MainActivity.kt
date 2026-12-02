@@ -2,6 +2,7 @@ package com.maru.study
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -157,6 +160,10 @@ private fun MaruStudyApp() {
         selectSection(StudySection.SCHEDULE)
     }
 
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
     MaruBackground {
         ModalNavigationDrawer(
             drawerState = drawerState,
@@ -168,7 +175,17 @@ private fun MaruStudyApp() {
                 )
             },
         ) {
-            Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (section != StudySection.NANAMI) {
+                            Modifier.navigationBarsPadding().imePadding()
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
                 if (section != StudySection.NANAMI) {
                     MaruTopBar(
                         title = section.label,
@@ -286,6 +303,7 @@ private fun MaruStudyApp() {
     pendingChange?.let { proposal ->
         AlertDialog(
             onDismissRequest = { pendingChange = null },
+            shape = MaruShape,
             title = {
                 Text(
                     proposal.title,
@@ -314,13 +332,12 @@ private fun MaruStudyApp() {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val next = proposal.apply(
-                            StudySnapshot(document, homework, grades, exams),
-                        )
-                        updateDocument(next.document)
-                        updateHomework(next.homework)
-                        updateGrades(next.grades)
-                        updateExams(next.exams)
+                        val current = StudySnapshot(document, homework, grades, exams)
+                        val next = proposal.apply(current)
+                        if (next.document != current.document) updateDocument(next.document)
+                        if (next.homework != current.homework) updateHomework(next.homework)
+                        if (next.grades != current.grades) updateGrades(next.grades)
+                        if (next.exams != current.exams) updateExams(next.exams)
                         pendingChange = null
                     },
                 ) {
@@ -437,7 +454,9 @@ private fun MaruDrawer(
                 "Made with <3 by Maru and Nanami",
                 color = MaruTextFaint,
                 fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
             )
         }
     }

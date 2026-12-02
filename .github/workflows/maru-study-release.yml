@@ -65,10 +65,10 @@ jobs:
           keyPassword=maru-study-release
           EOF
 
-      - name: Build release APK
+      - name: Run unit tests and build release APK
         run: |
           chmod +x gradlew
-          ./gradlew :apps:maru-study:assembleRelease --console=plain
+          ./gradlew :apps:maru-study:testDebugUnitTest :apps:maru-study:assembleRelease --console=plain
 
       - name: Verify signature
         run: |

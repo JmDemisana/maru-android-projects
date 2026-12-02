@@ -41,7 +41,7 @@ class ErsCredentialStore(context: Context) {
 
     fun rememberLogin(): Boolean = prefs.getBoolean(KEY_REMEMBER, true)
 
-    fun hasSavedLogin(): Boolean = prefs.contains(KEY_PASSWORD)
+    fun hasSavedLogin(): Boolean = load().password.isNotBlank()
 
     fun save(credentials: ErsCredentials, remember: Boolean) {
         val editor = prefs.edit().putBoolean(KEY_REMEMBER, remember)

@@ -62,7 +62,9 @@ object MaruReminders {
     const val CHANNEL_HOMEWORK = "homework_reminders"
 
     private const val DAYS_AHEAD = 14
-    private const val CLASS_ID_BASE = 100_000
+    private const val CLASS_ID_BASE = 0x10000000
+    private const val HOMEWORK_ID_BASE = 0x20000000
+    private const val ID_HASH_MASK = 0x0FFFFFFF
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -120,7 +122,7 @@ object MaruReminders {
 
         for (offset in 0..DAYS_AHEAD) {
             toCancel.forEach { entry ->
-                alarms.cancel(classPendingIntent(context, entry, offset))
+                cancelClassPendingIntent(context, alarms, entry, offset)
             }
         }
 
@@ -139,8 +141,9 @@ object MaruReminders {
                 val triggerAt = startMillis - settings.leadMinutes * 60_000L
                 if (triggerAt <= nowMillis + 5_000L) return@forEach
 
+                val requestCode = classRequestCode(entry.id, offset)
                 val intent = Intent(context, ReminderReceiver::class.java).apply {
-                    putExtra(EXTRA_ID, CLASS_ID_BASE + entry.id.hashCode() + offset)
+                    putExtra(EXTRA_ID, requestCode)
                     putExtra(EXTRA_CHANNEL, CHANNEL_CLASS)
                     putExtra(EXTRA_TITLE, "${entry.displayTitle} in ${settings.leadMinutes} min")
                     putExtra(
@@ -153,7 +156,7 @@ object MaruReminders {
                 }
                 val pending = PendingIntent.getBroadcast(
                     context,
-                    CLASS_ID_BASE + entry.id.hashCode() + offset,
+                    requestCode,
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
@@ -163,12 +166,20 @@ object MaruReminders {
     }
 
     fun scheduleHomework(context: Context, task: HomeworkTask) {
-        val due = task.dueAtMillis ?: return
+        val due = task.dueAtMillis
+        if (due == null) {
+            cancelHomework(context, task)
+            return
+        }
         val triggerAt = due - HOMEWORK_LEAD_MS
-        if (triggerAt <= System.currentTimeMillis() + 5_000L) return
+        if (triggerAt <= System.currentTimeMillis() + 5_000L) {
+            cancelHomework(context, task)
+            return
+        }
 
+        val requestCode = taskId(task)
         val intent = Intent(context, ReminderReceiver::class.java).apply {
-            putExtra(EXTRA_ID, taskId(task))
+            putExtra(EXTRA_ID, requestCode)
             putExtra(EXTRA_CHANNEL, CHANNEL_HOMEWORK)
             putExtra(EXTRA_TITLE, "Homework due soon")
             putExtra(
@@ -182,7 +193,7 @@ object MaruReminders {
         }
         val pending = PendingIntent.getBroadcast(
             context,
-            taskId(task),
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -195,9 +206,10 @@ object MaruReminders {
             context,
             taskId(task),
             Intent(context, ReminderReceiver::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        ) ?: return
         context.getSystemService(AlarmManager::class.java)?.cancel(pending)
+        pending.cancel()
     }
 
     fun notify(
@@ -207,6 +219,7 @@ object MaruReminders {
         title: String,
         text: String,
     ) {
+        ensureChannels(context)
         if (!canNotify(context)) return
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -229,20 +242,30 @@ object MaruReminders {
         runCatching { NotificationManagerCompat.from(context).notify(id, notification) }
     }
 
-    private fun classPendingIntent(
+    internal fun classRequestCode(entryId: String, offset: Int): Int =
+        CLASS_ID_BASE + (((entryId.hashCode() * 31) + offset * 997) and ID_HASH_MASK)
+
+    internal fun taskRequestCode(taskId: String): Int =
+        HOMEWORK_ID_BASE + (taskId.hashCode() and ID_HASH_MASK)
+
+    private fun cancelClassPendingIntent(
         context: Context,
+        alarms: AlarmManager,
         entry: ScheduleEntry,
         offset: Int,
-    ): PendingIntent = PendingIntent.getBroadcast(
-        context,
-        CLASS_ID_BASE + entry.id.hashCode() + offset,
-        Intent(context, ReminderReceiver::class.java),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
+    ) {
+        val pending = PendingIntent.getBroadcast(
+            context,
+            classRequestCode(entry.id, offset),
+            Intent(context, ReminderReceiver::class.java),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        ) ?: return
+        alarms.cancel(pending)
+        pending.cancel()
+    }
 
-    private fun taskId(task: HomeworkTask): Int = HOMEWORK_ID_BASE + task.id.hashCode()
+    private fun taskId(task: HomeworkTask): Int = taskRequestCode(task.id)
 
-    private const val HOMEWORK_ID_BASE = 500_000
     private const val HOMEWORK_LEAD_MS = 30 * 60_000L
 }
 
@@ -263,8 +286,12 @@ class ReminderReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            MaruReminders.rescheduleAll(context)
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            -> MaruReminders.rescheduleAll(context)
         }
     }
 }

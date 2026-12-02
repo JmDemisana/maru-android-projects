@@ -63,11 +63,14 @@ data class ErsImportResult(
     val grades: List<ErsSubjectRecord> = emptyList(),
     val gradeHistory: List<ErsGradeTerm> = emptyList(),
 ) {
-    val displayTerm: String get() = scheduleTerm.ifBlank { gradesTerm }.trim()
+    val displayTerm: String
+        get() = scheduleTerm.ifBlank {
+            gradeHistory.firstOrNull()?.label ?: gradesTerm
+        }.trim()
 
     fun isEmpty(): Boolean =
         (!mode.includesSchedule || schedule.isEmpty()) &&
-            (!mode.includesGrades || grades.isEmpty())
+            (!mode.includesGrades || (grades.isEmpty() && gradeHistory.isEmpty()))
 }
 
 class ErsImportException(message: String) : Exception(message)
@@ -86,24 +89,46 @@ fun parseErsPayload(raw: String, fallbackMode: ErsSyncMode): ErsImportResult {
         throw ErsImportException(message.ifBlank { "ERS import failed. Try again." })
     }
 
+    val parsedTerms = readErsTerms(root.optJSONArray("gradeTerms"))
+    val parsedGrades = readErsRecords(root.optJSONArray("grades")).ifEmpty {
+        parsedTerms.firstOrNull()?.subjects.orEmpty()
+    }
     return ErsImportResult(
         mode = ErsSyncMode.fromKey(root.optString("mode"), fallbackMode),
         scheduleTerm = root.optString("scheduleTerm").trim(),
-        gradesTerm = root.optString("gradesTerm").trim(),
+        gradesTerm = root.optString("gradesTerm").trim().ifBlank {
+            parsedTerms.firstOrNull()?.label.orEmpty()
+        },
         schedule = readErsRecords(root.optJSONArray("schedule")),
-        grades = readErsRecords(root.optJSONArray("grades")),
-        gradeHistory = readErsTerms(root.optJSONArray("gradeTerms")),
+        grades = parsedGrades,
+        gradeHistory = parsedTerms,
     )
+}
+
+/**
+ * Sanitizes an ERS grade cell before sending it to the Grade Solver so
+ * placeholders like "-", "INC", "DRP", or "N/A" import as blank instead of
+ * breaking the numeric input.
+ */
+internal fun sanitizeErsGrade(raw: String): String {
+    val trimmed = raw.trim()
+    val numeric = trimmed.toDoubleOrNull() ?: return ""
+    if (numeric < 0.0) return ""
+    return normalizeGradeInput(trimmed)
 }
 
 /**
  * Builds the same change proposal the Nami flow uses, so the user still sees
  * one native confirmation sheet before anything is written to storage.
  */
-fun ErsImportResult.toProposal(snapshot: StudySnapshot): StudyChangeProposal? {
+fun ErsImportResult.toProposal(
+    snapshot: StudySnapshot,
+    selectedGradeTerm: ErsGradeTerm? = null,
+): StudyChangeProposal? {
     val entries = if (mode.includesSchedule) scheduleEntries() else emptyList()
+    val gradeSource = selectedGradeTerm?.subjects ?: grades
     val gradeRows = if (mode.includesGrades) {
-        grades.filter { it.code.isNotBlank() || it.title.isNotBlank() }
+        gradeSource.filter { it.code.isNotBlank() || it.title.isNotBlank() }
     } else {
         emptyList()
     }
@@ -148,8 +173,8 @@ fun ErsImportResult.toProposal(snapshot: StudySnapshot): StudyChangeProposal? {
                         put(
                             JSONObject().apply {
                                 put("course", record.title.ifBlank { record.code })
-                                put("prelim", record.prelim)
-                                put("midterm", record.midterm)
+                                put("prelim", sanitizeErsGrade(record.prelim))
+                                put("midterm", sanitizeErsGrade(record.midterm))
                             },
                         )
                     }
@@ -160,9 +185,10 @@ fun ErsImportResult.toProposal(snapshot: StudySnapshot): StudyChangeProposal? {
 
     val base = parseStudyChange(root.toString(), snapshot) ?: return null
 
+    val termLabel = selectedGradeTerm?.label?.ifBlank { displayTerm } ?: displayTerm
     val parts = buildList {
         add("TUP ERS")
-        if (displayTerm.isNotBlank()) add(displayTerm)
+        if (termLabel.isNotBlank()) add(termLabel)
         if (entries.isNotEmpty()) add("schedule")
         if (gradeRows.isNotEmpty()) add("grades")
     }
@@ -242,8 +268,53 @@ private val ersTimeRange = Regex(
     """(\d{1,2}:\d{2}\s*(?:AM|PM))\s*-\s*(\d{1,2}:\d{2}\s*(?:AM|PM))""",
     RegexOption.IGNORE_CASE,
 )
+private val ersTrailingDayChain = Regex("""([A-Za-z]+(?:\s*[/,-]\s*[A-Za-z]+)*)\s*$""")
+private val ersTrailingDayChainNoSlash = Regex("""([A-Za-z]+(?:\s*[,-]\s*[A-Za-z]+)*)\s*$""")
 private val ersTrailingWord = Regex("""([A-Za-z]+)\s*$""")
 private val ersExtraSpaces = Regex("""\s+""")
+
+private val ersDayWordTokens = listOf(
+    "MONDAY" to StudyDay.MONDAY,
+    "TUESDAY" to StudyDay.TUESDAY,
+    "WEDNESDAY" to StudyDay.WEDNESDAY,
+    "THURSDAY" to StudyDay.THURSDAY,
+    "FRIDAY" to StudyDay.FRIDAY,
+    "SATURDAY" to StudyDay.SATURDAY,
+    "SUNDAY" to StudyDay.SUNDAY,
+    "THURS" to StudyDay.THURSDAY,
+    "THUR" to StudyDay.THURSDAY,
+    "TUES" to StudyDay.TUESDAY,
+    "WEDS" to StudyDay.WEDNESDAY,
+    "MON" to StudyDay.MONDAY,
+    "TUE" to StudyDay.TUESDAY,
+    "WED" to StudyDay.WEDNESDAY,
+    "THU" to StudyDay.THURSDAY,
+    "FRI" to StudyDay.FRIDAY,
+    "SAT" to StudyDay.SATURDAY,
+    "SUN" to StudyDay.SUNDAY,
+    "TH" to StudyDay.THURSDAY,
+    "SU" to StudyDay.SUNDAY,
+)
+
+private fun isPureDayToken(raw: String): Boolean {
+    val value = raw.trim().uppercase(Locale.US)
+    if (value.isEmpty()) return false
+    var index = 0
+    while (index < value.length) {
+        val matched = ersDayWordTokens.firstOrNull { (token, _) ->
+            value.startsWith(token, index)
+        }
+        if (matched != null) {
+            index += matched.first.length
+            continue
+        }
+        when (value[index]) {
+            'M', 'T', 'W', 'F', 'S' -> index++
+            else -> return false
+        }
+    }
+    return true
+}
 
 /**
  * ERS crams every meeting of a subject into one cell, for example:
@@ -262,9 +333,19 @@ private fun parseErsSessions(raw: String): List<ErsSession> {
     matches.forEachIndexed { index, match ->
         val chunkStart = if (index == 0) 0 else matches[index - 1].range.last + 1
         val before = text.substring(chunkStart, match.range.first)
-        val word = ersTrailingWord.find(before)
-        dayStarts[index] = if (word == null) match.range.first else chunkStart + word.range.first
-        dayTokens[index] = word?.value?.trim().orEmpty()
+
+        // Between consecutive time ranges, "/" typically separates the previous
+        // session's room from the next session's day token (e.g. "ECE LAB 2/TH").
+        val regex = if (index == 0) ersTrailingDayChain else ersTrailingDayChainNoSlash
+        val candidate = regex.find(before)
+        val validChain = candidate?.takeIf { found ->
+            val segments = found.groupValues[1].split('/', ',', '-').map { it.trim() }
+            segments.isNotEmpty() && segments.all(::isPureDayToken)
+        }
+        val chosen = validChain ?: ersTrailingWord.find(before)
+
+        dayStarts[index] = if (chosen == null) match.range.first else chunkStart + chosen.range.first
+        dayTokens[index] = chosen?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
     val section = text.substring(0, dayStarts[0])
@@ -307,46 +388,32 @@ private fun parseErsSessions(raw: String): List<ErsSession> {
     return sessions
 }
 
-private fun parseErsDayToken(token: String): List<StudyDay> {
-    val value = token.trim().uppercase(Locale.US)
-    if (value.isEmpty()) return emptyList()
+internal fun parseErsDayToken(token: String): List<StudyDay> {
+    val normalized = token.trim().uppercase(Locale.US)
+    if (normalized.isEmpty()) return emptyList()
 
     val days = mutableListOf<StudyDay>()
-    var index = 0
+    val parts = normalized.split('/', ',', '-', ' ').filter { it.isNotBlank() }
 
-    while (index < value.length) {
-        when {
-            value.startsWith("TH", index) -> {
-                days += StudyDay.THURSDAY
-                index += 2
+    parts.forEach { value ->
+        var index = 0
+        while (index < value.length) {
+            val matched = ersDayWordTokens.firstOrNull { (word, _) ->
+                value.startsWith(word, index)
             }
-            value.startsWith("SAT", index) -> {
-                days += StudyDay.SATURDAY
-                index += 3
+            if (matched != null) {
+                days += matched.second
+                index += matched.first.length
+                continue
             }
-            value.startsWith("SUN", index) -> index += 3
-            value.startsWith("SU", index) -> index += 2
-            value[index] == 'M' -> {
-                days += StudyDay.MONDAY
-                index++
+            when (value[index]) {
+                'M' -> days += StudyDay.MONDAY
+                'T' -> days += StudyDay.TUESDAY
+                'W' -> days += StudyDay.WEDNESDAY
+                'F' -> days += StudyDay.FRIDAY
+                'S' -> days += StudyDay.SATURDAY
             }
-            value[index] == 'T' -> {
-                days += StudyDay.TUESDAY
-                index++
-            }
-            value[index] == 'W' -> {
-                days += StudyDay.WEDNESDAY
-                index++
-            }
-            value[index] == 'F' -> {
-                days += StudyDay.FRIDAY
-                index++
-            }
-            value[index] == 'S' -> {
-                days += StudyDay.SATURDAY
-                index++
-            }
-            else -> index++
+            index++
         }
     }
 

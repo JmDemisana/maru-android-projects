@@ -80,21 +80,22 @@ object GradeReportExport {
         val subject = course.trim().ifBlank { "Grade solver" }
         val passed = required != null && required <= 0.0
 
-        val height = 1120
+        val titlePaint = text(52f, INK, bold = true)
+        val titleLines = wrap(subject, titlePaint, WIDTH - PAD * 2, 2)
+        val extraOffset = if (titleLines.size > 1) 48f else 0f
+        val height = (1120 + extraOffset).toInt()
         val bitmap = Bitmap.createBitmap(WIDTH, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawBackground(canvas, height)
         drawBrand(canvas)
 
-        val titlePaint = text(52f, INK, bold = true)
-        val titleLines = wrap(subject, titlePaint, WIDTH - PAD * 2, 2)
         titleLines.forEachIndexed { index, line ->
             canvas.drawText(fit(line, titlePaint, WIDTH - PAD * 2), PAD, 200f + index * 58f, titlePaint)
         }
 
         if (passed) {
-            canvas.drawText("PASSED", PAD, 420f, text(96f, accent, bold = true))
-            canvas.drawText("already passed", PAD, 466f, text(24f, MUTED))
+            canvas.drawText("PASSED", PAD, 420f + extraOffset, text(96f, accent, bold = true))
+            canvas.drawText("already passed", PAD, 466f + extraOffset, text(24f, MUTED))
         } else {
             val valueText = formatRequiredEndterm(required)
             var valueSize = 180f
@@ -112,13 +113,13 @@ object GradeReportExport {
                 null,
                 Shader.TileMode.CLAMP,
             )
-            canvas.drawText(valueText, PAD, 420f, valuePaint)
-            canvas.drawText("required endterm", PAD, 466f, text(24f, MUTED))
+            canvas.drawText(valueText, PAD, 420f + extraOffset, valuePaint)
+            canvas.drawText("required endterm", PAD, 466f + extraOffset, text(24f, MUTED))
         }
 
-        drawDifficultyMeter(canvas, required, accent)
+        drawDifficultyMeter(canvas, required, accent, extraOffset)
 
-        val cardTop = 690f
+        val cardTop = 690f + extraOffset
         val cardGap = 20f
         val cardWidth = (WIDTH - PAD * 2 - cardGap) / 2f
         drawStatCard(canvas, PAD, cardTop, cardWidth, "PRELIM", gradeText(prelim))
@@ -127,7 +128,7 @@ object GradeReportExport {
         canvas.drawText(
             "30% prelim   ·   30% midterm   ·   40% endterm",
             PAD,
-            916f,
+            916f + extraOffset,
             text(21f, FAINT),
         )
 
@@ -142,12 +143,13 @@ object GradeReportExport {
     fun saveBulk(context: Context, subjects: List<Triple<String, String, String>>): String? {
         val rows = subjects.mapIndexed { index, (course, prelim, midterm) ->
             val required = computeRequiredEndterm(prelim, midterm)
+            val diffIdx = difficultyIndex(required)
             GradeReportRow(
                 label = course.trim().ifBlank { "Subject ${index + 1}" },
                 detail = "Prelim ${gradeText(prelim)}   ·   Midterm ${gradeText(midterm)}",
                 value = if (required != null && required <= 0.0) "PASSED" else formatRequiredEndterm(required),
                 accent = difficultyFor(required)?.color?.toArgb() ?: FAINT,
-                difficulty = difficultyLabels[difficultyIndex(required)],
+                difficulty = if (diffIdx >= 0) difficultyLabels[diffIdx] else "--",
             )
         }
 
@@ -160,7 +162,7 @@ object GradeReportExport {
         drawBackground(canvas, height)
         drawBrand(canvas)
 
-        val title = classCountLabel(rows.size)
+        val title = subjectCountLabel(rows.size)
         canvas.drawText(title, PAD, 210f, text(52f, INK, bold = true))
 
         var top = rowStart
@@ -218,18 +220,18 @@ object GradeReportExport {
         canvas.drawRect(PAD, 114f, WIDTH - PAD, 115f, fill(HAIRLINE))
     }
 
-    private fun drawDifficultyMeter(canvas: Canvas, required: Double?, accent: Int) {
+    private fun drawDifficultyMeter(canvas: Canvas, required: Double?, accent: Int, offsetY: Float) {
         canvas.drawText(
             "DIFFICULTY",
             PAD,
-            566f,
+            566f + offsetY,
             text(18f, FAINT, bold = true).apply { letterSpacing = 0.2f },
         )
 
         val activeIndex = difficultyIndex(required)
-        val label = difficultyLabels[activeIndex]
+        val label = if (activeIndex >= 0) difficultyLabels[activeIndex] else "--"
         val labelPaint = text(19f, if (required == null) FAINT else accent, bold = true)
-        canvas.drawText(label, WIDTH - PAD - labelPaint.measureText(label), 566f, labelPaint)
+        canvas.drawText(label, WIDTH - PAD - labelPaint.measureText(label), 566f + offsetY, labelPaint)
 
         val gap = 8f
         val segmentWidth = (WIDTH - PAD * 2 - gap * 4) / 5f
@@ -237,7 +239,7 @@ object GradeReportExport {
         repeat(5) { index ->
             val color = difficultyColors[index]
             val active = index == activeIndex && required != null
-            val rect = RectF(x, 588f, x + segmentWidth, 604f)
+            val rect = RectF(x, 588f + offsetY, x + segmentWidth, 604f + offsetY)
             canvas.drawRoundRect(rect, 8f, 8f, fill(if (active) color else addAlpha(color, 0x2E)))
             if (active) {
                 val border = fill(0).apply {
@@ -337,7 +339,7 @@ object GradeReportExport {
         parseGrade(raw)?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
 
     private fun difficultyIndex(required: Double?): Int = when {
-        required == null -> 0
+        required == null -> -1
         required <= 0.0 -> 0
         required <= 4.0 -> 1
         required <= 6.5 -> 2

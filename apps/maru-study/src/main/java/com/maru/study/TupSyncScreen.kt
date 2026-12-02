@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.GridView
@@ -86,6 +87,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 private const val ERS_ORIGIN = "https://ers.tup.edu.ph"
@@ -132,16 +134,40 @@ internal fun TupSyncScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var staged by remember { mutableStateOf(cached?.result) }
     var stagedAt by remember { mutableStateOf(cached?.syncedAt ?: 0L) }
+    var selectedTermIndex by remember { mutableStateOf(0) }
+
+    val stagedScheduleEntries = remember(staged) { staged?.scheduleEntries().orEmpty() }
+    val stagedGradeTerms = remember(staged) {
+        val result = staged ?: return@remember emptyList()
+        if (result.gradeHistory.isNotEmpty()) {
+            result.gradeHistory
+        } else if (result.grades.isNotEmpty()) {
+            listOf(ErsGradeTerm(term = result.gradesTerm, subjects = result.grades))
+        } else {
+            emptyList()
+        }
+    }
 
     val request = remember { AtomicReference<ErsRequest?>(null) }
     val payloadSink = remember { AtomicReference<((String) -> Unit)?>(null) }
     val bridge = remember { MaruErsBridge(payloadSink) }
-    val lastInjectedUrl = remember { AtomicReference<String?>(null) }
+    val scriptInjected = remember { AtomicBoolean(false) }
+
+    fun cancelSync() {
+        if (!running) return
+        payloadSink.set(null)
+        request.set(null)
+        scriptInjected.set(false)
+        running = false
+        status = ""
+        clearErsCookies()
+    }
 
     fun finish(raw: String) {
         if (!running) return
         val current = request.get() ?: return
         payloadSink.set(null)
+        scriptInjected.set(false)
 
         val result = runCatching { parseErsPayload(raw, current.mode) }.getOrElse { throwable ->
             running = false
@@ -169,10 +195,12 @@ internal fun TupSyncScreen(
         clearErsCookies()
         staged = result
         stagedAt = System.currentTimeMillis()
-        currentOnSynced(result.schedule.isNotEmpty())
+        selectedTermIndex = 0
+        currentOnSynced(result.scheduleEntries().isNotEmpty() || result.schedule.isNotEmpty())
     }
 
     fun start() {
+        if (running) return
         error = null
         val credentials = ErsCredentials(
             studentId = studentId.trim(),
@@ -186,7 +214,7 @@ internal fun TupSyncScreen(
             return
         }
 
-        lastInjectedUrl.set(null)
+        scriptInjected.set(false)
         request.set(ErsRequest(credentials, ErsSyncMode.BOTH))
         payloadSink.set { raw -> finish(raw) }
         running = true
@@ -196,22 +224,31 @@ internal fun TupSyncScreen(
 
     fun applySchedule() {
         val result = staged ?: return
-        if (result.schedule.isEmpty()) return
+        if (stagedScheduleEntries.isEmpty()) return
         error = null
-        result
+        val proposal = result
             .withSelection(includeSchedule = true, includeGrades = false)
             .toProposal(snapshot)
-            ?.let(currentOnReview)
+        if (proposal != null) {
+            currentOnReview(proposal)
+        } else {
+            Toast.makeText(context, "No class times could be imported from this schedule.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun applyGrades() {
         val result = staged ?: return
-        if (result.grades.isEmpty()) return
+        val activeTerm = stagedGradeTerms.getOrNull(selectedTermIndex.coerceIn(0, (stagedGradeTerms.lastIndex).coerceAtLeast(0)))
+        if (activeTerm == null && result.grades.isEmpty()) return
         error = null
-        result
+        val proposal = result
             .withSelection(includeSchedule = false, includeGrades = true)
-            .toProposal(snapshot)
-            ?.let(currentOnReview)
+            .toProposal(snapshot, selectedGradeTerm = activeTerm)
+        if (proposal != null) {
+            currentOnReview(proposal)
+        } else {
+            Toast.makeText(context, "No grades could be imported from this term.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun forgetLogin() {
@@ -249,8 +286,16 @@ internal fun TupSyncScreen(
                     icon = Icons.Outlined.CloudSync,
                     label = if (running) "Syncing" else "Sync ERS",
                     active = running,
-                    onClick = { if (!running) start() },
+                    enabled = !running,
+                    onClick = { start() },
                 )
+                if (running) {
+                    RibbonButton(
+                        icon = Icons.Outlined.Close,
+                        label = "Cancel",
+                        onClick = { cancelSync() },
+                    )
+                }
                 RibbonSeparator()
                 RibbonButton(
                     icon = Icons.Outlined.OpenInNew,
@@ -260,6 +305,7 @@ internal fun TupSyncScreen(
                 RibbonButton(
                     icon = Icons.Outlined.DeleteSweep,
                     label = "Forget login",
+                    enabled = !running,
                     onClick = { forgetLogin() },
                 )
             }
@@ -286,7 +332,7 @@ internal fun TupSyncScreen(
                 RibbonButton(
                     icon = Icons.Outlined.Save,
                     label = "Apply schedule",
-                    enabled = staged?.schedule?.isNotEmpty() == true && !running,
+                    enabled = stagedScheduleEntries.isNotEmpty() && !running,
                     onClick = { applySchedule() },
                 )
             }
@@ -294,7 +340,7 @@ internal fun TupSyncScreen(
                 RibbonButton(
                     icon = Icons.Outlined.Save,
                     label = "Apply grades",
-                    enabled = staged?.grades?.isNotEmpty() == true && !running,
+                    enabled = stagedGradeTerms.isNotEmpty() && !running,
                     onClick = { applyGrades() },
                 )
             }
@@ -343,12 +389,14 @@ internal fun TupSyncScreen(
                     onBirthdayChange = { birthday = it },
                     rememberLogin = rememberLogin,
                     onRememberLoginChange = { rememberLogin = it },
+                    running = running,
                     syncedAt = stagedAt,
                     hasCached = staged != null,
                     onClearCached = {
                         cache.clear()
                         staged = null
                         stagedAt = 0L
+                        selectedTermIndex = 0
                         Toast.makeText(context, "Saved ERS copy cleared", Toast.LENGTH_SHORT).show()
                     },
                     onSync = { start() },
@@ -364,6 +412,7 @@ internal fun TupSyncScreen(
                 ErsSyncTab.GRADES -> ErsGradesTab(
                     result = staged,
                     syncedAt = stagedAt,
+                    onPageChanged = { selectedTermIndex = it },
                     onOpenCredentials = onOpenCredentials,
                 )
             }
@@ -377,7 +426,7 @@ internal fun TupSyncScreen(
                         context = viewContext,
                         request = { request.get() },
                         bridge = bridge,
-                        lastInjectedUrl = lastInjectedUrl,
+                        scriptInjected = scriptInjected,
                     )
                 },
                 onRelease = { webView ->
@@ -435,12 +484,19 @@ private fun BirthdayField(
         readOnly = true,
         interactionSource = interactionSource,
         trailingIcon = {
-            Icon(
-                imageVector = Icons.Outlined.CalendarMonth,
-                contentDescription = "Pick birthday",
-                tint = MaruTextFaint,
-                modifier = Modifier.size(19.dp),
-            )
+            IconButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    openPicker()
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CalendarMonth,
+                    contentDescription = "Pick birthday",
+                    tint = MaruTextFaint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
         },
     )
 }
@@ -463,6 +519,7 @@ private fun ErsCredentialsTab(
     onBirthdayChange: (String) -> Unit,
     rememberLogin: Boolean,
     onRememberLoginChange: (Boolean) -> Unit,
+    running: Boolean,
     syncedAt: Long,
     hasCached: Boolean,
     onClearCached: () -> Unit,
@@ -551,8 +608,9 @@ private fun ErsCredentialsTab(
                     }
                 }
                 MaruPrimaryButton(
-                    text = "Sync from ERS",
+                    text = if (running) "Syncing from ERS…" else "Sync from ERS",
                     icon = Icons.Outlined.CloudSync,
+                    enabled = !running,
                     onClick = onSync,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -670,9 +728,10 @@ private fun ErsScheduleTab(
 private fun ErsGradesTab(
     result: ErsImportResult?,
     syncedAt: Long,
+    onPageChanged: (Int) -> Unit,
     onOpenCredentials: () -> Unit,
 ) {
-    if (result == null || result.grades.isEmpty()) {
+    if (result == null || (result.grades.isEmpty() && result.gradeHistory.isEmpty())) {
         ErsEmptyState(
             title = "No grades from ERS yet",
             message = "Sync from ERS in TUP Sync Credentials to see your grade timeline here. Nothing is replaced until you tap Apply grades.",
@@ -688,17 +747,21 @@ private fun ErsGradesTab(
         listOf(ErsGradeTerm(term = result.gradesTerm, subjects = result.grades))
     }
 
-    ErsGradesPager(terms = terms, syncedAt = syncedAt)
+    ErsGradesPager(terms = terms, syncedAt = syncedAt, onPageChanged = onPageChanged)
 }
 
 @Composable
 private fun ErsGradesPager(
     terms: List<ErsGradeTerm>,
     syncedAt: Long,
+    onPageChanged: (Int) -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { terms.size })
     val scope = rememberCoroutineScope()
     val page = pagerState.currentPage.coerceIn(0, terms.lastIndex)
+    LaunchedEffect(page) {
+        onPageChanged(page)
+    }
     val term = terms[page]
     val gpa = term.gpa.trim().takeIf { it.isNotBlank() && it.toDoubleOrNull() != 0.0 }
 
@@ -917,7 +980,7 @@ private fun ErsTimelineSubject(subject: ErsSubjectRecord) {
             Spacer(Modifier.width(8.dp))
             Text(
                 grade.ifBlank { "--" },
-                color = ersGradeColor(grade),
+                color = ersGradeColor(grade, subject.status),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -974,7 +1037,9 @@ private fun ErsGradePill(label: String, value: String) {
     }
 }
 
-private fun ersGradeColor(value: String): Color {
+private fun ersGradeColor(value: String, status: String = ""): Color {
+    val statusColor = ersStatusColor(status)
+    if (statusColor != MaruTextFaint) return statusColor
     val grade = value.trim().toDoubleOrNull() ?: return MaruTextFaint
     return when {
         grade <= 3.0 -> MaruSuccess
@@ -999,7 +1064,7 @@ private fun createErsWebView(
     context: Context,
     request: () -> ErsRequest?,
     bridge: MaruErsBridge,
-    lastInjectedUrl: AtomicReference<String?>,
+    scriptInjected: AtomicBoolean,
 ): WebView {
     val webView = WebView(context)
 
@@ -1028,7 +1093,7 @@ private fun createErsWebView(
         override fun onPageFinished(view: WebView, url: String?) {
             if (url == null || !url.startsWith(ERS_ORIGIN)) return
             val current = request() ?: return
-            if (lastInjectedUrl.getAndSet(url) == url) return
+            if (!scriptInjected.compareAndSet(false, true)) return
             view.evaluateJavascript(buildErsSyncScript(current), null)
         }
 
@@ -1114,6 +1179,18 @@ private fun buildErsSyncScript(request: ErsRequest): String {
   var BDATE = $bdate;
 
   var norm = function (value) { return (value || "").replace(/\s+/g, " ").trim(); };
+  var nodeText = function (el) {
+    if (!el) return "";
+    if (el.innerHTML && /<br\s*\/?>/i.test(el.innerHTML)) {
+      var clone = el.cloneNode(true);
+      var brs = clone.querySelectorAll("br");
+      for (var i = 0; i < brs.length; i++) {
+        brs[i].parentNode.replaceChild(clone.ownerDocument.createTextNode(" "), brs[i]);
+      }
+      return norm(clone.textContent);
+    }
+    return norm(el.textContent);
+  };
   var fail = function (code, message) { return { ok: false, error: code, message: message }; };
   var send = function (payload) { try { MaruErs.post(JSON.stringify(payload)); } catch (error) {} };
 
@@ -1125,7 +1202,7 @@ private fun buildErsSyncScript(request: ErsRequest): String {
       var header = table.rows[0];
       if (header.cells.length < 6) continue;
       var names = [];
-      for (var c = 0; c < header.cells.length; c++) names.push(norm(header.cells[c].innerText).toLowerCase());
+      for (var c = 0; c < header.cells.length; c++) names.push(nodeText(header.cells[c]).toLowerCase());
       var matched = true;
       for (var r = 0; r < required.length; r++) {
         if (names.indexOf(required[r]) < 0) { matched = false; break; }
@@ -1138,7 +1215,7 @@ private fun buildErsSyncScript(request: ErsRequest): String {
   var headersOf = function (table) {
     var names = [];
     var cells = table.rows[0].cells;
-    for (var i = 0; i < cells.length; i++) names.push(norm(cells[i].innerText).toLowerCase());
+    for (var i = 0; i < cells.length; i++) names.push(nodeText(cells[i]).toLowerCase());
     return names;
   };
 
@@ -1152,13 +1229,13 @@ private fun buildErsSyncScript(request: ErsRequest): String {
 
   var cellText = function (row, index) {
     if (index < 0 || index >= row.cells.length) return "";
-    return norm(row.cells[index].innerText);
+    return nodeText(row.cells[index]);
   };
 
   var readPage = async function (path) {
     var response = await fetch(path, { credentials: "include" });
     var html = await response.text();
-    if (/frmLogin/.test(html)) return null;
+    if (/frmLogin|User Authentication/i.test(html)) return null;
     return html;
   };
 
@@ -1170,9 +1247,10 @@ private fun buildErsSyncScript(request: ErsRequest): String {
       form.bdate.value = BDATE;
       var body = new URLSearchParams();
       new FormData(form).forEach(function (value, key) { body.append(key, value); });
-      var login = await fetch(form.action, { method: "POST", body: body, credentials: "include" });
+      var action = form.getAttribute("action") || form.action || "/aims/process/new.validate.php";
+      var login = await fetch(action, { method: "POST", body: body, credentials: "include" });
       var loginHtml = await login.text();
-      if (/frmLogin/.test(loginHtml)) {
+      if (/frmLogin|User Authentication/i.test(loginHtml)) {
         send(fail("credentials", "ERS rejected that ID, password, or birthday. Check them and try again."));
         return;
       }
@@ -1188,33 +1266,35 @@ private fun buildErsSyncScript(request: ErsRequest): String {
       }
       var sdoc = new DOMParser().parseFromString(scheduleHtml, "text/html");
       var stable = findTable(sdoc, ["subject code", "schedule"]);
-      if (!stable) {
+      if (stable) {
+        var shead = headersOf(stable);
+        var sCode = column(shead, ["subject code"]);
+        var sDesc = column(shead, ["description"]);
+        var sFac = column(shead, ["faculty", "faculty name"]);
+        var sUnits = column(shead, ["units"]);
+        var sSch = column(shead, ["schedule"]);
+
+        for (var si = 1; si < stable.rows.length; si++) {
+          var srow = stable.rows[si];
+          if (srow.cells.length <= Math.max(sCode, sSch)) continue;
+          if (!/^\d+$/.test(nodeText(srow.cells[0]))) continue;
+          result.schedule.push({
+            code: cellText(srow, sCode),
+            title: cellText(srow, sDesc),
+            faculty: cellText(srow, sFac),
+            units: cellText(srow, sUnits),
+            section: "",
+            schedule: cellText(srow, sSch)
+          });
+        }
+
+        var bodyText = sdoc.body ? nodeText(sdoc.body) : "";
+        var sterm = bodyText.match(/Term\/Sem:\s*([^\s]+)\s*SY:\s*(\d{4}\s*-\s*\d{4})/i);
+        if (sterm) result.scheduleTerm = "SY " + sterm[2].replace(/\s+/g, "") + " · " + sterm[1];
+      } else if (MODE === "schedule") {
         send(fail("no_schedule", "Could not find the schedule table on ERS. The site may have changed."));
         return;
       }
-      var shead = headersOf(stable);
-      var sCode = column(shead, ["subject code"]);
-      var sDesc = column(shead, ["description"]);
-      var sFac = column(shead, ["faculty", "faculty name"]);
-      var sUnits = column(shead, ["units"]);
-      var sSch = column(shead, ["schedule"]);
-
-      for (var si = 1; si < stable.rows.length; si++) {
-        var srow = stable.rows[si];
-        if (srow.cells.length <= Math.max(sCode, sSch)) continue;
-        if (!/^\d+$/.test(norm(srow.cells[0].innerText))) continue;
-        result.schedule.push({
-          code: cellText(srow, sCode),
-          title: cellText(srow, sDesc),
-          faculty: cellText(srow, sFac),
-          units: cellText(srow, sUnits),
-          section: "",
-          schedule: cellText(srow, sSch)
-        });
-      }
-
-      var sterm = norm(sdoc.body.innerText).match(/Term\/Sem:\s*([^\s]+)\s*SY:\s*(\d{4}\s*-\s*\d{4})/i);
-      if (sterm) result.scheduleTerm = "SY " + sterm[2].replace(/\s+/g, "") + " · " + sterm[1];
     }
 
     if (MODE !== "schedule") {
@@ -1225,33 +1305,46 @@ private fun buildErsSyncScript(request: ErsRequest): String {
       }
       var gdoc = new DOMParser().parseFromString(gradesHtml, "text/html");
 
-      var termInfoFor = function (table) {
+      var parseMetaText = function (text, info) {
+        var match = text.match(/SCHOOL YEAR\s*:?\s*(\d{4}(?:\s*-\s*\d{4})?)\s*Term\s*:?\s*([A-Za-z0-9]+)/i);
+        if (match) {
+          info.schoolYear = match[1].replace(/\s+/g, "");
+          info.term = match[2];
+          info.gpa = "";
+        }
+        if (/GPA/i.test(text)) {
+          var gpa = text.match(/GPA[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
+          if (gpa) info.gpa = gpa[1];
+        }
+      };
+
+      var allGradeTables = gdoc.querySelectorAll("table");
+
+      var termInfoFor = function (table, tableIndex) {
         var info = { schoolYear: "", term: "", gpa: "" };
         var cell = table.parentElement;
         var row = cell ? cell.parentElement : null;
         var body = row ? row.parentElement : null;
         var outer = body ? body.parentElement : null;
-        if (!row || !outer || !outer.rows) return info;
-
-        var limit = Math.min(row.rowIndex, outer.rows.length - 1);
-        for (var i = 0; i <= limit; i++) {
-          var text = norm(outer.rows[i].innerText);
-          var match = text.match(/SCHOOL YEAR\s*(\d{4})\s*Term\s*([A-Za-z]+)/i);
-          if (match) {
-            info.schoolYear = match[1];
-            info.term = match[2];
-            info.gpa = "";
+        if (row && outer && outer.rows) {
+          var limit = Math.min(row.rowIndex, outer.rows.length - 1);
+          for (var i = 0; i <= limit; i++) {
+            parseMetaText(nodeText(outer.rows[i]), info);
           }
-          if (/GPA/i.test(text)) {
-            var gpa = text.match(/GPA[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
-            if (gpa) info.gpa = gpa[1];
+        }
+        if (!info.schoolYear && !info.term) {
+          for (var prev = tableIndex - 1; prev >= 0; prev--) {
+            var pt = nodeText(allGradeTables[prev]);
+            if (/SCHOOL YEAR/i.test(pt)) {
+              parseMetaText(pt, info);
+              break;
+            }
           }
         }
         return info;
       };
 
       var gradeTables = [];
-      var allGradeTables = gdoc.querySelectorAll("table");
       for (var gti = 0; gti < allGradeTables.length; gti++) {
         var candidate = allGradeTables[gti];
         if (!candidate.rows.length) continue;
@@ -1259,22 +1352,17 @@ private fun buildErsSyncScript(request: ErsRequest): String {
         if (candidateHeader.cells.length < 6) continue;
         var candidateNames = [];
         for (var hc = 0; hc < candidateHeader.cells.length; hc++) {
-          candidateNames.push(norm(candidateHeader.cells[hc].innerText).toLowerCase());
+          candidateNames.push(nodeText(candidateHeader.cells[hc]).toLowerCase());
         }
         if (candidateNames.indexOf("subject code") < 0) continue;
         if (candidateNames.indexOf("grade status") < 0 &&
             candidateNames.indexOf("average") < 0 &&
             candidateNames.indexOf("prelim") < 0) continue;
-        gradeTables.push(candidate);
-      }
-
-      if (!gradeTables.length) {
-        send(fail("no_grades", "Could not find the grades table on ERS. The site may have changed."));
-        return;
+        gradeTables.push({ table: candidate, index: gti });
       }
 
       for (var gti2 = 0; gti2 < gradeTables.length; gti2++) {
-        var gtable = gradeTables[gti2];
+        var gtable = gradeTables[gti2].table;
         var ghead = headersOf(gtable);
         var gCode = column(ghead, ["subject code"]);
         var gDesc = column(ghead, ["description"]);
@@ -1292,7 +1380,7 @@ private fun buildErsSyncScript(request: ErsRequest): String {
         for (var gi = 1; gi < gtable.rows.length; gi++) {
           var grow = gtable.rows[gi];
           if (grow.cells.length <= Math.max(gCode, gAvg, gFinal)) continue;
-          if (!/^\d+$/.test(norm(grow.cells[0].innerText))) continue;
+          if (!/^\d+$/.test(nodeText(grow.cells[0]))) continue;
           var average = cellText(grow, gAvg);
           if (!average) average = cellText(grow, gFinal);
           subjects.push({
@@ -1311,7 +1399,7 @@ private fun buildErsSyncScript(request: ErsRequest): String {
         }
 
         if (!subjects.length) continue;
-        var info = termInfoFor(gtable);
+        var info = termInfoFor(gtable, gradeTables[gti2].index);
         result.gradeTerms.push({
           schoolYear: info.schoolYear,
           term: info.term,
@@ -1320,19 +1408,27 @@ private fun buildErsSyncScript(request: ErsRequest): String {
         });
       }
 
-      if (!result.gradeTerms.length) {
+      if (result.gradeTerms.length) {
+        var latest = result.gradeTerms[0];
+        result.grades = latest.subjects;
+        result.gradesTerm = (latest.schoolYear ? "SY " + latest.schoolYear + " · " : "") + latest.term;
+      } else if (MODE === "grades") {
         send(fail("no_grades", "Could not read any grades from ERS. The site may have changed."));
         return;
       }
+    }
 
-      var latest = result.gradeTerms[0];
-      result.grades = latest.subjects;
-      result.gradesTerm = (latest.schoolYear ? "SY " + latest.schoolYear + " · " : "") + latest.term;
+    if (!result.schedule.length && !result.gradeTerms.length) {
+      send(fail("empty", "No schedule or grades were found on ERS for that account."));
+      return;
     }
 
     send(result);
   } catch (error) {
-    send(fail("network", "Could not reach ERS. Check your connection and try again."));
+    var msg = (error && error.name === "TypeError")
+      ? "Could not reach ERS. Check your connection and try again."
+      : "ERS returned a page Maru Study could not read. Try again.";
+    send(fail("sync_error", msg));
   }
 })();
 """.trimIndent()

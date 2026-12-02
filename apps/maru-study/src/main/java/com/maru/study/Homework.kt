@@ -3,6 +3,7 @@ package com.maru.study
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class HomeworkTask(
     val id: String,
@@ -23,10 +24,17 @@ class HomeworkStore(context: Context) {
         val raw = prefs.getString(KEY_TASKS, null) ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
+            val seenIds = mutableSetOf<String>()
             buildList {
                 for (index in 0 until array.length()) {
                     val item = array.optJSONObject(index) ?: continue
-                    add(parse(item))
+                    val parsed = parse(item)
+                    val uniqueId = if (seenIds.add(parsed.id)) {
+                        parsed.id
+                    } else {
+                        "task-${UUID.randomUUID()}".also { seenIds.add(it) }
+                    }
+                    add(if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId))
                 }
             }
         }.getOrDefault(emptyList())
@@ -50,7 +58,7 @@ class HomeworkStore(context: Context) {
     }
 
     private fun parse(item: JSONObject): HomeworkTask = HomeworkTask(
-        id = item.optString("id").ifBlank { "task-${System.currentTimeMillis()}" },
+        id = item.optString("id").ifBlank { "task-${UUID.randomUUID()}" },
         title = item.optString("title"),
         subject = item.optString("subject"),
         dueAtMillis = if (item.isNull("dueAtMillis")) null else item.optLong("dueAtMillis"),

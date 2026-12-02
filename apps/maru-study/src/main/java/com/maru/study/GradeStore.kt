@@ -40,12 +40,19 @@ class GradeStore(context: Context) {
 
     private fun parse(root: JSONObject): GradeSolverState {
         val subjectsJson = root.optJSONArray("bulkSubjects") ?: JSONArray()
+        val seenIds = mutableSetOf<Int>()
+        var fallbackId = 1
         val subjects = buildList {
             for (index in 0 until subjectsJson.length()) {
                 val item = subjectsJson.optJSONObject(index) ?: continue
+                var id = item.optInt("id", index + 1)
+                if (id <= 0 || !seenIds.add(id)) {
+                    while (!seenIds.add(fallbackId)) fallbackId++
+                    id = fallbackId
+                }
                 add(
                     BulkGradeSubject(
-                        id = item.optInt("id", index + 1),
+                        id = id,
                         course = item.optString("course"),
                         prelim = item.optString("prelim"),
                         midterm = item.optString("midterm"),
@@ -54,12 +61,13 @@ class GradeStore(context: Context) {
             }
         }.ifEmpty { listOf(BulkGradeSubject(id = 1)) }
 
+        val minNextId = (subjects.maxOfOrNull { it.id } ?: 0) + 1
         return GradeSolverState(
             bulkMode = root.optBoolean("bulkMode", false),
             course = root.optString("course"),
             prelim = root.optString("prelim"),
             midterm = root.optString("midterm"),
-            nextId = root.optInt("nextId", (subjects.maxOfOrNull { it.id } ?: 1) + 1),
+            nextId = maxOf(root.optInt("nextId", minNextId), minNextId),
             bulkSubjects = subjects,
         )
     }

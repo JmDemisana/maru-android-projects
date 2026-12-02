@@ -17,7 +17,8 @@ enum class StudyDay(val label: String, val short: String, val dayOfWeek: DayOfWe
     WEDNESDAY("Wednesday", "WED", DayOfWeek.WEDNESDAY),
     THURSDAY("Thursday", "THU", DayOfWeek.THURSDAY),
     FRIDAY("Friday", "FRI", DayOfWeek.FRIDAY),
-    SATURDAY("Saturday", "SAT", DayOfWeek.SATURDAY);
+    SATURDAY("Saturday", "SAT", DayOfWeek.SATURDAY),
+    SUNDAY("Sunday", "SUN", DayOfWeek.SUNDAY);
 
     companion object {
         fun fromDate(date: LocalDate): StudyDay? =
@@ -74,9 +75,9 @@ data class ScheduleDocument(
 
     fun subjects(): List<String> =
         entries
-            .map { it.displayTitle }
+            .map { it.displayTitle.trim() }
             .filter { it.isNotBlank() }
-            .distinct()
+            .distinctBy { it.lowercase(Locale.US) }
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
 }
 
@@ -117,6 +118,8 @@ fun formatHourLabel(hour24: Int): String {
 }
 
 fun classCountLabel(count: Int): String = if (count == 1) "1 class" else "$count classes"
+
+fun subjectCountLabel(count: Int): String = if (count == 1) "1 subject" else "$count subjects"
 
 fun formatDuration(minutes: Int): String {
     if (minutes <= 0) return "0m"

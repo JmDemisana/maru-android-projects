@@ -31,10 +31,16 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ViewList
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -56,6 +62,7 @@ fun GradeSolverScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    var confirmClear by remember { mutableStateOf(false) }
 
     val bulkMode = state.bulkMode
     val prelim = state.prelim
@@ -83,7 +90,12 @@ fun GradeSolverScreen(
                     GradeReportExport.saveSingle(context, course, prelim, midterm)
                 }
             }
-            val message = if (path != null) "Saved to Pictures/MaruStudy" else "Could not save the PNG"
+            val message = if (path != null) {
+                val folder = path.substringBeforeLast("/", path)
+                "Saved PNG to $folder"
+            } else {
+                "Could not save the PNG"
+            }
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
@@ -120,12 +132,12 @@ fun GradeSolverScreen(
                     icon = Icons.Outlined.DeleteSweep,
                     label = "Clear",
                     onClick = {
-                        onStateChange(
-                            state.copy(
-                                bulkSubjects = listOf(BulkGradeSubject(id = state.nextId)),
-                                nextId = state.nextId + 1,
-                            ),
-                        )
+                        val hasData = bulkSubjects.size > 1 || bulkSubjects.any {
+                            it.course.isNotBlank() || it.prelim.isNotBlank() || it.midterm.isNotBlank()
+                        }
+                        if (hasData) {
+                            confirmClear = true
+                        }
                     },
                 )
                 RibbonSeparator()
@@ -221,6 +233,30 @@ fun GradeSolverScreen(
             }
         }
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = MaruPanelSolid,
+            shape = MaruShape,
+            title = { Text("Clear all subjects?", color = MaruTextStrong, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = { Text("All saved subjects in Bulk mode will be cleared.", color = MaruTextMuted, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onStateChange(
+                        state.copy(
+                            bulkSubjects = listOf(BulkGradeSubject(id = state.nextId)),
+                            nextId = state.nextId + 1,
+                        ),
+                    )
+                    confirmClear = false
+                }) { Text("Clear", color = MaruDanger, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel", color = MaruTextMuted) }
+            },
+        )
     }
 }
 
