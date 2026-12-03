@@ -34,7 +34,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
+import android.os.Build
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
 import io.maru.manime.tv.nanamiFocusHighlight
 
@@ -108,6 +113,27 @@ fun Modifier.pressableClick(
         )
 }
 
+internal object NanamiImageLoader {
+    @Volatile
+    private var instance: ImageLoader? = null
+
+    fun get(context: Context): ImageLoader {
+        return instance ?: synchronized(this) {
+            instance ?: ImageLoader.Builder(context.applicationContext)
+                .components {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        add(ImageDecoderDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
+                }
+                .crossfade(true)
+                .build()
+                .also { instance = it }
+        }
+    }
+}
+
 @Composable
 fun CrossfadeImage(
     model: Any?,
@@ -116,6 +142,7 @@ fun CrossfadeImage(
     contentScale: ContentScale = ContentScale.Crop
 ) {
     val context = LocalContext.current
+    val imageLoader = remember(context) { NanamiImageLoader.get(context) }
     val request = remember(model, context) {
         ImageRequest.Builder(context)
             .data(model)
@@ -124,6 +151,7 @@ fun CrossfadeImage(
     }
     AsyncImage(
         model = request,
+        imageLoader = imageLoader,
         contentDescription = contentDescription,
         contentScale = contentScale,
         modifier = modifier

@@ -8,24 +8,33 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -57,7 +66,14 @@ sealed interface AniListMdBlock {
     data class CodeBlock(val code: String) : AniListMdBlock
     data class BulletItem(val marker: String, val text: String) : AniListMdBlock
     data class Spoiler(val innerMarkdown: String) : AniListMdBlock
-    data class Image(val url: String, val widthPx: Int? = null, val widthPercent: Int? = null, val alt: String? = null, val centered: Boolean = false) : AniListMdBlock
+    data class Image(
+        val url: String,
+        val widthPx: Int? = null,
+        val widthPercent: Int? = null,
+        val alt: String? = null,
+        val centered: Boolean = false,
+        val linkUrl: String? = null
+    ) : AniListMdBlock
     data class YouTube(val videoId: String, val url: String, val centered: Boolean = false) : AniListMdBlock
     data class Webm(val url: String, val centered: Boolean = false) : AniListMdBlock
     data class CenterGroup(val children: List<AniListMdBlock>) : AniListMdBlock
@@ -75,6 +91,8 @@ sealed interface AniListInlineNode {
     data class InlineSpoiler(val text: String) : AniListInlineNode
 }
 
+private val LINKED_IMG_TAG_REGEX = Regex("""(?i)^\[img(\d+)?(%?)\((https?://[^\s)]+)\)]\((https?://[^\s)]+)\)$""")
+private val LINKED_MD_IMAGE_REGEX = Regex("""^\[!\[([^\]]*)]\((https?://[^\s)]+)\)]\((https?://[^\s)]+)\)$""")
 private val IMG_TAG_REGEX = Regex("""(?i)^img(\d+)?(%?)\((https?://[^\s)]+)\)$""")
 private val MD_IMAGE_REGEX = Regex("""^!\[([^\]]*)]\((https?://[^\s)]+)\)$""")
 private val HTML_IMG_REGEX = Regex("""(?i)^<img\b[^>]*\bsrc=["'](https?://[^"']+)["'][^>]*/?>$""")
@@ -325,6 +343,25 @@ private fun parseBlocks(text: String, centered: Boolean): List<AniListMdBlock> {
 }
 
 private fun parseStandaloneMedia(trimmed: String, centered: Boolean): AniListMdBlock? {
+    LINKED_IMG_TAG_REGEX.matchEntire(trimmed)?.let { m ->
+        val num = m.groupValues[1].toIntOrNull()
+        val isPercent = m.groupValues[2] == "%"
+        return AniListMdBlock.Image(
+            url = m.groupValues[3],
+            widthPx = if (!isPercent) num else null,
+            widthPercent = if (isPercent) num else null,
+            centered = centered,
+            linkUrl = m.groupValues[4]
+        )
+    }
+    LINKED_MD_IMAGE_REGEX.matchEntire(trimmed)?.let { m ->
+        return AniListMdBlock.Image(
+            url = m.groupValues[2],
+            alt = m.groupValues[1].takeIf { it.isNotBlank() },
+            centered = centered,
+            linkUrl = m.groupValues[3]
+        )
+    }
     IMG_TAG_REGEX.matchEntire(trimmed)?.let { m ->
         val num = m.groupValues[1].toIntOrNull()
         val isPercent = m.groupValues[2] == "%"
@@ -374,7 +411,7 @@ private fun emitTextWithEmbeddedMedia(
     out: MutableList<AniListMdBlock>
 ) {
     val combined = Regex(
-        """(?i)(?:img\d*%?\(https?://[^\s)]+\)|!\[[^\]]*]\(https?://[^\s)]+\)|youtube\([^)\s]+\)|webm\(https?://[^\s)]+\))"""
+        """(?i)(?:\[img\d*%?\(https?://[^\s)]+\)]\(https?://[^\s)]+\)|\[!\[[^\]]*]\(https?://[^\s)]+\)]\(https?://[^\s)]+\)|img\d*%?\(https?://[^\s)]+\)|!\[[^\]]*]\(https?://[^\s)]+\)|youtube\([^)\s]+\)|webm\(https?://[^\s)]+\))"""
     )
     var cursor = 0
     for (match in combined.findAll(text)) {
@@ -750,6 +787,10 @@ private fun RenderAniListMdBlock(
 
         is AniListMdBlock.Image -> {
             val isCentered = block.centered || inheritedCenter
+            val isGif = remember(block.url) {
+                block.url.substringBefore('?').endsWith(".gif", ignoreCase = true)
+            }
+            var showLightbox by remember(block.url) { mutableStateOf(false) }
             val imgModifier = when {
                 block.widthPx != null -> Modifier.widthIn(max = block.widthPx.coerceIn(72, 360).dp)
                 block.widthPercent != null -> Modifier.fillMaxWidth((block.widthPercent.coerceIn(20, 100) / 100f))
@@ -759,15 +800,45 @@ private fun RenderAniListMdBlock(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = if (isCentered) Alignment.Center else Alignment.CenterStart
             ) {
-                CrossfadeImage(
-                    model = block.url,
-                    contentDescription = block.alt ?: "AniList image",
-                    contentScale = ContentScale.Fit,
+                Box(
                     modifier = imgModifier
-                        .heightIn(min = 80.dp, max = 320.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(CrunchyCardBg)
-                        .clickable { onOpenUrl(block.url) }
+                        .clickable { showLightbox = true }
+                ) {
+                    CrossfadeImage(
+                        model = block.url,
+                        contentDescription = block.alt ?: "AniList image",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 80.dp, max = 320.dp)
+                    )
+                    if (isGif) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color(0xCC0B0C0F),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                        ) {
+                            Text(
+                                text = "GIF",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = CrunchyTeal,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            if (showLightbox) {
+                AniListPhotoLightboxDialog(
+                    imageUrl = block.url,
+                    linkUrl = block.linkUrl,
+                    onOpenUrl = onOpenUrl,
+                    onDismiss = { showLightbox = false }
                 )
             }
         }
@@ -1015,4 +1086,103 @@ private fun RenderInlineText(
         textAlign = textAlign,
         modifier = Modifier.fillMaxWidth()
     )
+}
+
+@Composable
+private fun AniListPhotoLightboxDialog(
+    imageUrl: String,
+    linkUrl: String?,
+    onOpenUrl: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var scale by remember(imageUrl) { mutableFloatStateOf(1f) }
+    var offset by remember(imageUrl) { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xF5050608))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(imageUrl) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                            scale = nextScale
+                            offset = if (nextScale <= 1.01f) Offset.Zero else offset + pan
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                CrossfadeImage(
+                    model = imageUrl,
+                    contentDescription = "Full size image",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                )
+            }
+
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .background(Color(0xAA14161C), CircleShape)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Close photo", tint = Color.White)
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!linkUrl.isNullOrBlank()) {
+                    Surface(
+                        onClick = { onOpenUrl(linkUrl) },
+                        shape = RoundedCornerShape(20.dp),
+                        color = CrunchyOrange
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Color.Black, modifier = Modifier.size(15.dp))
+                            Text("Open Link", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black)
+                        }
+                    }
+                }
+                Surface(
+                    onClick = { onOpenUrl(imageUrl) },
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xCC16181F),
+                    border = BorderStroke(1.dp, CrunchyBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                        Text("Open Image", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+        }
+    }
 }

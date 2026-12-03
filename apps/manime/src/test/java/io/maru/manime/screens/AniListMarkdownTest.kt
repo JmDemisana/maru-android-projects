@@ -61,4 +61,27 @@ class AniListMarkdownTest {
         assertTrue(inline.any { it is AniListInlineNode.Link && it.url == "https://anilist.co" })
         assertTrue(para.text.contains("&"))
     }
+
+    @Test
+    fun parsesLinkedGifAndMarkdownImages() {
+        val raw = "[img220(https://files.catbox.moe/dance.gif)](https://anilist.co/anime/1)"
+        val blocks = parseAniListMarkdown(raw)
+        assertEquals(1, blocks.size)
+        val img = blocks[0] as AniListMdBlock.Image
+        assertEquals("https://files.catbox.moe/dance.gif", img.url)
+        assertEquals(220, img.widthPx)
+        assertEquals("https://anilist.co/anime/1", img.linkUrl)
+    }
+
+    @Test
+    fun composesPostBodyWithUploadedPhotosAndGifs() {
+        assertEquals(
+            "Episode 12 was peak!\n\nimg420(https://files.catbox.moe/peak.gif)",
+            composeAniListPostBody("Episode 12 was peak!", listOf("https://files.catbox.moe/peak.gif"))
+        )
+        assertEquals(
+            "img280(https://files.catbox.moe/1.jpg)\nimg280(https://files.catbox.moe/2.gif)",
+            composeAniListPostBody("", listOf("https://files.catbox.moe/1.jpg", "https://files.catbox.moe/2.gif"))
+        )
+    }
 }

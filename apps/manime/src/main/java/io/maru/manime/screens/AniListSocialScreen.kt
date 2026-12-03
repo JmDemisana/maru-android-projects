@@ -1,6 +1,11 @@
 package io.maru.manime.screens
 
+import android.content.Context
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -18,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -30,9 +36,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -44,6 +52,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private enum class SocialFeedScope(val label: String, val isFollowing: Boolean) {
     FOLLOWING("Following", true),
@@ -108,11 +124,92 @@ internal fun formatSocialRelativeTime(unixSeconds: Long): String {
     }
 }
 
+internal fun composeAniListPostBody(
+    text: String,
+    uploadedImageUrls: List<String>
+): String {
+    val cleanText = text.trim()
+    val validUrls = uploadedImageUrls.map { it.trim() }.filter { it.startsWith("https://") || it.startsWith("http://") }
+    if (validUrls.isEmpty()) return cleanText
+    val imgWidth = if (validUrls.size == 1) 420 else 280
+    val mediaBlock = validUrls.joinToString("\n") { url -> "img$imgWidth($url)" }
+    return if (cleanText.isEmpty()) mediaBlock else "$cleanText\n\n$mediaBlock"
+}
+
+private data class PendingPostPhoto(
+    val id: String = UUID.randomUUID().toString(),
+    val localUri: Uri,
+    val isGif: Boolean,
+    val uploadedUrl: String? = null,
+    val isUploading: Boolean = true,
+    val errorMessage: String? = null
+)
+
+private object AniListPhotoUploader {
+    private const val MAX_BYTES = 25 * 1024 * 1024
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(75, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun uploadToCatbox(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri)?.lowercase()?.trim() ?: "image/jpeg"
+        val ext = when {
+            mime.contains("gif") -> "gif"
+            mime.contains("png") -> "png"
+            mime.contains("webp") -> "webp"
+            else -> "jpg"
+        }
+        val bytes = resolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > MAX_BYTES) throw IOException("Photo/GIF is larger than 25 MB.")
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: throw IOException("Could not read selected file.")
+
+        if (bytes.isEmpty()) throw IOException("Selected photo is empty.")
+
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("reqtype", "fileupload")
+            .addFormDataPart(
+                "fileToUpload",
+                "nanami_${System.currentTimeMillis()}.$ext",
+                bytes.toRequestBody(mime.toMediaTypeOrNull())
+            )
+            .build()
+
+        val request = Request.Builder()
+            .url("https://catbox.moe/user/api.php")
+            .header("User-Agent", "NanamiAnime/2.1")
+            .post(body)
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val respText = response.body?.string()?.trim().orEmpty()
+            if (!response.isSuccessful || !respText.startsWith("https://")) {
+                throw IOException("Upload host rejected file (HTTP ${response.code}).")
+            }
+            respText
+        }
+    }
+}
+
 @Composable
 fun AniListPostComposerDialog(
-    title: String = "New AniList Post",
+    title: String = "Create Post",
     submitLabel: String = "POST",
-    placeholder: String = "Write your AniList update, review, or anime thoughts…",
+    placeholder: String = "What's on your mind?",
     initialText: String = "",
     viewerName: String? = null,
     viewerAvatar: String? = null,
@@ -124,8 +221,60 @@ fun AniListPostComposerDialog(
     var draft by remember(initialText) {
         mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
     }
+    var attachments by remember { mutableStateOf<List<PendingPostPhoto>>(emptyList()) }
     var previewMode by remember { mutableStateOf(false) }
+    var showFormatBar by remember { mutableStateOf(false) }
+    var showYouTubeDialog by remember { mutableStateOf(false) }
+    var youtubeInput by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
+
+    fun startUpload(item: PendingPostPhoto) {
+        scope.launch {
+            try {
+                val url = AniListPhotoUploader.uploadToCatbox(context, item.localUri)
+                attachments = attachments.map {
+                    if (it.id == item.id) it.copy(uploadedUrl = url, isUploading = false, errorMessage = null)
+                    else it
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                attachments = attachments.map {
+                    if (it.id == item.id) it.copy(
+                        isUploading = false,
+                        errorMessage = e.message?.take(60) ?: "Upload failed"
+                    ) else it
+                }
+            }
+        }
+    }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val remainingSlots = (4 - attachments.size).coerceAtLeast(0)
+        if (remainingSlots == 0) {
+            Toast.makeText(context, "You can attach up to 4 photos or GIFs per post.", Toast.LENGTH_SHORT).show()
+            return@rememberLauncherForActivityResult
+        }
+        val toAdd = uris.take(remainingSlots).map { uri ->
+            val mime = context.contentResolver.getType(uri)?.lowercase().orEmpty()
+            PendingPostPhoto(
+                localUri = uri,
+                isGif = mime.contains("gif")
+            )
+        }
+        attachments = attachments + toAdd
+        toAdd.forEach { startUpload(it) }
+    }
+
+    val anyUploading = attachments.any { it.isUploading }
+    val uploadedUrls = attachments.mapNotNull { it.uploadedUrl }
+    val combinedBody = remember(draft.text, uploadedUrls) {
+        composeAniListPostBody(draft.text, uploadedUrls)
+    }
+    val canSubmit = combinedBody.isNotBlank() && !anyUploading && !isSubmitting
 
     Dialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -135,22 +284,23 @@ fun AniListPostComposerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(CrunchyBgBlack)
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding(),
             color = CrunchyBgBlack
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header
+                // Facebook-style Create Post Top Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(CrunchySurface)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IconButton(
                             onClick = { if (!isSubmitting) onDismiss() },
@@ -158,31 +308,21 @@ fun AniListPostComposerDialog(
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close composer", tint = Color.White)
                         }
-                        Column {
-                            Text(
-                                text = title,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
-                            if (!viewerName.isNullOrBlank()) {
-                                Text(
-                                    text = "Posting as @$viewerName",
-                                    fontSize = 11.sp,
-                                    color = MaruTextMuted
-                                )
-                            }
-                        }
+                        Text(
+                            text = title,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
                     }
 
                     Button(
                         onClick = {
-                            val trimmed = draft.text.trim()
-                            if (trimmed.isEmpty() || isSubmitting) return@Button
+                            if (!canSubmit) return@Button
                             isSubmitting = true
                             scope.launch {
                                 try {
-                                    onSubmit(trimmed)
+                                    onSubmit(combinedBody)
                                     onDismiss()
                                 } catch (e: CancellationException) {
                                     throw e
@@ -193,10 +333,15 @@ fun AniListPostComposerDialog(
                                 }
                             }
                         },
-                        enabled = draft.text.isNotBlank() && !isSubmitting,
-                        colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                        enabled = canSubmit,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CrunchyOrange,
+                            contentColor = Color.Black,
+                            disabledContainerColor = CrunchyCardBg,
+                            disabledContentColor = MaruTextMuted
+                        ),
                         shape = RoundedCornerShape(6.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                     ) {
                         if (isSubmitting) {
                             CircularProgressIndicator(
@@ -205,67 +350,232 @@ fun AniListPostComposerDialog(
                                 modifier = Modifier.size(15.dp)
                             )
                         } else {
-                            Text(submitLabel, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                            Text(
+                                text = if (anyUploading) "UPLOADING…" else submitLabel,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp
+                            )
                         }
                     }
                 }
 
                 HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
 
-                // Write / Preview toggle + character counter
+                // Author Identity Header (Avatar + Name + Public pill + Preview switch)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(false to "Write", true to "Preview").forEach { (isPrev, lbl) ->
-                            val selected = previewMode == isPrev
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (!viewerAvatar.isNullOrBlank()) {
+                            CrossfadeImage(
+                                model = viewerAvatar,
+                                contentDescription = viewerName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .border(BorderStroke(1.5.dp, CrunchyOrange), CircleShape)
+                            )
+                        } else {
+                            Surface(shape = CircleShape, color = CrunchyCardBg, modifier = Modifier.size(44.dp)) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Person, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(22.dp))
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = viewerName?.ifBlank { "AniList Member" } ?: "AniList Member",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
                             Surface(
-                                onClick = { previewMode = isPrev },
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (selected) CrunchyOrange else CrunchyCardBg,
-                                border = BorderStroke(1.dp, if (selected) CrunchyOrange else CrunchyBorder)
+                                shape = RoundedCornerShape(4.dp),
+                                color = CrunchyCardBg,
+                                border = BorderStroke(1.dp, CrunchyBorder)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (isPrev) Icons.Default.Visibility else Icons.Default.Edit,
+                                        imageVector = Icons.Default.Public,
                                         contentDescription = null,
-                                        tint = if (selected) Color.Black else Color.White,
-                                        modifier = Modifier.size(14.dp)
+                                        tint = CrunchyTeal,
+                                        modifier = Modifier.size(12.dp)
                                     )
                                     Text(
-                                        text = lbl,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (selected) Color.Black else Color.White
+                                        text = if (submitLabel.equals("REPLY", ignoreCase = true)) "Reply · AniList" else "Public · AniList",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaruTextMuted
                                     )
                                 }
                             }
                         }
                     }
 
-                    Text(
-                        text = "${draft.text.length} chars",
-                        fontSize = 11.5.sp,
-                        color = MaruTextMuted
-                    )
+                    Surface(
+                        onClick = { previewMode = !previewMode },
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (previewMode) CrunchyTeal.copy(alpha = 0.22f) else CrunchyCardBg,
+                        border = BorderStroke(1.dp, if (previewMode) CrunchyTeal else CrunchyBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (previewMode) Icons.Default.Edit else Icons.Default.Visibility,
+                                contentDescription = null,
+                                tint = if (previewMode) CrunchyTeal else Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (previewMode) "Edit" else "Preview",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (previewMode) CrunchyTeal else Color.White
+                            )
+                        }
+                    }
                 }
 
-                // AniList Markdown Formatting Toolbar (Write mode)
-                if (!previewMode) {
+                // Open Scrollable Canvas (Borderless Facebook-style text + live photo/GIF grid OR rendered Preview)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (!previewMode) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = if (attachments.isEmpty()) 160.dp else 96.dp)
+                        ) {
+                            if (draft.text.isEmpty()) {
+                                Text(
+                                    text = if (!viewerName.isNullOrBlank() && placeholder == "What's on your mind?") {
+                                        "What are you watching, $viewerName?"
+                                    } else {
+                                        placeholder
+                                    },
+                                    fontSize = 17.sp,
+                                    color = MaruTextMuted,
+                                    lineHeight = 24.sp
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                textStyle = TextStyle(
+                                    color = Color.White,
+                                    fontSize = 17.sp,
+                                    lineHeight = 24.sp
+                                ),
+                                cursorBrush = SolidColor(CrunchyOrange),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // Attached Photos / GIFs Live Preview Grid (Facebook-style!)
+                        if (attachments.isNotEmpty()) {
+                            if (attachments.size == 1) {
+                                ComposerPhotoTile(
+                                    photo = attachments.first(),
+                                    onRemove = { id -> attachments = attachments.filterNot { it.id == id } },
+                                    onRetry = { photo ->
+                                        attachments = attachments.map {
+                                            if (it.id == photo.id) it.copy(isUploading = true, errorMessage = null) else it
+                                        }
+                                        startUpload(photo)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 160.dp, max = 300.dp)
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    attachments.chunked(2).forEach { rowItems ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            rowItems.forEach { photo ->
+                                                ComposerPhotoTile(
+                                                    photo = photo,
+                                                    onRemove = { id -> attachments = attachments.filterNot { it.id == id } },
+                                                    onRetry = { p ->
+                                                        attachments = attachments.map {
+                                                            if (it.id == p.id) it.copy(isUploading = true, errorMessage = null) else it
+                                                        }
+                                                        startUpload(p)
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(164.dp)
+                                                )
+                                            }
+                                            if (rowItems.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "LIVE ANILIST PREVIEW",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = CrunchyTeal
+                                )
+                                if (combinedBody.isBlank()) {
+                                    Text(
+                                        text = "Write something or attach a photo/GIF to preview your post.",
+                                        fontSize = 13.sp,
+                                        color = MaruTextMuted
+                                    )
+                                } else {
+                                    AniListMarkdownText(markdown = combinedBody)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Collapsible AniList Markdown Formatting Strip
+                AnimatedVisibility(visible = showFormatBar && !previewMode) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(CrunchySurface)
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ANILIST_MARKDOWN_TOOLS.forEach { tool ->
@@ -279,7 +589,7 @@ fun AniListPostComposerDialog(
                                     )
                                 },
                                 shape = RoundedCornerShape(6.dp),
-                                color = CrunchySurface,
+                                color = CrunchyCardBg,
                                 border = BorderStroke(1.dp, CrunchyBorder)
                             ) {
                                 Text(
@@ -294,113 +604,241 @@ fun AniListPostComposerDialog(
                     }
                 }
 
-                // Main Content: Multi-line Editor or Live Rendered Preview
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 12.dp)
+                // Classic Facebook-Style Bottom "Add to your post" Action Dock
+                Surface(
+                    color = CrunchySurface,
+                    border = BorderStroke(1.dp, CrunchyBorder),
+                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (!previewMode) {
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            placeholder = {
-                                Text(
-                                    text = placeholder,
-                                    fontSize = 13.5.sp,
-                                    color = MaruTextMuted
-                                )
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = CrunchySurface,
-                                unfocusedContainerColor = CrunchySurface,
-                                focusedBorderColor = CrunchyOrange,
-                                unfocusedBorderColor = CrunchyBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                cursorColor = CrunchyOrange
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Add to your post",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
                         )
-                    } else {
-                        GlassCard(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (!viewerAvatar.isNullOrBlank()) {
-                                        CrossfadeImage(
-                                            model = viewerAvatar,
-                                            contentDescription = viewerName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .border(BorderStroke(1.dp, CrunchyOrange), CircleShape)
-                                        )
-                                    } else {
-                                        Surface(shape = CircleShape, color = CrunchyCardBg, modifier = Modifier.size(34.dp)) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(Icons.Default.Person, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
-                                    Column {
-                                        Text(
-                                            text = viewerName?.ifBlank { "Preview" } ?: "Preview",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = "Live AniList Markdown Preview",
-                                            fontSize = 11.sp,
-                                            color = CrunchyTeal
-                                        )
-                                    }
-                                }
-
-                                HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
-
-                                if (draft.text.isBlank()) {
-                                    Text(
-                                        text = "Nothing written yet. Switch back to Write to compose your post.",
-                                        fontSize = 13.sp,
-                                        color = MaruTextMuted
+                            IconButton(
+                                onClick = {
+                                    mediaPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
-                                } else {
-                                    AniListMarkdownText(markdown = draft.text)
                                 }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoLibrary,
+                                    contentDescription = "Attach photo or GIF",
+                                    tint = Color(0xFF45BD62),
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    previewMode = false
+                                    draft = applyAniListMarkdownFormat(draft, "~!", "!~", "spoiler")
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = "Insert spoiler",
+                                    tint = CrunchyOrange,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    youtubeInput = ""
+                                    showYouTubeDialog = true
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SmartDisplay,
+                                    contentDescription = "Embed YouTube video",
+                                    tint = Color(0xFFF3425F),
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    previewMode = false
+                                    showFormatBar = !showFormatBar
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.TextFields,
+                                    contentDescription = "Toggle AniList Markdown toolbar",
+                                    tint = if (showFormatBar) CrunchyTeal else MaruTextMuted,
+                                    modifier = Modifier.size(23.dp)
+                                )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
 
-                // Helpful AniList Markdown footer hint
+    if (showYouTubeDialog) {
+        AlertDialog(
+            onDismissRequest = { showYouTubeDialog = false },
+            containerColor = CrunchySurface,
+            title = {
+                Text("Embed YouTube Video", color = Color.White, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                OutlinedTextField(
+                    value = youtubeInput,
+                    onValueChange = { youtubeInput = it },
+                    placeholder = { Text("Paste YouTube URL or video ID", fontSize = 12.5.sp, color = MaruTextMuted) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CrunchyOrange,
+                        unfocusedBorderColor = CrunchyBorder,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val vid = extractYouTubeVideoId(youtubeInput)
+                        if (vid != null) {
+                            val tag = "youtube($vid)"
+                            val updated = if (draft.text.isBlank()) tag else "${draft.text.trimEnd()}\n$tag"
+                            draft = TextFieldValue(updated, TextRange(updated.length))
+                            showYouTubeDialog = false
+                        } else {
+                            Toast.makeText(context, "Paste a valid YouTube link or ID.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Embed", color = CrunchyOrange, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showYouTubeDialog = false }) {
+                    Text("Cancel", color = Color.White)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ComposerPhotoTile(
+    photo: PendingPostPhoto,
+    onRemove: (String) -> Unit,
+    onRetry: (PendingPostPhoto) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(CrunchyCardBg)
+            .border(BorderStroke(1.dp, CrunchyBorder), RoundedCornerShape(10.dp))
+    ) {
+        CrossfadeImage(
+            model = photo.localUri,
+            contentDescription = "Attached photo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (photo.isGif) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color(0xCC0B0C0F),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+            ) {
                 Text(
-                    text = "AniList Markdown: **bold** · *italic* · ~!spoiler!~ · ~~~center~~~ · img220(url) · youtube(id) · @user",
-                    fontSize = 11.sp,
-                    color = MaruTextMuted,
-                    lineHeight = 15.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(CrunchySurface)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                    text = "GIF",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = CrunchyTeal,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
+        }
+
+        if (photo.isUploading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x88000000)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = CrunchyOrange,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text(
+                        text = "Uploading…",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+        } else if (photo.errorMessage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xAA1A0B0B))
+                    .clickable { onRetry(photo) },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(8.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Retry upload", tint = CrunchyOrange, modifier = Modifier.size(22.dp))
+                    Text(
+                        text = "Upload failed · Tap to retry",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFF8A80)
+                    )
+                }
+            }
+        }
+
+        IconButton(
+            onClick = { onRemove(photo.id) },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp)
+                .size(28.dp)
+                .background(Color(0xCC0B0C0F), CircleShape)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Remove photo",
+                tint = Color.White,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
