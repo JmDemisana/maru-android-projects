@@ -108,6 +108,8 @@ fun SearchScreen(
     var isSearching by remember(term, searchUsers, token) { mutableStateOf(term.isNotEmpty()) }
     var isDebouncing by remember(term, searchUsers, token) { mutableStateOf(term.isNotEmpty()) }
     var searchFailed by remember(term, searchUsers, token) { mutableStateOf(false) }
+    var searchError by remember(term, searchUsers, token) { mutableStateOf<Throwable?>(null) }
+    var rateLimitCountdownSec by remember(term, searchUsers, token) { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -126,8 +128,10 @@ fun SearchScreen(
         if (term.isEmpty()) return@LaunchedEffect
         isSearching = true
         searchFailed = false
+        searchError = null
+        rateLimitCountdownSec = 0
         try {
-            if (submitCount == 0) delay(280)
+            if (submitCount == 0) delay(420)
             isDebouncing = false
             if (searchUsers) {
                 userResults = withContext(Dispatchers.IO) {
@@ -140,10 +144,26 @@ fun SearchScreen(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             searchFailed = true
+            searchError = e
+            if (e is AniListRequestException && e.status == 429) {
+                rateLimitCountdownSec = (e.retryAfterSeconds ?: 90).coerceAtLeast(1)
+            }
         }
         isSearching = false
+    }
+
+    LaunchedEffect(searchFailed, searchError) {
+        val err = searchError
+        if (!searchFailed || err !is AniListRequestException || err.status != 429) return@LaunchedEffect
+        while (rateLimitCountdownSec > 0) {
+            delay(1_000L)
+            rateLimitCountdownSec = (rateLimitCountdownSec - 1).coerceAtLeast(0)
+        }
+        if (searchFailed && term.isNotEmpty()) {
+            submitCount++
+        }
     }
 
     // Background stream dub check on visible search / browse items so new simuldubs flip to Dub | Sub!
@@ -437,8 +457,17 @@ fun SearchScreen(
                         isSearching -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = CrunchyOrange)
                         }
-                        searchFailed -> SearchMessage("Couldn't load search results.", "Try again") { submitCount++ }
-                        searchUsers && userResults.isEmpty() -> SearchMessage("No AniList users found for “$term”.")
+                        searchFailed -> SearchMessage(
+                            text = describeAniListSearchFailure(
+                                error = searchError,
+                                countdownSeconds = rateLimitCountdownSec.takeIf { it > 0 }
+                            ),
+                            actionLabel = "Try again"
+                        ) {
+                            rateLimitCountdownSec = 0
+                            submitCount++
+                        }
+                        searchUsers && userResults.isEmpty() -> SearchMessage("No AniList users matched your search.")
                         searchUsers -> LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
@@ -451,7 +480,7 @@ fun SearchScreen(
                                 })
                             }
                         }
-                        animeResults.isEmpty() -> SearchMessage("No anime found for “$term”.")
+                        animeResults.isEmpty() -> SearchMessage("No anime matched your search.")
                         filteredAnimeResults.isEmpty() -> SearchMessage(
                             "None of these results have an English dub.",
                             "Show all results"

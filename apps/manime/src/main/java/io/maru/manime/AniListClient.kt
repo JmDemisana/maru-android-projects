@@ -56,7 +56,55 @@ internal enum class AniListPeopleList(val field: String) {
 
 internal data class AniListPeoplePage(val users: List<AniListProfile>, val hasNextPage: Boolean)
 
-private class AniListRequestException(val status: Int, message: String) : IllegalStateException(message)
+class AniListRequestException(
+    val status: Int,
+    message: String,
+    val retryAfterSeconds: Int? = null
+) : IllegalStateException(message)
+
+internal fun parseAniListRetryAfterSeconds(
+    retryAfterHeader: String?,
+    resetEpochHeader: String?,
+    nowSec: Long = System.currentTimeMillis() / 1000L,
+    defaultSeconds: Int = 90
+): Int {
+    retryAfterHeader?.trim()?.toIntOrNull()?.let { sec ->
+        if (sec > 0) return sec.coerceIn(1, 180)
+    }
+    resetEpochHeader?.trim()?.toLongOrNull()?.let { resetEpoch ->
+        val delta = (resetEpoch - nowSec).toInt()
+        if (delta > 0) return delta.coerceIn(1, 180)
+    }
+    return defaultSeconds
+}
+
+internal fun describeAniListSearchFailure(
+    error: Throwable?,
+    countdownSeconds: Int? = null
+): String {
+    if (error == null) return "Couldn't load search results."
+    if (error is AniListRequestException) {
+        if (error.status == 429) {
+            val secs = (countdownSeconds ?: error.retryAfterSeconds ?: 90).coerceAtLeast(1)
+            return if (countdownSeconds != null && countdownSeconds > 0) {
+                "AniList API rate limits were triggered. Trying again in ${secs}s…"
+            } else {
+                "AniList API rate limits were triggered. Trying again after ${secs} seconds."
+            }
+        }
+        if (error.status in 500..599) {
+            return "AniList servers are temporarily unavailable (HTTP ${error.status})."
+        }
+    }
+    return when (error) {
+        is java.net.SocketTimeoutException,
+        is java.io.InterruptedIOException -> "Your network might be too slow. Couldn't reach AniList in time."
+        is java.net.UnknownHostException,
+        is java.net.ConnectException,
+        is java.net.NoRouteToHostException -> "Couldn't connect to AniList. Check your internet connection."
+        else -> "Couldn't load search results. Your network might be too slow."
+    }
+}
 
 data class AnimeMedia(
     val mediaId: Int,
@@ -448,21 +496,52 @@ object AniListClient {
             .header("Accept", "application/json")
         if (!token.isNullOrBlank()) reqBuilder.header("Authorization", "Bearer $token")
 
-        val payload = client.newCall(reqBuilder.build()).readResponse { response ->
-            val raw = response.body?.string()
-            if (!response.isSuccessful) {
-                val error = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
-                    ?.optJSONArray("errors")?.optJSONObject(0)?.optNullableString("message")
-                throw AniListRequestException(response.code, error ?: "AniList HTTP ${response.code}")
+        val request = reqBuilder.build()
+        var lastException: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val payload = client.newCall(request).readResponse { response ->
+                    val raw = response.body?.string()
+                    if (!response.isSuccessful) {
+                        val retryAfter = if (response.code == 429) {
+                            parseAniListRetryAfterSeconds(
+                                retryAfterHeader = response.header("Retry-After"),
+                                resetEpochHeader = response.header("X-RateLimit-Reset")
+                            )
+                        } else null
+                        val error = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                            ?.optJSONArray("errors")?.optJSONObject(0)?.optNullableString("message")
+                        throw AniListRequestException(
+                            status = response.code,
+                            message = error ?: "AniList HTTP ${response.code}",
+                            retryAfterSeconds = retryAfter
+                        )
+                    }
+                    raw ?: throw IllegalStateException("AniList returned an empty response")
+                }
+                val json = JSONObject(payload)
+                val error = json.optJSONArray("errors")?.optJSONObject(0)
+                if (error != null) {
+                    val status = error.optInt("status")
+                    throw AniListRequestException(
+                        status = status,
+                        message = error.optString("message", "AniList request failed"),
+                        retryAfterSeconds = if (status == 429) 90 else null
+                    )
+                }
+                return json.getJSONObject("data")
+            } catch (e: AniListRequestException) {
+                lastException = e
+                val shouldRetry = attempt == 0 && (
+                    e.status in setOf(502, 503, 504) ||
+                        (e.status == 429 && (e.retryAfterSeconds ?: 90) <= 3)
+                    )
+                if (!shouldRetry) throw e
+                val waitMs = if (e.status == 429) ((e.retryAfterSeconds ?: 2) * 1000L) else 1_200L
+                kotlinx.coroutines.delay(waitMs)
             }
-            raw ?: throw IllegalStateException("AniList returned an empty response")
         }
-        val json = JSONObject(payload)
-        val error = json.optJSONArray("errors")?.optJSONObject(0)
-        if (error != null) {
-            throw AniListRequestException(error.optInt("status"), error.optString("message", "AniList request failed"))
-        }
-        return json.getJSONObject("data")
+        throw lastException ?: IllegalStateException("AniList request failed")
     }
 
     fun isMangaOrNovel(obj: JSONObject): Boolean {
