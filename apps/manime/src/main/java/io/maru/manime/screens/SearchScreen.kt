@@ -458,11 +458,11 @@ fun SearchScreen(
                             CircularProgressIndicator(color = CrunchyOrange)
                         }
                         searchFailed -> SearchMessage(
-                            text = describeAniListSearchFailure(
+                            describeAniListSearchFailure(
                                 error = searchError,
                                 countdownSeconds = rateLimitCountdownSec.takeIf { it > 0 }
                             ),
-                            actionLabel = "Try again"
+                            "Try again"
                         ) {
                             rateLimitCountdownSec = 0
                             submitCount++
