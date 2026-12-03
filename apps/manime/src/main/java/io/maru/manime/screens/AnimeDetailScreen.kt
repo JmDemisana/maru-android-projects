@@ -246,6 +246,7 @@ fun AnimeDetailScreen(
     val reportProgress by prefs.reportProgress.collectAsState(initial = true)
     val allowCellularDownload by prefs.allowCellularDownload.collectAsState(initial = false)
     val seedDownloadOnWifi by prefs.seedDownloadOnWifi.collectAsState(initial = false)
+    val confirmDeleteDownloads by prefs.confirmDeleteDownloads.collectAsState(initial = true)
     val userScoreFormat = trackingAccount?.scoreFormat ?: "POINT_100"
     var selectedAudioMode by remember(preferredAudioFlow) { mutableStateOf(preferredAudioFlow) }
 
@@ -253,6 +254,7 @@ fun AnimeDetailScreen(
     var animeMappings by remember { mutableStateOf<AnimeIdMappings?>(null) }
     var streamDubStatus by remember { mutableStateOf(StreamDubStatus()) }
     var showSeriesDownloadDialog by rememberSaveable(currentMedia.mediaId) { mutableStateOf(false) }
+    var pendingDeleteDownload by remember { mutableStateOf<Pair<OfflineEpisodeEntry, String>?>(null) }
 
     val offlineVaultList by TorrentStreamService.offlineEpisodes.collectAsState()
     val pendingOfflineActions = remember { mutableStateMapOf<Pair<Int, Int>, Unit>() }
@@ -328,24 +330,43 @@ fun AnimeDetailScreen(
         return true
     }
 
+    fun performOfflineDelete(animeId: Int, episodeNum: Int, isCompleted: Boolean) {
+        val key = animeId to episodeNum
+        if (pendingOfflineActions.put(key, Unit) != null) return
+        scope.launch {
+            try {
+                val removed = TorrentStreamService.deleteOfflineEpisode(context, animeId, episodeNum)
+                val message = when {
+                    !removed -> "Could not remove Episode $episodeNum."
+                    isCompleted -> "Removed Episode $episodeNum from Downloads."
+                    else -> "Canceled download for Episode $episodeNum."
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, "Could not remove Episode $episodeNum.", Toast.LENGTH_SHORT).show()
+            } finally {
+                pendingOfflineActions.remove(key)
+            }
+        }
+    }
+
     fun onOfflineAction(episode: CrunchyEpisodeMeta, episodeTitle: String, entry: OfflineEpisodeEntry?, audioMode: String) {
         val anime = currentMedia
         val episodeNum = episode.episodeNumber
+        if (entry != null && entry.failure == null) {
+            if (confirmDeleteDownloads) {
+                pendingDeleteDownload = entry to episodeTitle
+            } else {
+                performOfflineDelete(anime.mediaId, episodeNum, entry.isCompleted)
+            }
+            return
+        }
         val key = anime.mediaId to episodeNum
         if (pendingOfflineActions.put(key, Unit) != null) return
         scope.launch {
             try {
-                if (entry != null && entry.failure == null) {
-                    val removed = TorrentStreamService.deleteOfflineEpisode(context, anime.mediaId, episodeNum)
-                    val message = when {
-                        !removed -> "Could not remove Episode $episodeNum."
-                        entry.isCompleted -> "Removed Episode $episodeNum from Downloads."
-                        else -> "Canceled download for Episode $episodeNum."
-                    }
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-
                 if (!TorrentStreamService.canDownloadWithNetworkPolicy(context, prefs.allowCellularDownload.first())) {
                     Toast.makeText(
                         context,
@@ -2619,6 +2640,51 @@ fun AnimeDetailScreen(
                 confirmButton = {
                     TextButton(onClick = { showSeriesDownloadDialog = false }) {
                         Text("Close", color = MaruTextMuted, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        pendingDeleteDownload?.let { (entry, epTitle) ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteDownload = null },
+                containerColor = CrunchySurface,
+                title = {
+                    Text(
+                        text = if (entry.isCompleted) "Delete Download?" else "Cancel Download?",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    val epLabel = if (currentMedia.isStandaloneFeature) {
+                        currentMedia.title
+                    } else {
+                        "${currentMedia.title} · E${entry.episodeNumber} · $epTitle"
+                    }
+                    Text(
+                        text = epLabel,
+                        color = MaruTextMuted
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val target = entry
+                            pendingDeleteDownload = null
+                            performOfflineDelete(target.mediaId, target.episodeNumber, target.isCompleted)
+                        }
+                    ) {
+                        Text(
+                            text = if (entry.isCompleted) "Delete" else "Cancel Download",
+                            color = Color(0xFFFF8A80),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteDownload = null }) {
+                        Text("Keep", color = Color.White)
                     }
                 }
             )

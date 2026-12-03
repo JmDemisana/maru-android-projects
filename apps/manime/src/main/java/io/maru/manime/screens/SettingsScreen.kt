@@ -60,6 +60,8 @@ fun SettingsScreen(
     onToggleAllowCellularDownload: (Boolean) -> Unit = {},
     seedDownloadOnWifi: Boolean = false,
     onToggleSeedDownloadOnWifi: (Boolean) -> Unit = {},
+    confirmDeleteDownloads: Boolean = true,
+    onToggleConfirmDeleteDownloads: (Boolean) -> Unit = {},
     preferredAudio: String = "SUB",
     onSelectPreferredAudio: (String) -> Unit = {},
     preferredQuality: String = "1080p",
@@ -710,6 +712,12 @@ fun SettingsScreen(
                             subtitle = "Shares completed torrent pieces over Wi-Fi (using zero extra storage or mobile data) to keep rare and older anime alive and fast for everyone",
                             checked = seedDownloadOnWifi,
                             onCheckedChange = onToggleSeedDownloadOnWifi
+                        )
+                        GlassFeatureRow(
+                            label = "Confirm Before Deleting Downloads",
+                            subtitle = "Ask for confirmation before removing or canceling downloaded episodes (turn off for instant 1-tap delete)",
+                            checked = confirmDeleteDownloads,
+                            onCheckedChange = onToggleConfirmDeleteDownloads
                         )
                     }
                     HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)

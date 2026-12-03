@@ -78,6 +78,7 @@ class MAnimePrefs(private val context: Context) {
         val KEY_PLAYBACK_SPEED      = floatPreferencesKey("player_playback_speed")
         val KEY_ALLOW_CELLULAR_DOWNLOAD = booleanPreferencesKey("allow_cellular_download")
         val KEY_SEED_DOWNLOAD_ON_WIFI = booleanPreferencesKey("seed_download_on_wifi")
+        val KEY_CONFIRM_DELETE_DOWNLOADS = booleanPreferencesKey("confirm_delete_downloads")
         val KEY_TORRENT_MAX_SPEED   = intPreferencesKey("torrent_max_dl_kbps") // 0 = unlimited
         val KEY_PREFERRED_AUDIO     = stringPreferencesKey("preferred_audio") // "SUB" | "DUB"
         val KEY_PREFERRED_QUALITY   = stringPreferencesKey("preferred_quality") // "1080p" | "720p" | "4K"
@@ -184,6 +185,9 @@ class MAnimePrefs(private val context: Context) {
         .distinctUntilChanged()
     val seedDownloadOnWifi: Flow<Boolean> = context.dataStore.data
         .map { it[KEY_SEED_DOWNLOAD_ON_WIFI] ?: false }
+        .distinctUntilChanged()
+    val confirmDeleteDownloads: Flow<Boolean> = context.dataStore.data
+        .map { it[KEY_CONFIRM_DELETE_DOWNLOADS] ?: true }
         .distinctUntilChanged()
     val torrentMaxSpeed: Flow<Int> = context.dataStore.data.map { it[KEY_TORRENT_MAX_SPEED] ?: 0 }
     val preferredAudio: Flow<String> = context.dataStore.data.map { it[KEY_PREFERRED_AUDIO] ?: "SUB" }
@@ -337,6 +341,9 @@ class MAnimePrefs(private val context: Context) {
     }
     suspend fun setSeedDownloadOnWifi(value: Boolean) = context.dataStore.edit {
         it[KEY_SEED_DOWNLOAD_ON_WIFI] = value
+    }
+    suspend fun setConfirmDeleteDownloads(value: Boolean) = context.dataStore.edit {
+        it[KEY_CONFIRM_DELETE_DOWNLOADS] = value
     }
     suspend fun setTorrentMaxSpeed(value: Int) = context.dataStore.edit { it[KEY_TORRENT_MAX_SPEED] = value }
     suspend fun setPreferredAudio(value: String) = context.dataStore.edit { it[KEY_PREFERRED_AUDIO] = value }

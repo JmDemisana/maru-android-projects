@@ -363,6 +363,7 @@ data class ActivityReply(
     val userAvatar: String?,
     val text: String,
     val likeCount: Int,
+    val isLiked: Boolean = false,
     val createdAt: Long
 )
 
@@ -1431,12 +1432,23 @@ object AniListClient {
         return data.getJSONObject("DeleteMediaListEntry").optBoolean("deleted")
     }
 
-    suspend fun getActivities(page: Int = 1, perPage: Int = 25, isFollowing: Boolean = false, token: String? = null): List<AniListActivity> {
+    suspend fun getActivities(
+        page: Int = 1,
+        perPage: Int = 25,
+        isFollowing: Boolean = false,
+        token: String? = null,
+        typeFilter: String = "ALL"
+    ): List<AniListActivity> {
         val followingFilter = if (isFollowing && !token.isNullOrBlank()) "isFollowing: true, " else ""
+        val typeInClause = when (typeFilter.uppercase()) {
+            "TEXT" -> "[TEXT]"
+            "ANIME_LIST" -> "[ANIME_LIST]"
+            else -> "[TEXT, ANIME_LIST]"
+        }
         val data = query("""
                 query (${'$'}page: Int, ${'$'}perPage: Int) {
                   Page(page: ${'$'}page, perPage: ${'$'}perPage) {
-                    activities(${followingFilter}type_in: [TEXT, ANIME_LIST], sort: ID_DESC) {
+                    activities(${followingFilter}type_in: $typeInClause, sort: ID_DESC) {
                       ... on TextActivity {
                         id userId text replyCount likeCount isLiked createdAt
                         user { name avatar { medium } }
@@ -1539,12 +1551,35 @@ object AniListClient {
         return Pair(obj.getBoolean("isLiked"), obj.getInt("likeCount"))
     }
 
+    suspend fun toggleActivityReplyLike(replyId: Int, token: String): Pair<Boolean, Int> {
+        val data = query("""
+            mutation (${'$'}id: Int) {
+              ToggleLikeV2(id: ${'$'}id, type: ACTIVITY_REPLY) {
+                ... on ActivityReply { isLiked likeCount }
+              }
+            }
+        """, mapOf("id" to replyId), token)
+        val obj = data.getJSONObject("ToggleLikeV2")
+        return Pair(obj.getBoolean("isLiked"), obj.getInt("likeCount"))
+    }
+
+    suspend fun deleteActivity(activityId: Int, token: String): Boolean {
+        val data = query("""
+            mutation (${'$'}id: Int) {
+              DeleteActivity(id: ${'$'}id) {
+                deleted
+              }
+            }
+        """, mapOf("id" to activityId), token)
+        return data.optJSONObject("DeleteActivity")?.optBoolean("deleted") == true
+    }
+
     suspend fun getActivityReplies(activityId: Int, token: String? = null): List<ActivityReply> {
         val data = query("""
             query (${'$'}id: Int) {
               Page(page: 1, perPage: 30) {
                 activityReplies(activityId: ${'$'}id) {
-                  id userId text likeCount createdAt
+                  id userId text likeCount isLiked createdAt
                   user { name avatar { medium } }
                 }
               }
@@ -1563,6 +1598,7 @@ object AniListClient {
                     userAvatar = u?.optJSONObject("avatar")?.optNullableString("medium"),
                     text = r.optNullableString("text") ?: "",
                     likeCount = r.optInt("likeCount", 0),
+                    isLiked = r.optBoolean("isLiked", false),
                     createdAt = r.optLong("createdAt", 0L)
                 )
             )
@@ -1574,7 +1610,7 @@ object AniListClient {
         val data = query("""
             mutation (${'$'}activityId: Int, ${'$'}text: String) {
               SaveActivityReply(activityId: ${'$'}activityId, text: ${'$'}text) {
-                id userId text likeCount createdAt
+                id userId text likeCount isLiked createdAt
                 user { name avatar { medium } }
               }
             }
@@ -1588,6 +1624,7 @@ object AniListClient {
             userAvatar = u?.optJSONObject("avatar")?.optNullableString("medium"),
             text = r.optNullableString("text") ?: text,
             likeCount = r.optInt("likeCount", 0),
+            isLiked = r.optBoolean("isLiked", false),
             createdAt = r.optLong("createdAt", System.currentTimeMillis() / 1000)
         )
     }

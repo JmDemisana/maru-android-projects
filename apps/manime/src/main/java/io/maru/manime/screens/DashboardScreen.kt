@@ -245,7 +245,9 @@ fun DashboardScreen(
     onRefresh: () -> Unit,
     onAnimeClick: (AnimeMedia) -> Unit,
     onUserClick: (String) -> Unit = {},
+    onOpenSocial: () -> Unit = {},
     onActivityPosted: (AniListActivity) -> Unit = {},
+    onActivityDeleted: (Int) -> Unit = {},
     loadFailed: Boolean = false,
     isActivityLoading: Boolean = false,
     activityLoadFailed: Boolean = false,
@@ -379,8 +381,9 @@ fun DashboardScreen(
     val draftsByActivity = remember(anilistToken) { mutableStateMapOf<Int, String>() }
     val pendingReplies = remember(anilistToken) { mutableStateMapOf<Int, Boolean>() }
 
-    var statusPostDraft by remember(anilistToken) { mutableStateOf("") }
-    var isPostingStatus by remember { mutableStateOf(false) }
+    var showPostComposer by remember(anilistToken) { mutableStateOf(false) }
+    var richReplyTarget by remember(anilistToken) { mutableStateOf<AniListActivity?>(null) }
+    var deletePostCandidate by remember(anilistToken) { mutableStateOf<AniListActivity?>(null) }
 
     LaunchedEffect(expandedReplyActivityId, anilistToken, replyReload) {
         val id = expandedReplyActivityId ?: return@LaunchedEffect
@@ -839,78 +842,109 @@ fun DashboardScreen(
                                 color = Color.White,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (user != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Surface(
-                                    onClick = { onUserClick(user.name) },
+                                    onClick = onOpenSocial,
                                     shape = RoundedCornerShape(4.dp),
-                                    color = CrunchyCardBg,
-                                    border = BorderStroke(1.dp, CrunchyBorder)
+                                    color = CrunchyOrange
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.Default.People, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.Forum, contentDescription = null, tint = Color.Black, modifier = Modifier.size(13.dp))
                                         Text(
-                                            text = "MY PROFILE",
+                                            text = "SOCIAL",
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = CrunchyOrange
+                                            color = Color.Black
                                         )
+                                    }
+                                }
+                                if (user != null) {
+                                    Surface(
+                                        onClick = { onUserClick(user.name) },
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = CrunchyCardBg,
+                                        border = BorderStroke(1.dp, CrunchyBorder)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Default.People, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = "PROFILE",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = CrunchyOrange
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // Quick Status Post Bar
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // Dedicated Post Composer Trigger Bar
+                        Surface(
+                            onClick = { showPostComposer = true },
+                            shape = RoundedCornerShape(8.dp),
+                            color = CrunchySurface,
+                            border = BorderStroke(1.dp, CrunchyBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            OutlinedTextField(
-                                value = statusPostDraft,
-                                onValueChange = { statusPostDraft = it },
-                                placeholder = { Text("Share an anime update…", fontSize = 12.sp, color = MaruTextMuted) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(6.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = CrunchySurface,
-                                    unfocusedContainerColor = CrunchySurface,
-                                    focusedBorderColor = CrunchyOrange,
-                                    unfocusedBorderColor = CrunchyBorder,
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White
-                                )
-                            )
-                            Button(
-                                onClick = {
-                                    val text = statusPostDraft.trim()
-                                    if (text.isEmpty() || isPostingStatus) return@Button
-                                    isPostingStatus = true
-                                    scope.launch {
-                                        try {
-                                            val posted = withContext(Dispatchers.IO) {
-                                                AniListClient.postTextActivity(text, anilistToken)
-                                            }
-                                            statusPostDraft = ""
-                                            onActivityPosted(posted)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            Toast.makeText(context, "Couldn't post status right now.", Toast.LENGTH_SHORT).show()
-                                        } finally {
-                                            isPostingStatus = false
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (user?.avatarUrl != null) {
+                                    CrossfadeImage(
+                                        model = user.avatarUrl,
+                                        contentDescription = user.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .border(BorderStroke(1.dp, CrunchyOrange), CircleShape)
+                                    )
+                                } else {
+                                    Surface(shape = CircleShape, color = CrunchyCardBg, modifier = Modifier.size(32.dp)) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.Edit, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(16.dp))
                                         }
                                     }
-                                },
-                                enabled = statusPostDraft.isNotBlank() && !isPostingStatus,
-                                colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text("POST", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Share an anime update…",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Tap to open the AniList Markdown post composer",
+                                        fontSize = 11.sp,
+                                        color = MaruTextMuted
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = CrunchyOrange
+                                ) {
+                                    Text(
+                                        text = "POST",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.5.sp,
+                                        color = Color.Black,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -936,344 +970,187 @@ fun DashboardScreen(
 
                 items(activitiesList, key = { "act_${it.id}" }) { act ->
                     val likeInfo = likedStateMap[act.id] ?: Pair(act.isLiked, act.likeCount)
-                    val isLiked = likeInfo.first
-                    val currentLikes = likeInfo.second
                     val isRepliesOpen = expandedReplyActivityId == act.id
                     val loadedReplies = repliesByActivity[act.id].orEmpty()
                     val replyDraftText = draftsByActivity[act.id].orEmpty()
                     val isSendingReply = pendingReplies[act.id] == true
 
-                    GlassCard(
+                    AniListActivityCard(
+                        act = act,
+                        anilistToken = anilistToken,
+                        viewerUsername = user?.name.orEmpty(),
+                        knownDubIds = knownDubIds,
+                        isLiked = likeInfo.first,
+                        likeCount = likeInfo.second,
+                        isLikePending = pendingLikes[act.id] == true,
+                        isRepliesOpen = isRepliesOpen,
+                        isLoadingReplies = isLoadingReplies,
+                        repliesLoadFailed = repliesLoadFailed,
+                        replies = loadedReplies,
+                        replyDraft = replyDraftText,
+                        isSendingReply = isSendingReply,
+                        onToggleLike = {
+                            if (pendingLikes[act.id] == true) return@AniListActivityCard
+                            val nextLiked = !likeInfo.first
+                            val nextCount = (likeInfo.second + if (nextLiked) 1 else -1).coerceAtLeast(0)
+                            pendingLikes[act.id] = true
+                            likedStateMap[act.id] = Pair(nextLiked, nextCount)
+                            scope.launch {
+                                try {
+                                    val res = withContext(Dispatchers.IO) {
+                                        AniListClient.toggleActivityLike(act.id, anilistToken)
+                                    }
+                                    likedStateMap[act.id] = res
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    likedStateMap[act.id] = likeInfo
+                                    Toast.makeText(context, "Couldn't update the like.", Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    pendingLikes.remove(act.id)
+                                }
+                            }
+                        },
+                        onToggleReplies = {
+                            expandedReplyActivityId = if (isRepliesOpen) null else act.id
+                        },
+                        onRetryReplies = { replyReload++ },
+                        onReplyDraftChange = { draftsByActivity[act.id] = it },
+                        onSendReply = { text ->
+                            if (pendingReplies[act.id] == true) return@AniListActivityCard
+                            pendingReplies[act.id] = true
+                            scope.launch {
+                                try {
+                                    val created = withContext(Dispatchers.IO) {
+                                        AniListClient.postActivityReply(act.id, text, anilistToken)
+                                    }
+                                    val existing = repliesByActivity[act.id].orEmpty()
+                                    repliesByActivity[act.id] = (existing + created).distinctBy { it.id }
+                                    draftsByActivity.remove(act.id)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Couldn't send the reply.", Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    pendingReplies.remove(act.id)
+                                }
+                            }
+                        },
+                        onOpenRichReply = { richReplyTarget = act },
+                        onDeleteOwnPost = { deletePostCandidate = act },
+                        onAnimeClick = onAnimeClick,
+                        onUserClick = onUserClick,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+
+                item(key = "social_open_full_footer") {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        OutlinedButton(
+                            onClick = onOpenSocial,
+                            border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (act.userAvatar != null) {
-                                    CrossfadeImage(
-                                        model = act.userAvatar,
-                                        contentDescription = act.userName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .border(BorderStroke(1.dp, CrunchyOrange), CircleShape)
-                                            .clickable { onUserClick(act.userName) }
-                                    )
-                                } else {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = CrunchyCardBg,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clickable { onUserClick(act.userName) }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.Person, contentDescription = null, tint = MaruTextMuted)
-                                        }
-                                    }
-                                }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = act.userName,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { onUserClick(act.userName) }
-                                        )
-                                        if (act.createdAt > 0L) {
-                                            Text(
-                                                text = formatRelativeTime(act.createdAt),
-                                                fontSize = 11.sp,
-                                                color = MaruTextMuted
-                                            )
-                                        }
-                                    }
-                                    if (act.type == "ANIME_LIST" && act.status != null) {
-                                        val prog = act.progress?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                                        val statusStr = if (prog != null) "${act.status} $prog" else act.status
-                                        Text(
-                                            text = statusStr.replaceFirstChar { it.uppercase() },
-                                            fontSize = 11.5.sp,
-                                            color = CrunchyOrange
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (!act.text.isNullOrBlank()) {
-                                Text(
-                                    text = act.text,
-                                    fontSize = 13.5.sp,
-                                    color = Color.White,
-                                    lineHeight = 19.sp
-                                )
-                            }
-
-                            if (act.mediaTitle != null) {
-                                val rawMedia = act.rawMedia
-                                val mediaIsDub = rawMedia != null && (rawMedia.hasEnglishDub || rawMedia.mediaId in knownDubIds)
-                                Surface(
-                                    onClick = { rawMedia?.let(onAnimeClick) },
-                                    enabled = rawMedia != null,
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = CrunchySurface,
-                                    border = BorderStroke(1.dp, CrunchyBorder),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        if (act.mediaCover != null) {
-                                            CrossfadeImage(
-                                                model = act.mediaCover,
-                                                contentDescription = act.mediaTitle,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .width(42.dp)
-                                                    .height(60.dp)
-                                                    .clip(RoundedCornerShape(3.dp))
-                                            )
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = act.mediaTitle,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White
-                                            )
-                                            if (rawMedia != null) {
-                                                Text(
-                                                    text = if (mediaIsDub) "Dub | Sub • Tap to Watch" else "Subtitled • Tap to Watch",
-                                                    fontSize = 11.sp,
-                                                    color = if (mediaIsDub) CrunchyTeal else MaruTextMuted
-                                                )
-                                            }
-                                        }
-                                        if (rawMedia != null) {
-                                            Icon(Icons.Default.PlayCircleOutline, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(22.dp))
-                                        }
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable(enabled = pendingLikes[act.id] != true) {
-                                            val nextLiked = !isLiked
-                                            val nextCount = (currentLikes + if (nextLiked) 1 else -1).coerceAtLeast(0)
-                                            if (pendingLikes[act.id] == true) return@clickable
-                                            pendingLikes[act.id] = true
-                                            likedStateMap[act.id] = Pair(nextLiked, nextCount)
-                                            scope.launch {
-                                                try {
-                                                    val res = AniListClient.toggleActivityLike(act.id, anilistToken)
-                                                    likedStateMap[act.id] = res
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch (_: Exception) {
-                                                    likedStateMap[act.id] = likeInfo
-                                                    Toast.makeText(context, "Couldn't update the like.", Toast.LENGTH_SHORT).show()
-                                                } finally {
-                                                    pendingLikes.remove(act.id)
-                                                }
-                                            }
-                                        }
-                                        .heightIn(min = 44.dp)
-                                        .padding(horizontal = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                        contentDescription = if (isLiked) "Remove like" else "Like",
-                                        tint = if (isLiked) CrunchyOrange else MaruTextMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "$currentLikes",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isLiked) CrunchyOrange else MaruTextMuted
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable {
-                                            expandedReplyActivityId = if (isRepliesOpen) null else act.id
-                                        }
-                                        .heightIn(min = 44.dp)
-                                        .padding(horizontal = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ChatBubbleOutline,
-                                        contentDescription = if (isRepliesOpen) "Hide replies" else "Show replies",
-                                        tint = if (isRepliesOpen) CrunchyTeal else MaruTextMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    val replyTotal = loadedReplies.size.takeIf { it > act.replyCount } ?: act.replyCount
-                                    Text(
-                                        text = "$replyTotal Replies",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isRepliesOpen) CrunchyTeal else MaruTextMuted
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(
-                                visible = isRepliesOpen,
-                                enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-                                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(CrunchySurface, RoundedCornerShape(4.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (isLoadingReplies && loadedReplies.isEmpty()) {
-                                        Text("Loading replies…", fontSize = 11.5.sp, color = MaruTextMuted)
-                                    } else if (loadedReplies.isEmpty() && !repliesLoadFailed) {
-                                        Text("No replies yet.", fontSize = 11.5.sp, color = MaruTextMuted)
-                                    } else {
-                                        loadedReplies.forEach { rep ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.Top
-                                            ) {
-                                                if (rep.userAvatar != null) {
-                                                    CrossfadeImage(
-                                                        model = rep.userAvatar,
-                                                        contentDescription = rep.userName,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier
-                                                            .size(24.dp)
-                                                            .clip(CircleShape)
-                                                            .clickable { onUserClick(rep.userName) }
-                                                    )
-                                                }
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = rep.userName,
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = CrunchyOrange,
-                                                        modifier = Modifier.clickable { onUserClick(rep.userName) }
-                                                    )
-                                                    Text(
-                                                        text = rep.text,
-                                                        fontSize = 12.sp,
-                                                        color = Color.White
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (repliesLoadFailed) {
-                                        Text("Couldn't load replies.", color = MaruTextMuted, fontSize = 12.sp)
-                                        TextButton(onClick = { replyReload++ }) {
-                                            Text("Try again", color = CrunchyOrange)
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        OutlinedTextField(
-                                            value = replyDraftText,
-                                            onValueChange = { draftsByActivity[act.id] = it },
-                                            placeholder = { Text("Write a reply…", fontSize = 11.5.sp, color = MaruTextMuted) },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f),
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedBorderColor = CrunchyOrange,
-                                                unfocusedBorderColor = CrunchyBorder,
-                                                focusedTextColor = Color.White,
-                                                unfocusedTextColor = Color.White
-                                            )
-                                        )
-                                        Button(
-                                            onClick = {
-                                                val draft = draftsByActivity[act.id].orEmpty()
-                                                if (draft.isBlank() || pendingReplies[act.id] == true) return@Button
-                                                pendingReplies[act.id] = true
-                                                scope.launch {
-                                                    try {
-                                                        val created = withContext(Dispatchers.IO) {
-                                                            AniListClient.postActivityReply(act.id, draft.trim(), anilistToken)
-                                                        }
-                                                        val existing = repliesByActivity[act.id].orEmpty()
-                                                        repliesByActivity[act.id] = (existing + created).distinctBy { it.id }
-                                                        if (draftsByActivity[act.id] == draft) draftsByActivity.remove(act.id)
-                                                    } catch (e: CancellationException) {
-                                                        throw e
-                                                    } catch (_: Exception) {
-                                                        Toast.makeText(context, "Couldn't send the reply.", Toast.LENGTH_SHORT).show()
-                                                    } finally {
-                                                        pendingReplies.remove(act.id)
-                                                    }
-                                                }
-                                            },
-                                            enabled = !isSendingReply && replyDraftText.isNotBlank(),
-                                            colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
-                                            shape = RoundedCornerShape(4.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                        ) {
-                                            Text("REPLY", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
-                                        }
-                                    }
-                                }
-                            }
+                            Icon(Icons.Default.Forum, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Open Full AniList Social Feed (Following & Global)",
+                                color = CrunchyOrange,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }
             }
         }
     }
-}
 
-private fun formatRelativeTime(epochSec: Long): String {
-    val nowSec = System.currentTimeMillis() / 1000L
-    val diff = (nowSec - epochSec).coerceAtLeast(0L)
-    return when {
-        diff < 60 -> "Just now"
-        diff < 3600 -> "${diff / 60}m ago"
-        diff < 86_400 -> "${diff / 3600}h ago"
-        diff < 604_800 -> "${diff / 86_400}d ago"
-        else -> "${diff / 604_800}w ago"
+    if (showPostComposer) {
+        AniListPostComposerDialog(
+            title = "New AniList Post",
+            submitLabel = "POST",
+            viewerName = user?.name,
+            viewerAvatar = user?.avatarUrl,
+            onDismiss = { showPostComposer = false },
+            onSubmit = { text ->
+                val posted = withContext(Dispatchers.IO) {
+                    AniListClient.postTextActivity(text, anilistToken)
+                }
+                onActivityPosted(posted)
+            }
+        )
+    }
+
+    richReplyTarget?.let { targetAct ->
+        AniListPostComposerDialog(
+            title = "Reply to ${targetAct.userName}",
+            submitLabel = "REPLY",
+            placeholder = "Write a formatted AniList reply…",
+            initialText = draftsByActivity[targetAct.id].orEmpty(),
+            viewerName = user?.name,
+            viewerAvatar = user?.avatarUrl,
+            onDismiss = { richReplyTarget = null },
+            onSubmit = { text ->
+                val created = withContext(Dispatchers.IO) {
+                    AniListClient.postActivityReply(targetAct.id, text, anilistToken)
+                }
+                val existing = repliesByActivity[targetAct.id].orEmpty()
+                repliesByActivity[targetAct.id] = (existing + created).distinctBy { it.id }
+                draftsByActivity.remove(targetAct.id)
+                expandedReplyActivityId = targetAct.id
+            }
+        )
+    }
+
+    deletePostCandidate?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletePostCandidate = null },
+            containerColor = CrunchySurface,
+            title = {
+                Text("Delete Post?", color = Color.White, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text("This will permanently delete your AniList status post.", color = MaruTextMuted)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val removing = target
+                        deletePostCandidate = null
+                        scope.launch {
+                            try {
+                                val deleted = withContext(Dispatchers.IO) {
+                                    AniListClient.deleteActivity(removing.id, anilistToken)
+                                }
+                                if (deleted) {
+                                    onActivityDeleted(removing.id)
+                                } else {
+                                    Toast.makeText(context, "Could not delete post.", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Could not delete post.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                ) {
+                    Text("Delete", color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletePostCandidate = null }) {
+                    Text("Keep", color = Color.White)
+                }
+            }
+        )
     }
 }
 

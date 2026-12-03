@@ -169,4 +169,38 @@ class SnippetRangeTest {
         assertNull(parseSnippetConfigJson(""))
         assertNull(parseSnippetConfigJson("not-json"))
     }
+
+    @Test
+    fun selectPreferredClipAudioCandidateSelectsDubTrackOnDualAudioEpisode() {
+        val candidates = listOf(
+            ClipAudioTrackCandidate(groupIndex = 1, trackIndex = 0, flatAudioIndex = 0, id = "2", language = "jpn", label = "Japanese"),
+            ClipAudioTrackCandidate(groupIndex = 2, trackIndex = 0, flatAudioIndex = 1, id = "3", language = "eng", label = "English")
+        )
+
+        val dubByModeOnly = selectPreferredClipAudioCandidate(
+            candidates = candidates,
+            selection = ClipAudioSelection(preferredAudioMode = "DUB")
+        )
+        assertEquals(2, dubByModeOnly?.groupIndex)
+        assertEquals("eng", dubByModeOnly?.language)
+
+        val dubByActiveTrack = selectPreferredClipAudioCandidate(
+            candidates = candidates,
+            selection = ClipAudioSelection(
+                preferredAudioMode = "SUB",
+                selectedTrackId = "3",
+                selectedLanguage = "en",
+                selectedLabel = "English",
+                selectedAudioIndex = 1
+            )
+        )
+        assertEquals(2, dubByActiveTrack?.groupIndex)
+
+        val subByModeOnly = selectPreferredClipAudioCandidate(
+            candidates = candidates,
+            selection = ClipAudioSelection(preferredAudioMode = "SUB")
+        )
+        assertEquals(1, subByModeOnly?.groupIndex)
+        assertEquals("jpn", subByModeOnly?.language)
+    }
 }

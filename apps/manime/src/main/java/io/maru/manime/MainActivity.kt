@@ -138,12 +138,14 @@ private sealed interface ScreenRoute {
     data class Tab(val screen: NavigationScreen) : ScreenRoute
     data class Anime(val media: AnimeMedia, val id: Int) : ScreenRoute
     data class User(val username: String, val id: Int) : ScreenRoute
+    data class Social(val id: Int) : ScreenRoute
 
     val stateKey: String
         get() = when (this) {
             is Tab -> screen.name
             is Anime -> "anime_$id"
             is User -> "user_$id"
+            is Social -> "social_$id"
         }
 
     val depth: Int
@@ -151,6 +153,7 @@ private sealed interface ScreenRoute {
             is Tab -> 0
             is Anime -> 1 + id
             is User -> 1 + id
+            is Social -> 1 + id
         }
 }
 
@@ -187,6 +190,7 @@ fun AppNavigation(
     val playbackSpeed by prefs.playbackSpeed.collectAsStateWithLifecycle(initialValue = 1.0f)
     val allowCellularDownload by prefs.allowCellularDownload.collectAsStateWithLifecycle(initialValue = false)
     val seedDownloadOnWifi by prefs.seedDownloadOnWifi.collectAsStateWithLifecycle(initialValue = false)
+    val confirmDeleteDownloads by prefs.confirmDeleteDownloads.collectAsStateWithLifecycle(initialValue = true)
     val preferredAudio by prefs.preferredAudio.collectAsStateWithLifecycle(initialValue = "SUB")
     val preferredQuality by prefs.preferredQuality.collectAsStateWithLifecycle(initialValue = "1080p")
     val autoSkipIntro by prefs.autoSkipIntro.collectAsStateWithLifecycle(initialValue = false)
@@ -264,6 +268,11 @@ fun AppNavigation(
     fun openUser(username: String) {
         if ((detailStack.lastOrNull() as? ScreenRoute.User)?.username.equals(username, true)) return
         detailStack = detailStack + ScreenRoute.User(username, nextRouteId++)
+    }
+
+    fun openSocial() {
+        if (detailStack.lastOrNull() is ScreenRoute.Social) return
+        detailStack = detailStack + ScreenRoute.Social(nextRouteId++)
     }
 
     fun closeRoute(route: ScreenRoute) {
@@ -944,6 +953,22 @@ fun AppNavigation(
                                 onUserClick = { if (route == currentRoute) openUser(it) }
                             )
                         }
+                        is ScreenRoute.Social -> screenStateHolder.SaveableStateProvider(route.stateKey) {
+                            AniListSocialScreen(
+                                user = effectiveUser,
+                                anilistToken = anilistToken,
+                                hideNsfwContent = hideNsfwContent,
+                                onBack = { closeRoute(route) },
+                                onAnimeClick = { if (route == currentRoute) openAnime(it) },
+                                onUserClick = { if (route == currentRoute) openUser(it) },
+                                onActivityPosted = { posted ->
+                                    activitiesList = listOf(posted) + activitiesList.filterNot { it.id == posted.id }
+                                },
+                                onActivityDeleted = { deletedId ->
+                                    activitiesList = activitiesList.filterNot { it.id == deletedId }
+                                }
+                            )
+                        }
                         is ScreenRoute.Tab -> screenStateHolder.SaveableStateProvider(route.stateKey) {
                             when (route.screen) {
                                 NavigationScreen.DASHBOARD -> {
@@ -968,8 +993,12 @@ fun AppNavigation(
                                         isActivityLoading = isActivityLoading,
                                         activityLoadFailed = activityLoadFailed,
                                         onLoginClick = { openAuthDialog(clearCookies = false) },
+                                        onOpenSocial = ::openSocial,
                                         onActivityPosted = { posted ->
-                                            activitiesList = listOf(posted) + activitiesList
+                                            activitiesList = listOf(posted) + activitiesList.filterNot { it.id == posted.id }
+                                        },
+                                        onActivityDeleted = { deletedId ->
+                                            activitiesList = activitiesList.filterNot { it.id == deletedId }
                                         },
                                         onRefresh = {
                                             dashboardRefresh++
@@ -1041,6 +1070,8 @@ fun AppNavigation(
                                     onToggleAllowCellularDownload = { scope.launch { prefs.setAllowCellularDownload(it) } },
                                     seedDownloadOnWifi = seedDownloadOnWifi,
                                     onToggleSeedDownloadOnWifi = { scope.launch { prefs.setSeedDownloadOnWifi(it) } },
+                                    confirmDeleteDownloads = confirmDeleteDownloads,
+                                    onToggleConfirmDeleteDownloads = { scope.launch { prefs.setConfirmDeleteDownloads(it) } },
                                     preferredAudio = preferredAudio,
                                     onSelectPreferredAudio = { scope.launch { prefs.setPreferredAudio(it) } },
                                     preferredQuality = preferredQuality,

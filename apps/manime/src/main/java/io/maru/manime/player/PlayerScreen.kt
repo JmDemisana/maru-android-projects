@@ -1163,6 +1163,7 @@ private fun EpisodePlayerScreen(
         liveCueRecorder.flush(exoPlayer.currentPosition.coerceAtLeast(0L))
         val (extSubUrl, extSubHeaders) = resolveActiveExternalSubtitle()
         val recordedCues = liveCueRecorder.snapshot()
+        val audioSelection = captureCurrentClipAudioSelection(exoPlayer.currentTracks, activeAudioMode)
         snippetExportJob?.cancel()
         snippetExportJob = scope.launch {
             try {
@@ -1173,6 +1174,7 @@ private fun EpisodePlayerScreen(
                     animeTitle = media.title,
                     episodeNum = episodeNum,
                     range = snippetRange,
+                    audioSelection = audioSelection,
                     burnSubtitles = snippetBurnSubtitles,
                     externalSubtitleUrl = extSubUrl,
                     externalSubtitleHeaders = extSubHeaders,
@@ -2475,6 +2477,31 @@ private fun applyPreferredAudioTrack(exoPlayer: ExoPlayer, preferredAudioMode: S
         .setOverrideForType(override)
         .build()
     return true
+}
+
+@OptIn(UnstableApi::class)
+private fun captureCurrentClipAudioSelection(
+    tracks: Tracks,
+    preferredAudioMode: String
+): ClipAudioSelection {
+    var flatAudioIdx = 0
+    for (group in tracks.groups) {
+        if (group.type != C.TRACK_TYPE_AUDIO) continue
+        for (i in 0 until group.length) {
+            if (group.isTrackSelected(i)) {
+                val fmt = group.getTrackFormat(i)
+                return ClipAudioSelection(
+                    preferredAudioMode = preferredAudioMode,
+                    selectedTrackId = fmt.id,
+                    selectedLanguage = fmt.language,
+                    selectedLabel = fmt.label,
+                    selectedAudioIndex = flatAudioIdx
+                )
+            }
+            flatAudioIdx++
+        }
+    }
+    return ClipAudioSelection(preferredAudioMode = preferredAudioMode)
 }
 
 @OptIn(UnstableApi::class)
