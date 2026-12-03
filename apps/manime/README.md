@@ -4,6 +4,14 @@ Nanami Anime is an Android anime player and AniList companion.
 
 [Download the latest stable APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-latest/nanami-anime-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-rotator/nanami-anime-rotator.apk)
 
+## What's new in 2.1.5
+
+- **Dubbed audio fix for Clip Studio exports.** Exporting clips from dual-audio episodes now locks onto your active English Dub (or selected) audio track instead of falling back to track 0 Japanese.
+- **Dedicated AniList Social feed, AniList Markdown & Facebook-style Create Post UI.** Browse **Following** or **Global** feeds with **All / Posts / Watch Activity** filters, like replies, delete your own posts, and compose posts or replies in a clean full-screen Create Post UI with a live Preview toggle, formatting toolbar, and 1-tap multi-photo/GIF uploads (up to 4 images or animated GIFs per post).
+- **Full AniList Markdown, live animated GIFs & zoomable photo viewer.** Posts and replies now render centered blocks (`~~~`), tap-to-reveal spoilers (`~!...!~`), images (`img220(...)`, `![alt](url)`, linked images), YouTube/WebM embeds, quotes, code, clickable links, and clickable `@mentions`, with full animated GIF/WebP playback (`coil-gif`) and an in-app pinch-to-zoom lightbox.
+- **Download delete confirmation setting.** Added **Settings → Downloads → Confirm Before Deleting Downloads** (on by default) so you can choose between a safety confirmation dialog or instant 1-tap deletion.
+- **Smarter AniList search errors & cellular diagnostics fix.** Search now retries transient `429`/`5xx` blips, uses a gentler typing debounce, and shows clear failure reasons (slow network timeout, live AniList rate-limit countdown auto-retry, offline status, or no matching anime). Diagnostics now checks the rate-limit-free channel `update.json` feed instead of `api.github.com`.
+
 ## What's new in 2.1.4
 
 - **Expanded Home catalog & batched AniList loading.** Added a 12-pill Home category and genre filter bar (`All`, `TV Series`, `Movies`, `Simulcasts`, `Top Rated`, `Action`, `Romance`, `Slice of Life`, `Fantasy`, `Comedy`, `Sci-Fi`, `Music & Idols`, plus `Surprise Me`), personalized `Recommended For You`, 11 curated discovery shelves with paginated `Explore All` drilldowns, and batched GraphQL shelf queries to stay gentle on AniList rate limits.
