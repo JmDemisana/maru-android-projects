@@ -129,8 +129,8 @@ internal object NanamiDiagnostics {
                 }
                 if (encoder) "PASS: H.264 encoder present; file export untested" else "FAIL: no H.264 encoder"
             },
-            Check("Stable update feed", 25_000L) {
-                NanamiUpdater.latestStable()?.let { "PASS: ${it.version} (${it.code})" } ?: "SKIP: no update metadata published"
+            Check(if (NanamiUpdater.isRotatorChannel(context)) "Rotator update feed" else "Stable update feed", 25_000L) {
+                NanamiUpdater.checkUpdate(context)?.let { "PASS: ${it.version} (${it.code})" } ?: "SKIP: no update metadata published"
             }
         )
 

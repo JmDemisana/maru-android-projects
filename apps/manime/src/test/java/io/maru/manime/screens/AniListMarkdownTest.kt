@@ -14,7 +14,7 @@ class AniListMarkdownTest {
             img220(https://cdn.example.com/shizuku.jpg)
             ~~~
 
-            ~!Aoi Kiriya wins the stage!~
+            ~!Aoi Kiriya wins the stage!!~
 
             youtube(https://youtu.be/dQw4w9WgXcQ)
         """.trimIndent()
