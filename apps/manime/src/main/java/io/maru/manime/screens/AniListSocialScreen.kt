@@ -1527,6 +1527,19 @@ fun AniListSocialScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                    if (user != null) {
+                        OutlinedButton(
+                            onClick = { onUserClick(user.name) },
+                            border = BorderStroke(1.dp, CrunchyBorder),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Default.People, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("PROFILE", color = CrunchyOrange, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                        }
+                    }
                     if (anilistToken.isNotBlank()) {
                         Button(
                             onClick = { showPostComposer = true },
