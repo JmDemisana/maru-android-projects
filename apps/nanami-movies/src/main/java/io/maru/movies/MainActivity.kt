@@ -57,6 +57,7 @@ import io.maru.manime.cast.DownloadedNowCastingBar
 import io.maru.manime.cast.NanamiCastUiTheme
 import io.maru.manime.cast.rememberNanamiDownloadedCastController
 import io.maru.manime.disguise.AppDisguiseManager
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.player.LocalNanamiPipController
 import io.maru.manime.player.NanamiPipController
 import io.maru.manime.tv.NanamiDeviceFormFactor
@@ -904,6 +905,8 @@ private fun MoviesApp(
                     }
                 },
             ) { paddingValues ->
+            val miniplayerScrollPadding = if (!isTv && playback != null && isPlayerMinimized) 88.dp else 0.dp
+            CompositionLocalProvider(LocalNanamiMiniplayerBottomPadding provides miniplayerScrollPadding) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1078,6 +1081,7 @@ private fun MoviesApp(
                         }
                     }
                 }
+            }
             }
             }
         }

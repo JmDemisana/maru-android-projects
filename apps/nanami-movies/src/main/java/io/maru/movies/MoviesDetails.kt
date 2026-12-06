@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
@@ -283,12 +284,13 @@ internal fun MovieDetails(
     val isListed = effectiveStatus != null || saved
     val activeListLabel = effectiveStatus?.label ?: "My List"
 
+    val miniBottom = LocalNanamiMiniplayerBottomPadding.current
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(NetflixBlack),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 36.dp),
+        contentPadding = PaddingValues(bottom = 36.dp + miniBottom),
     ) {
         // 1. Crisp 1080p Edge-to-Edge Backdrop + Poster & Title Header (Matching Nanami Anime's clean polish!)
         item(key = "detail_hero") {

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.disguise.AppDisguiseManager
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.nanamiFocusHighlight
@@ -100,13 +101,14 @@ internal fun MoviesSettings(
     val savedBytes = remember(completedDownloads) { completedDownloads.sumOf { it.progress?.total ?: 0L } }
     val isLoggedIn = account != null
 
+    val miniBottom = LocalNanamiMiniplayerBottomPadding.current
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .wrapContentWidth(Alignment.CenterHorizontally)
             .widthIn(max = 720.dp)
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 16.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp + miniBottom),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // 1. SIMKL Accounts & Sync (Exact parity with Nanami Anime's AniList card!)

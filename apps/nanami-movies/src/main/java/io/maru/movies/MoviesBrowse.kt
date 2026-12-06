@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
@@ -351,9 +353,10 @@ internal fun MoviesHomeScreen(
             .fillMaxSize()
             .background(NetflixBlack),
     ) {
+        val miniBottom = LocalNanamiMiniplayerBottomPadding.current
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 36.dp),
+            contentPadding = PaddingValues(bottom = 36.dp + miniBottom),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             // 0. Sleek Netflix Category Pills
@@ -1332,10 +1335,11 @@ private fun MoviesDownloadsVaultTab(
         )
     }
 
+    val miniBottom = LocalNanamiMiniplayerBottomPadding.current
     LazyVerticalGrid(
         columns = GridCells.Adaptive(posterMinSize),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = PagePadding, vertical = 12.dp),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 12.dp, bottom = 12.dp + miniBottom),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -1691,10 +1695,11 @@ internal fun MoviesSearchScreen(
             ) { showingBrowseHub ->
                 if (showingBrowseHub) {
                     val visibleBrowse = browseItems.visible(hideMature)
+                    val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(posterMinSize),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp + miniBottom),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -1942,10 +1947,18 @@ private fun PosterGrid(
 ) {
     val formFactor = rememberDeviceFormFactor()
     val gridMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 124.dp else 156.dp
+    val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+    val layoutDirection = LocalLayoutDirection.current
+    val effectivePadding = PaddingValues(
+        start = contentPadding.calculateStartPadding(layoutDirection),
+        top = contentPadding.calculateTopPadding(),
+        end = contentPadding.calculateEndPadding(layoutDirection),
+        bottom = contentPadding.calculateBottomPadding() + miniBottom,
+    )
     LazyVerticalGrid(
         columns = GridCells.Adaptive(gridMinSize),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = contentPadding,
+        contentPadding = effectivePadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
