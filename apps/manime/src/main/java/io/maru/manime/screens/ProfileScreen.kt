@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.extensions.CrunchyrollStreamEngine
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.player.PlayerScreen
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.OfflineVault
@@ -627,12 +628,13 @@ fun ProfileScreen(
                         )
                     }
 
+                    val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(posterMinSize),
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
+                        contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp + miniBottom),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
@@ -857,12 +859,13 @@ fun ProfileScreen(
                             }
                         }
 
+                        val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(posterMinSize),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 16.dp),
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp + miniBottom),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {

@@ -1,5 +1,7 @@
 package io.maru.manime.screens
 
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -115,7 +117,7 @@ private fun CloudstreamTab(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = 24.dp + LocalNanamiMiniplayerBottomPadding.current)
     ) {
         item(key = "add_repo_card") {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -374,7 +376,7 @@ private fun StremioTab(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = 24.dp + LocalNanamiMiniplayerBottomPadding.current)
     ) {
         item(key = "add_stremio_card") {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -490,7 +492,7 @@ private fun AniyomiTab(installed: List<AniyomiExtensionInfo>) {
             .fillMaxSize()
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 32.dp)
+        contentPadding = PaddingValues(bottom = 32.dp + LocalNanamiMiniplayerBottomPadding.current)
     ) {
         item(key = "aniyomi_header") {
             GlassCard(modifier = Modifier.fillMaxWidth()) {

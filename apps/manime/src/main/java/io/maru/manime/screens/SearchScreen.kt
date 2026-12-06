@@ -1,5 +1,7 @@
 package io.maru.manime.screens
 
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
@@ -283,11 +285,12 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxSize()
             ) { showingBrowseHub ->
                 if (showingBrowseHub) {
+                    val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                     // ==================== EMBEDDED BROWSE HUB WHEN NOTHING IS SEARCHED ====================
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(posterMinSize),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp + miniBottom),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
@@ -470,7 +473,7 @@ fun SearchScreen(
                         searchUsers && userResults.isEmpty() -> SearchMessage("No AniList users matched your search.")
                         searchUsers -> LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp + LocalNanamiMiniplayerBottomPadding.current),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(userResults, key = { it.id }) { user ->
@@ -488,7 +491,7 @@ fun SearchScreen(
                         else -> LazyVerticalGrid(
                             columns = GridCells.Adaptive(posterMinSize),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp + LocalNanamiMiniplayerBottomPadding.current),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {

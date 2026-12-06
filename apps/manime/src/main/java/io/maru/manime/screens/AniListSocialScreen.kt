@@ -1,5 +1,7 @@
 package io.maru.manime.screens
 
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -1620,9 +1622,10 @@ fun AniListSocialScreen(
             }
         }
 
+        val miniBottom = LocalNanamiMiniplayerBottomPadding.current
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + miniBottom),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Dedicated Composer Prompt Card

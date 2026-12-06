@@ -1,5 +1,7 @@
 package io.maru.manime.screens
 
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -432,9 +434,10 @@ fun DashboardScreen(
             .fillMaxSize()
             .background(CrunchyBgBlack)
     ) {
+        val miniBottom = LocalNanamiMiniplayerBottomPadding.current
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 36.dp),
+            contentPadding = PaddingValues(bottom = 36.dp + miniBottom),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             // -1. Sleek Home Category & Genre Filter Bar (Parity with Nanami Movies!)
@@ -977,10 +980,11 @@ private fun AnimeHomeCollectionScreen(
                 }
             }
             else -> {
+                val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(gridMinSize),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp + miniBottom),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {

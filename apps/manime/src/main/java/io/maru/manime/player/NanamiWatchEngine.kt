@@ -63,6 +63,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
+ * Extra bottom scroll clearance provided whenever the floating YouTube-style miniplayer is docked,
+ * so scrollable tabs and detail screens can always scroll their final items cleanly above the miniplayer.
+ */
+val LocalNanamiMiniplayerBottomPadding = compositionLocalOf { 0.dp }
+
+/**
  * Shared Activity-level Picture-in-Picture controller for Nanami Anime & Nanami Movies.
  * Enables seamless YouTube-style auto-PiP when the user goes Home (both Android 12+
  * setAutoEnterEnabled and onUserLeaveHint fallback), complete with Play/Pause and +/-10s

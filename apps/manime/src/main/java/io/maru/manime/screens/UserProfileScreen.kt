@@ -1,5 +1,7 @@
 ﻿package io.maru.manime.screens
 
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -393,7 +395,7 @@ fun UserProfileScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 14.dp),
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp + LocalNanamiMiniplayerBottomPadding.current),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
@@ -434,7 +436,7 @@ fun UserProfileScreen(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalNanamiMiniplayerBottomPadding.current),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(people, key = { it.id }) { userItem ->

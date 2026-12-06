@@ -1,5 +1,7 @@
 ﻿package io.maru.manime.screens
 
+import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -860,11 +862,12 @@ fun AnimeDetailScreen(
             .background(CrunchyBgBlack)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
     ) {
+        val miniBottom = LocalNanamiMiniplayerBottomPadding.current
         // Keep LazyColumn mounted underneath overlays so scroll position never resets!
         LazyColumn(
             state = detailScroll,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 44.dp)
+            contentPadding = PaddingValues(bottom = 44.dp + miniBottom)
         ) {
             // 1. Hero Banner + Wrapped Title + Crunchyroll Content Advisory
             item(key = "header") {
