@@ -129,27 +129,13 @@ internal object MoviesDownloadVault {
         }
     }
 
-    fun completedFile(context: Context, title: MovieTitle, episode: MovieEpisode?): File? {
-        val direct = items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
+    fun completedFile(context: Context, title: MovieTitle, episode: MovieEpisode?): File? =
+        items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
             ?.let { completedFile(context, it) }
-        if (direct != null || episode == null) return direct
-        return items.value.firstOrNull { row ->
-            row.state == MovieDownloadState.COMPLETE &&
-                row.title.imdbId == title.imdbId &&
-                row.episode?.season == episode.season &&
-                episode.episode in row.coveredEpisodes
-        }?.let { completedFile(context, it) }
-    }
 
     fun downloadCoverage(title: MovieTitle, episode: MovieEpisode?): MultiEpisodeCoverage? {
         if (episode == null) return null
         val row = items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
-            ?: items.value.firstOrNull { candidate ->
-                candidate.state == MovieDownloadState.COMPLETE &&
-                    candidate.title.imdbId == title.imdbId &&
-                    candidate.episode?.season == episode.season &&
-                    episode.episode in candidate.coveredEpisodes
-            }
             ?: return null
         val covered = row.coveredEpisodes.distinct()
         if (covered.size < 2) return null
@@ -354,13 +340,14 @@ internal object MoviesDownloadVault {
             if (!linked) Files.move(source.toPath(), destination.toPath(),
                 StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             try {
-                val redundantQueuedKeys = if (coveredList.size >= 2 && item.episode != null) {
+                val coveredFileSlots = coverage?.takeIf { it.isMultiEpisode }?.fileEpisodes.orEmpty()
+                val redundantQueuedKeys = if (coveredFileSlots.size >= 2 && item.episode != null) {
                     entries.value.filter { sibling ->
                         sibling.key != item.key &&
                             sibling.state == MovieDownloadState.QUEUED &&
                             sibling.title.imdbId == item.title.imdbId &&
                             sibling.episode?.season == item.episode.season &&
-                            sibling.episode.episode in coveredList
+                            sibling.episode.episode in coveredFileSlots
                     }.mapTo(mutableSetOf()) { it.key }
                 } else emptySet()
                 val updated = entries.value

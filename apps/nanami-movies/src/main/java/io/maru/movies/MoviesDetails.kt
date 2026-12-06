@@ -208,19 +208,18 @@ internal fun MovieDetails(
         )
     val downloadableEpisodes = episodeGroups.mapNotNull { group ->
         val anchor = group.playEpisode
+        val anchorKey = downloadKey(title.imdbId, anchor)
         val anyAvailable = group.episodes.any { it.available } || anchor.available
         val allWatched = group.episodes.all { progressFor(it)?.completed == true }
-        val groupDownloaded = isDownloaded(title, anchor) || group.episodes.any { isDownloaded(title, it) }
-        val groupActive = downloadKey(title.imdbId, anchor) in activeDownloadKeys ||
-            group.episodes.any { downloadKey(title.imdbId, it) in activeDownloadKeys }
+        val groupDownloaded = isDownloaded(title, anchor)
+        val groupActive = anchorKey in activeDownloadKeys
         if (anyAvailable && !groupDownloaded && !groupActive && !allWatched) anchor else null
     }
     val activeUnwatchedDownloads = episodeGroups.count { group ->
         val anchor = group.playEpisode
+        val anchorKey = downloadKey(title.imdbId, anchor)
         val allWatched = group.episodes.all { progressFor(it)?.completed == true }
-        val groupActive = downloadKey(title.imdbId, anchor) in activeDownloadKeys ||
-            group.episodes.any { downloadKey(title.imdbId, it) in activeDownloadKeys }
-        groupActive && !allWatched
+        (anchorKey in activeDownloadKeys) && !allWatched
     }
 
     val activeTab = when {
@@ -245,7 +244,7 @@ internal fun MovieDetails(
             title = { Text("Delete Download?", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    target.episode?.let { "${target.title.title} • S${it.season}:E${it.episode} ${it.title}" } ?: target.title.title,
+                    target.episode?.let { "${target.title.title} • ${target.label}" } ?: target.title.title,
                     color = NetflixTextMuted,
                 )
             },
@@ -848,15 +847,8 @@ internal fun MovieDetails(
             items(episodeGroups, key = EpisodeCardGroup::id) { group ->
                 val anchor = group.playEpisode
                 val anchorKey = downloadKey(title.imdbId, anchor)
-                val groupEpNums = group.episodes.map { it.episode }.toSet()
                 val epDownload = titleDownloads.firstOrNull { it.key == anchorKey }
-                    ?: titleDownloads.firstOrNull { row ->
-                        row.episode?.season == anchor.season && (
-                            row.episode.episode in groupEpNums ||
-                                row.coveredEpisodes.any { it in groupEpNums }
-                            )
-                    }
-                val epDownloaded = isDownloaded(title, anchor) || group.episodes.any { isDownloaded(title, it) }
+                val epDownloaded = isDownloaded(title, anchor)
                 val groupProgress = progressFor(anchor)
                     ?: group.episodes.firstNotNullOfOrNull { progressFor(it) }
                 val groupWatched = group.episodes.all { progressFor(it)?.completed == true }
