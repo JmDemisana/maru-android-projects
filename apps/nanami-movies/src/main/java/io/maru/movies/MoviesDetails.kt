@@ -8,12 +8,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -35,7 +38,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -189,6 +194,33 @@ internal fun MovieDetails(
             context = context,
             onUpdate = { updated -> episodeGroups = updated },
         )
+    }
+
+    val hasCombinedSets = remember(episodeGroups) { episodeGroups.any { it.isCombined } }
+    val heroPlayTarget = remember(title.kind, resume, resumeEpisode, firstEpisode, episodeGroups, hasCombinedSets) {
+        if (title.kind != MovieKind.SERIES || !hasCombinedSets || episodeGroups.isEmpty()) {
+            firstEpisode
+        } else if (resume != null && resumeEpisode != null) {
+            val idx = episodeGroups.indexOfFirst { g ->
+                g.playEpisode.id == resumeEpisode.id || g.episodes.any { it.id == resumeEpisode.id }
+            }
+            if (idx >= 0) episodeGroups[idx].playEpisode else resumeEpisode
+        } else {
+            val nextIdx = episodeGroups.indexOfFirst { g ->
+                (g.episodes.any { it.available } || g.playEpisode.available || isDownloaded(title, g.playEpisode)) &&
+                    !g.episodes.all { progressFor(it)?.completed == true }
+            }
+            (if (nextIdx >= 0) episodeGroups[nextIdx] else episodeGroups.first()).playEpisode
+        }
+    }
+    val heroSetNumber = remember(heroPlayTarget, episodeGroups, hasCombinedSets) {
+        if (!hasCombinedSets || heroPlayTarget == null) null
+        else {
+            val idx = episodeGroups.indexOfFirst { g ->
+                g.playEpisode.id == heroPlayTarget.id || g.episodes.any { it.id == heroPlayTarget.id }
+            }
+            if (idx >= 0) idx + 1 else null
+        }
     }
 
     val activeDownloadKeys = remember(titleDownloads) {
@@ -442,7 +474,7 @@ internal fun MovieDetails(
                 // Signature Netflix Stacked Full-Width Play + Download Buttons (Downloads hidden on TV)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { onPlay(title, firstEpisode) },
+                        onClick = { onPlay(title, heroPlayTarget) },
                         enabled = canPlay,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -461,8 +493,12 @@ internal fun MovieDetails(
                         Text(
                             text = when {
                                 details == null && !canPlay -> "Loading…"
+                                resume != null && resumeEpisode != null && heroSetNumber != null ->
+                                    if (seasons.size > 1 && resumeEpisode.season != activeSeason) "Resume S${resumeEpisode.season} Set $heroSetNumber"
+                                    else "Resume Set $heroSetNumber"
                                 resume != null && resumeEpisode != null -> "Resume S${resumeEpisode.season}:E${resumeEpisode.episode}"
                                 resume != null -> "Resume"
+                                heroPlayTarget != null && heroSetNumber != null -> "Play Set $heroSetNumber"
                                 firstEpisode != null -> "Play S${firstEpisode.season}:E${firstEpisode.episode}"
                                 else -> "Play"
                             },
@@ -844,7 +880,7 @@ internal fun MovieDetails(
                 }
             }
 
-            items(episodeGroups, key = EpisodeCardGroup::id) { group ->
+            itemsIndexed(episodeGroups, key = { _, g -> g.id }) { idx, group ->
                 val anchor = group.playEpisode
                 val anchorKey = downloadKey(title.imdbId, anchor)
                 val epDownload = titleDownloads.firstOrNull { it.key == anchorKey }
@@ -856,6 +892,7 @@ internal fun MovieDetails(
                     MovieEpisodeCard(
                         title = title,
                         group = group,
+                        setNumber = idx + 1,
                         progress = groupProgress,
                         allWatched = groupWatched,
                         downloaded = epDownloaded,
@@ -982,10 +1019,12 @@ private fun DetailCredits(label: String, names: List<String>) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MovieEpisodeCard(
     title: MovieTitle,
     group: EpisodeCardGroup,
+    setNumber: Int,
     progress: WatchProgress?,
     allWatched: Boolean,
     downloaded: Boolean,
@@ -999,7 +1038,6 @@ private fun MovieEpisodeCard(
     onRetryDownload: (() -> Unit)? = null,
     onWatched: ((Boolean) -> Unit)?,
 ) {
-    var menu by remember { mutableStateOf(false) }
     val episode = group.playEpisode
     val cardEpisodes = group.episodes.ifEmpty { listOf(episode) }
     val isCombined = cardEpisodes.size >= 2
@@ -1009,6 +1047,7 @@ private fun MovieEpisodeCard(
     val canMark = onWatched != null && canPlay
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val hasPillAction = downloaded || (downloadEntry?.isActive == true && onCancelDownload != null) ||
         (downloadEntry?.state == MovieDownloadState.FAILED && onRetryDownload != null) || canDownload
     val showCastPill = downloaded && onCast != null
@@ -1021,6 +1060,16 @@ private fun MovieEpisodeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .combinedClickable(
+                    enabled = canPlay || canMark,
+                    onClick = { if (canPlay) onPlay() },
+                    onLongClick = if (canMark) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onWatched?.invoke(!watched)
+                        }
+                    } else null,
+                )
                 .padding(11.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
@@ -1034,8 +1083,7 @@ private fun MovieEpisodeCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(6.dp))
-                            .pressableClick(enabled = canPlay, onClick = onPlay),
+                            .clip(RoundedCornerShape(6.dp)),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         cardEpisodes.forEachIndexed { idx, ep ->
@@ -1065,39 +1113,23 @@ private fun MovieEpisodeCard(
                                         fontWeight = FontWeight.ExtraBold,
                                     )
                                 }
-                                if (idx == 0) {
-                                    Box(
+                                if (idx == 0 && watched) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xD8000000),
+                                        border = BorderStroke(1.dp, NetflixMatchGreen),
                                         modifier = Modifier
-                                            .align(Alignment.TopStart)
+                                            .align(Alignment.TopEnd)
                                             .padding(4.dp)
-                                            .background(NetflixRed.copy(alpha = 0.92f), RoundedCornerShape(4.dp))
-                                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                            .size(20.dp),
                                     ) {
-                                        Text(
-                                            text = "${cardEpisodes.size}-in-1",
-                                            color = Color.White,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Black,
-                                        )
-                                    }
-                                    if (watched) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color(0xD8000000),
-                                            border = BorderStroke(1.dp, NetflixMatchGreen),
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(4.dp)
-                                                .size(20.dp),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    Icons.Default.Check,
-                                                    contentDescription = "Watched",
-                                                    tint = NetflixMatchGreen,
-                                                    modifier = Modifier.size(13.dp),
-                                                )
-                                            }
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = "Watched",
+                                                tint = NetflixMatchGreen,
+                                                modifier = Modifier.size(13.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -1121,8 +1153,7 @@ private fun MovieEpisodeCard(
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(NetflixSurface)
-                            .pressableClick(enabled = canPlay, onClick = onPlay),
+                            .background(NetflixSurface),
                     ) {
                         CrossfadeArtwork(
                             model = episode.thumbnail ?: title.backdrop,
@@ -1289,57 +1320,18 @@ private fun MovieEpisodeCard(
                 }
             }
 
-            // Right Column: Title(s) (+ overflow menu), Full Description(s), Storage & Live Download Bar
+            // Right Column: Title(s), Full Description(s), Storage & Live Download Bar (long-press card to mark watched!)
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .pressableClick(enabled = canPlay, onClick = onPlay),
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (isCombined) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = group.coverage?.cardEpisodesBadge()
-                                ?: "${cardEpisodes.size}-in-1 · ${cardEpisodes.joinToString(" + ") { "E${it.episode}" }}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = NetflixRed,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (canMark) {
-                            Box {
-                                IconButton(
-                                    onClick = { menu = true },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "Episode options",
-                                        tint = NetflixTextMuted,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = menu,
-                                    onDismissRequest = { menu = false },
-                                    containerColor = NetflixSurface,
-                                ) {
-                                    val markLabel = if (cardEpisodes.size == 2) {
-                                        if (watched) "Mark Both Unwatched" else "Mark Both Watched"
-                                    } else {
-                                        if (watched) "Mark All Unwatched" else "Mark All Watched"
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(markLabel, color = Color.White) },
-                                        onClick = { menu = false; onWatched?.invoke(!watched) },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = "Set $setNumber (${cardEpisodes.joinToString(", ") { "E${it.episode}" }})",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = NetflixRed,
+                    )
 
                     cardEpisodes.forEachIndexed { idx, ep ->
                         if (idx > 0) {
@@ -1366,44 +1358,13 @@ private fun MovieEpisodeCard(
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Text(
-                            text = "${episode.episode}. ${episode.title}",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            lineHeight = 18.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (canMark) {
-                            Box {
-                                IconButton(
-                                    onClick = { menu = true },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "Episode options",
-                                        tint = NetflixTextMuted,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = menu,
-                                    onDismissRequest = { menu = false },
-                                    containerColor = NetflixSurface,
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (watched) "Mark Unwatched" else "Mark Watched", color = Color.White) },
-                                        onClick = { menu = false; onWatched?.invoke(!watched) },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = "${episode.episode}. ${episode.title}",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        lineHeight = 18.sp,
+                    )
 
                     episode.overview?.takeIf(String::isNotBlank)?.let {
                         Text(

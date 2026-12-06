@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -511,7 +512,8 @@ internal fun MoviesWatchInfoSheet(
                     }
                 }
 
-                items(seasonGroups, key = { "movie_watch_ep_${it.id}" }) { group ->
+                itemsIndexed(seasonGroups, key = { _, g -> "movie_watch_ep_${g.id}" }) { groupIdx, group ->
+                    val setNum = groupIdx + 1
                     val cardEpisodes = group.episodes.ifEmpty { listOf(group.playEpisode) }
                     val isCombined = cardEpisodes.size >= 2
                     val isCurrent = episode != null && (
@@ -599,10 +601,9 @@ internal fun MoviesWatchInfoSheet(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = group.coverage?.cardEpisodesBadge()
-                                                ?: "${cardEpisodes.size}-in-1 · ${cardEpisodes.joinToString(" + ") { "E${it.episode}" }}",
+                                            text = "Set $setNum (${cardEpisodes.joinToString(", ") { "E${it.episode}" }})",
                                             color = NetflixRed,
-                                            fontSize = 10.5.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             modifier = Modifier.weight(1f)
                                         )
