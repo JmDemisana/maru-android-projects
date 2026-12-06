@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +74,7 @@ internal fun MoviesWatchInfoSheet(
         }
     }
 
+    val context = LocalContext.current
     val availableEpisodes = remember(hydratedTitle.episodes) {
         hydratedTitle.episodes.filter { it.available }
     }
@@ -85,21 +87,29 @@ internal fun MoviesWatchInfoSheet(
     val seasonEpisodes = remember(availableEpisodes, selectedSeason) {
         availableEpisodes.filter { it.season == selectedSeason }.sortedBy { it.episode }
     }
+    var seasonGroups by remember(hydratedTitle.imdbId, selectedSeason, seasonEpisodes) {
+        val cached = MoviesSeasonPairingResolver.cachedCoverages(hydratedTitle.imdbId, selectedSeason)
+        val offline = MoviesSeasonPairingResolver.offlineCoverages(hydratedTitle, selectedSeason, seasonEpisodes)
+        val merged = LinkedHashMap(offline).apply { if (cached != null) putAll(cached) }
+        mutableStateOf(buildEpisodeCardGroups(seasonEpisodes, merged))
+    }
+    LaunchedEffect(hydratedTitle.imdbId, selectedSeason, seasonEpisodes.size) {
+        if (hydratedTitle.kind != MovieKind.SERIES || seasonEpisodes.size < 2 || selectedSeason <= 0) {
+            seasonGroups = seasonEpisodes.map { EpisodeCardGroup(it, listOf(it), null) }
+            return@LaunchedEffect
+        }
+        MoviesSeasonPairingResolver.resolve(
+            title = hydratedTitle,
+            season = selectedSeason,
+            seasonEpisodes = seasonEpisodes,
+            context = context,
+            onUpdate = { updated -> seasonGroups = updated },
+        )
+    }
 
-    val activePartIdx = multiEpisodeCoverage?.takeIf { it.isMultiEpisode && ui.duration > 0L }
-        ?.activePartIndex(ui.position, ui.duration) ?: 0
-    val activePartEpisodeNum = multiEpisodeCoverage?.takeIf { it.isMultiEpisode && ui.duration > 0L }
-        ?.parts?.getOrNull(activePartIdx)?.episodeNumber
-
-    val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage, activePartIdx, ui.duration > 0L) {
+    val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage) {
         if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
-            if (ui.duration > 0L) {
-                multiEpisodeCoverage.liveNowLabel(ui.position, ui.duration)
-            } else {
-                val seg = multiEpisodeCoverage.segmentLabel?.takeIf(String::isNotBlank)
-                if (seg != null) "${multiEpisodeCoverage.badgeLabel()} · $seg"
-                else multiEpisodeCoverage.badgeLabel()
-            }
+            multiEpisodeCoverage.combinedTitleLabel()
         } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
             if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
@@ -111,22 +121,6 @@ internal fun MoviesWatchInfoSheet(
             ).joinToString(" · ").ifBlank { "Movie" }
         }
     }
-    var dismissedPartPrompt by remember(episode?.id, multiEpisodeCoverage?.episodes) { mutableStateOf(false) }
-    val requestedPartIndex = remember(episode?.episode, multiEpisodeCoverage) {
-        if (episode == null || multiEpisodeCoverage == null || !multiEpisodeCoverage.isMultiEpisode) 0
-        else multiEpisodeCoverage.partIndexOf(episode.episode) ?: 0
-    }
-    val canShowParts = multiEpisodeCoverage != null &&
-        multiEpisodeCoverage.isMultiEpisode &&
-        ui.seekable &&
-        ui.duration >= 10 * 60_000L
-    val targetPartStartMs = if (canShowParts && requestedPartIndex > 0) {
-        partStartPositionMs(ui.duration, requestedPartIndex, multiEpisodeCoverage!!.parts.size)
-    } else 0L
-    val showJumpToPartBanner = canShowParts &&
-        requestedPartIndex > 0 &&
-        !dismissedPartPrompt &&
-        ui.position + 15_000L < targetPartStartMs
 
     val metaSummary = remember(hydratedTitle, sourceBadgeLabel) {
         buildList {
@@ -308,54 +302,6 @@ internal fun MoviesWatchInfoSheet(
                             }
                         }
                     }
-                } else if (showJumpToPartBanner && multiEpisodeCoverage != null) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        color = Color(0xFF15161D),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, NetflixBorder)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${multiEpisodeCoverage.episodes.size}-in-1 Episode (${multiEpisodeCoverage.rangeLabel()})",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "S${episode?.season}:E${episode?.episode} starts around ${formatPartTime(targetPartStartMs)}",
-                                    color = NetflixTextMuted,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    dismissedPartPrompt = true
-                                    onSeek(targetPartStartMs)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
-                                shape = RoundedCornerShape(4.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text("Part ${requestedPartIndex + 1}", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
-                            }
-                            IconButton(
-                                onClick = { dismissedPartPrompt = true },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = NetflixTextMuted, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -398,44 +344,6 @@ internal fun MoviesWatchInfoSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (canShowParts && multiEpisodeCoverage != null) {
-                        val totalParts = multiEpisodeCoverage.parts.size
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            multiEpisodeCoverage.parts.forEachIndexed { idx, part ->
-                                val isActivePart = idx == activePartIdx
-                                val partStart = partStartPositionMs(ui.duration, idx, totalParts)
-                                val partTitle = part.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
-                                val chipLabel = if (partTitle != null) {
-                                    "Part ${part.partNumber}: $partTitle · ${formatPartTime(partStart)}"
-                                } else {
-                                    "Part ${part.partNumber} · E${part.episodeNumber} · ${formatPartTime(partStart)}"
-                                }
-                                Surface(
-                                    onClick = { onSeek(partStart) },
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (isActivePart) NetflixRed.copy(alpha = 0.18f) else NetflixSurface,
-                                    border = BorderStroke(1.dp, if (isActivePart) NetflixRed else NetflixBorder)
-                                ) {
-                                    Text(
-                                        text = chipLabel,
-                                        color = if (isActivePart) Color.White else NetflixTextMuted,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (isActivePart) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -473,7 +381,21 @@ internal fun MoviesWatchInfoSheet(
             }
 
             // Overview, Genres & Cast Card
-            val overview = episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty()
+            val overview = remember(episode, hydratedTitle, multiEpisodeCoverage) {
+                if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
+                    val byNum = hydratedTitle.episodes
+                        .filter { it.season == multiEpisodeCoverage.season }
+                        .associateBy { it.episode }
+                    val combined = multiEpisodeCoverage.episodes.mapNotNull { num ->
+                        val ep = byNum[num] ?: return@mapNotNull null
+                        val desc = ep.overview?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        "${ep.episode}. ${ep.title}: $desc"
+                    }.joinToString("\n\n")
+                    combined.ifBlank { episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty() }
+                } else {
+                    episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty()
+                }
+            }
             if (overview.isNotBlank() || hydratedTitle.genres.isNotEmpty() || hydratedTitle.cast.isNotEmpty()) {
                 item(key = "overview") {
                     Surface(
@@ -555,7 +477,7 @@ internal fun MoviesWatchInfoSheet(
                 item(key = "episodes_header") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Episodes (${seasonEpisodes.size})",
+                            text = "Episodes (${seasonGroups.size})",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -589,43 +511,21 @@ internal fun MoviesWatchInfoSheet(
                     }
                 }
 
-                items(seasonEpisodes, key = { "movie_watch_ep_${it.id}" }) { ep ->
-                    val partInFile = if (multiEpisodeCoverage != null &&
-                        multiEpisodeCoverage.isMultiEpisode &&
-                        ep.season == multiEpisodeCoverage.season
-                    ) {
-                        multiEpisodeCoverage.parts.firstOrNull { it.episodeNumber == ep.episode }
-                    } else null
-                    val isCurrent = if (activePartEpisodeNum != null && multiEpisodeCoverage?.season == ep.season) {
-                        ep.episode == activePartEpisodeNum
-                    } else {
-                        episode?.id == ep.id
-                    }
-                    val isCompanionPart = !isCurrent && partInFile != null
+                items(seasonGroups, key = { "movie_watch_ep_${it.id}" }) { group ->
+                    val cardEpisodes = group.episodes.ifEmpty { listOf(group.playEpisode) }
+                    val isCombined = cardEpisodes.size >= 2
+                    val isCurrent = episode != null && (
+                        group.playEpisode.id == episode.id ||
+                            (multiEpisodeCoverage != null &&
+                                multiEpisodeCoverage.isMultiEpisode &&
+                                group.coverage?.season == multiEpisodeCoverage.season &&
+                                group.coverage.fileEpisodes == multiEpisodeCoverage.fileEpisodes)
+                        )
                     Surface(
-                        onClick = {
-                            when {
-                                isCurrent -> Unit
-                                isCompanionPart && partInFile != null && ui.seekable && ui.duration > 0L && multiEpisodeCoverage != null -> {
-                                    onSeek(partStartPositionMs(ui.duration, partInFile.partNumber - 1, multiEpisodeCoverage.parts.size))
-                                }
-                                else -> onSelectEpisode(ep)
-                            }
-                        },
+                        onClick = { if (!isCurrent) onSelectEpisode(group.playEpisode) },
                         shape = RoundedCornerShape(10.dp),
-                        color = when {
-                            isCurrent -> NetflixRed.copy(alpha = 0.16f)
-                            isCompanionPart -> Color(0xFF171821)
-                            else -> NetflixSurface
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            when {
-                                isCurrent -> NetflixRed
-                                isCompanionPart -> NetflixRed.copy(alpha = 0.42f)
-                                else -> NetflixBorder
-                            }
-                        ),
+                        color = if (isCurrent) NetflixRed.copy(alpha = 0.16f) else NetflixSurface,
+                        border = BorderStroke(1.dp, if (isCurrent) NetflixRed else NetflixBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -633,106 +533,203 @@ internal fun MoviesWatchInfoSheet(
                                 .fillMaxWidth()
                                 .padding(8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = if (isCombined) Alignment.Top else Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(106.dp)
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(NetflixCardBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AsyncImage(
-                                    model = ep.thumbnail ?: hydratedTitle.backdrop ?: hydratedTitle.poster,
-                                    contentDescription = ep.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                            if (isCombined) {
+                                Column(
+                                    modifier = Modifier.width(106.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    cardEpisodes.forEachIndexed { idx, ep ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(16f / 9f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(NetflixCardBg),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            AsyncImage(
+                                                model = ep.thumbnail ?: hydratedTitle.backdrop ?: hydratedTitle.poster,
+                                                contentDescription = ep.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(4.dp)
+                                                    .background(Color(0xCC0A0A0D), RoundedCornerShape(4.dp))
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "E${ep.episode}",
+                                                    color = if (isCurrent) NetflixRed else Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                )
+                                            }
+                                            if (idx == 0 && isCurrent) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = NetflixRed,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "NOW",
+                                                        color = Color.White,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = group.coverage?.cardEpisodesBadge()
+                                                ?: "${cardEpisodes.size}-in-1 · ${cardEpisodes.joinToString(" + ") { "E${it.episode}" }}",
+                                            color = NetflixRed,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isCurrent) {
+                                            Icon(
+                                                imageVector = Icons.Default.GraphicEq,
+                                                contentDescription = "Now playing",
+                                                tint = NetflixRed,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    cardEpisodes.forEachIndexed { idx, ep ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(
+                                                color = NetflixBorder,
+                                                thickness = 0.75.dp,
+                                                modifier = Modifier.padding(vertical = 2.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = if (ep.title.isBlank() || ep.title.equals("Episode ${ep.episode}", true)) {
+                                                "Episode ${ep.episode}"
+                                            } else {
+                                                "${ep.episode}. ${ep.title}"
+                                            },
+                                            color = if (isCurrent) NetflixRed else Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        ep.overview?.takeIf(String::isNotBlank)?.let { desc ->
+                                            Text(
+                                                text = desc,
+                                                color = NetflixTextMuted,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                val ep = cardEpisodes.first()
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(4.dp)
-                                        .background(Color(0xCC0A0A0D), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        .width(106.dp)
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(NetflixCardBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AsyncImage(
+                                        model = ep.thumbnail ?: hydratedTitle.backdrop ?: hydratedTitle.poster,
+                                        contentDescription = ep.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(4.dp)
+                                            .background(Color(0xCC0A0A0D), RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "E${ep.episode}",
+                                            color = if (isCurrent) NetflixRed else Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    if (isCurrent) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = NetflixRed,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "NOW",
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Black,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
-                                        text = "E${ep.episode}",
+                                        text = if (ep.title.isBlank() || ep.title.equals("Episode ${ep.episode}", true)) {
+                                            "Episode ${ep.episode}"
+                                        } else {
+                                            "${ep.episode}. ${ep.title}"
+                                        },
                                         color = if (isCurrent) NetflixRed else Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                                if (isCurrent) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = NetflixRed,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                    ) {
-                                        Text(
-                                            text = "NOW",
-                                            color = Color.White,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Black,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                } else if (isCompanionPart && partInFile != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = Color(0xDD1A1B24),
-                                        border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.65f)),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                    ) {
-                                        Text(
-                                            text = "PART ${partInFile.partNumber}",
-                                            color = Color.White,
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Text(
-                                    text = if (ep.title.isBlank() || ep.title.equals("Episode ${ep.episode}", true)) {
-                                        "Episode ${ep.episode}"
-                                    } else {
-                                        "${ep.episode}. ${ep.title}"
-                                    },
-                                    color = if (isCurrent) NetflixRed else Color.White,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                ep.overview?.takeIf(String::isNotBlank)?.let { desc ->
-                                    Text(
-                                        text = desc,
-                                        color = NetflixTextMuted,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    ep.overview?.takeIf(String::isNotBlank)?.let { desc ->
+                                        Text(
+                                            text = desc,
+                                            color = NetflixTextMuted,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                            }
 
-                            if (isCurrent) {
-                                Icon(
-                                    imageVector = Icons.Default.GraphicEq,
-                                    contentDescription = "Now playing",
-                                    tint = NetflixRed,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                if (isCurrent) {
+                                    Icon(
+                                        imageVector = Icons.Default.GraphicEq,
+                                        contentDescription = "Now playing",
+                                        tint = NetflixRed,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -773,13 +770,4 @@ private fun MovieWatchQuietAction(
             )
         }
     }
-}
-
-private fun formatPartTime(ms: Long): String {
-    val totalSec = (ms / 1_000L).coerceAtLeast(0L)
-    val hrs = totalSec / 3600L
-    val mins = (totalSec % 3600L) / 60L
-    val secs = totalSec % 60L
-    return if (hrs > 0L) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
-    else String.format(Locale.US, "%d:%02d", mins, secs)
 }

@@ -42,7 +42,7 @@ internal data class MovieDownload(
     val key: String get() = downloadKey(title.imdbId, episode)
     val label: String get() = episode?.let { ep ->
         if (coveredEpisodes.size >= 2) {
-            "S${ep.season} E${coveredEpisodes.min()}-E${coveredEpisodes.max()} · ${segmentLabel ?: ep.title}"
+            "S${ep.season} ${coveredEpisodes.joinToString("+") { "E$it" }} · ${segmentLabel ?: ep.title}"
         } else {
             "S${ep.season} E${ep.episode} · ${ep.title}"
         }
@@ -151,7 +151,7 @@ internal object MoviesDownloadVault {
                     episode.episode in candidate.coveredEpisodes
             }
             ?: return null
-        val covered = row.coveredEpisodes.distinct().sorted()
+        val covered = row.coveredEpisodes.distinct()
         if (covered.size < 2) return null
         val sameSeason = title.episodes.filter { it.season == episode.season }
         val byNum = sameSeason.associateBy { it.episode }
@@ -162,9 +162,11 @@ internal object MoviesDownloadVault {
                 title = byNum[epNum]?.title?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", true) },
             )
         }
+        val anchorStart = row.episode?.episode ?: covered.min()
+        val fileEps = (anchorStart until anchorStart + covered.size).toList()
         return MultiEpisodeCoverage(
             season = episode.season,
-            fileEpisodes = covered,
+            fileEpisodes = fileEps,
             parts = parts,
             segmentLabel = row.segmentLabel,
         )
@@ -333,7 +335,7 @@ internal object MoviesDownloadVault {
                 ?: throw MovieDownloadException("This download uses an unsupported video format.")
             val size = source.length()
             if (!source.isFile || size <= 0) throw MovieDownloadException("The downloaded file is incomplete.")
-            val coveredList = coverage?.takeIf { it.isMultiEpisode }?.fileEpisodes?.distinct()?.sorted().orEmpty()
+            val coveredList = coverage?.takeIf { it.isMultiEpisode }?.episodes?.distinct().orEmpty()
             val complete = item.copy(
                 state = MovieDownloadState.COMPLETE,
                 message = null,

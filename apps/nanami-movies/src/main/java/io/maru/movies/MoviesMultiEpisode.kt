@@ -1,7 +1,15 @@
 package io.maru.movies
 
+import android.content.Context
 import io.maru.manime.extensions.StremioStreamResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 internal data class MultiEpisodePart(
     val partNumber: Int,
@@ -20,33 +28,6 @@ internal data class MultiEpisodeCoverage(
     val firstEpisode: Int get() = fileEpisodes.minOrNull() ?: parts.first().episodeNumber
     val lastEpisode: Int get() = fileEpisodes.maxOrNull() ?: parts.last().episodeNumber
 
-    fun partIndexOf(episodeNumber: Int): Int? =
-        parts.indexOfFirst { it.episodeNumber == episodeNumber }.takeIf { it >= 0 }
-            ?: fileEpisodes.indexOf(episodeNumber).takeIf { it >= 0 }
-
-    fun activePartIndex(positionMs: Long, durationMs: Long): Int {
-        if (parts.size <= 1 || durationMs <= 0L) return 0
-        return ((positionMs.coerceAtLeast(0L).toDouble() / durationMs.toDouble()) * parts.size)
-            .toInt()
-            .coerceIn(0, parts.size - 1)
-    }
-
-    fun activePart(positionMs: Long, durationMs: Long): MultiEpisodePart? =
-        parts.getOrNull(activePartIndex(positionMs, durationMs))
-
-    fun completedEpisodesAt(positionMs: Long, durationMs: Long, completionPercent: Int): List<Int> {
-        if (!isMultiEpisode || durationMs <= 0L || positionMs <= 0L) return emptyList()
-        val ratio = completionPercent.coerceIn(10, 100) / 100.0
-        val partCount = parts.size
-        val partLen = durationMs.toDouble() / partCount.toDouble()
-        return parts.mapIndexedNotNull { idx, part ->
-            val partStart = partLen * idx
-            val perPartEnd = partStart + partLen * ratio
-            val requiredPos = if (idx == partCount - 1) minOf(perPartEnd, durationMs.toDouble() * ratio) else perPartEnd
-            if (positionMs.toDouble() >= requiredPos) part.episodeNumber else null
-        }.distinct()
-    }
-
     fun rangeLabel(): String = when {
         fileEpisodes.isEmpty() -> ""
         fileEpisodes.size == 1 -> "S${season}:E${fileEpisodes.first()}"
@@ -55,17 +36,34 @@ internal data class MultiEpisodeCoverage(
 
     fun badgeLabel(): String = "${parts.size}-in-1 · ${rangeLabel()}"
 
-    fun liveNowLabel(positionMs: Long, durationMs: Long): String {
-        val part = activePart(positionMs, durationMs)
-        val partTitle = part?.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
+    fun cardEpisodesBadge(): String {
+        val nums = episodes
+        return if (nums.size >= 2) {
+            "${nums.size}-in-1 · " + nums.joinToString(" + ") { "E$it" }
+        } else {
+            rangeLabel()
+        }
+    }
+
+    fun combinedTitleLabel(): String {
+        val named = parts.mapNotNull { part ->
+            part.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
+        }
         return when {
-            part != null && partTitle != null ->
-                "${parts.size}-in-1 · Part ${part.partNumber}: $partTitle"
-            part != null ->
-                "${parts.size}-in-1 · Part ${part.partNumber} (S${season}:E${part.episodeNumber})"
+            named.size >= 2 -> "${parts.size}-in-1 · ${named.joinToString(" & ")}"
+            !segmentLabel.isNullOrBlank() -> "${parts.size}-in-1 · $segmentLabel"
             else -> badgeLabel()
         }
     }
+}
+
+internal data class EpisodeCardGroup(
+    val playEpisode: MovieEpisode,
+    val episodes: List<MovieEpisode>,
+    val coverage: MultiEpisodeCoverage? = null,
+) {
+    val id: String get() = episodes.joinToString("+") { it.id }
+    val isCombined: Boolean get() = episodes.size >= 2
 }
 
 private val videoExtRegex = Regex("(?i)\\.(mkv|mp4|webm|m4v|avi|ts|mov)$")
@@ -385,10 +383,224 @@ internal fun resolvePreviousEpisodeSkippingCoverage(
     }
 }
 
-internal fun partStartPositionMs(durationMs: Long, partIndex: Int, totalParts: Int): Long {
-    if (durationMs <= 0L || totalParts <= 1 || partIndex <= 0) return 0L
-    val clamped = partIndex.coerceIn(0, totalParts - 1)
-    return (durationMs * clamped) / totalParts
+internal fun detectBestMultiEpisodeCoverage(
+    sources: List<StremioStreamResult>,
+    requestedEpisode: MovieEpisode?,
+    seasonEpisodes: List<MovieEpisode> = emptyList(),
+): MultiEpisodeCoverage? {
+    val top = sources.firstOrNull() ?: return null
+    val topCov = detectMultiEpisodeCoverage(top, requestedEpisode, seasonEpisodes) ?: return null
+    if (!topCov.segmentLabel.isNullOrBlank()) return topCov
+    val enriched = sources.drop(1).take(6).firstNotNullOfOrNull { alt ->
+        val altCov = detectMultiEpisodeCoverage(alt, requestedEpisode, seasonEpisodes)
+        altCov?.takeIf { !it.segmentLabel.isNullOrBlank() && it.fileEpisodes == topCov.fileEpisodes }
+    }
+    return enriched ?: topCov
+}
+
+internal fun buildEpisodeCardGroups(
+    seasonEpisodes: List<MovieEpisode>,
+    anchorCoverages: Map<Int, MultiEpisodeCoverage>,
+): List<EpisodeCardGroup> {
+    if (seasonEpisodes.isEmpty()) return emptyList()
+    val sorted = seasonEpisodes.sortedBy { it.episode }
+    if (anchorCoverages.isEmpty()) {
+        return sorted.map { EpisodeCardGroup(playEpisode = it, episodes = listOf(it), coverage = null) }
+    }
+    val byNum = sorted.associateBy { it.episode }
+    val usedEpisodes = mutableSetOf<Int>()
+    val slotted = mutableListOf<Pair<Int, EpisodeCardGroup>>()
+
+    val orderedCoverages = anchorCoverages.entries
+        .sortedBy { it.key }
+        .map { it.value }
+        .distinctBy { it.fileEpisodes }
+
+    for (cov in orderedCoverages) {
+        if (!cov.isMultiEpisode) continue
+        val anchorEp = cov.fileEpisodes.firstNotNullOfOrNull { byNum[it] } ?: continue
+        val groupEpisodes = cov.episodes
+            .mapNotNull { byNum[it] }
+            .filter { it.episode !in usedEpisodes }
+        if (groupEpisodes.size >= 2) {
+            groupEpisodes.forEach { usedEpisodes.add(it.episode) }
+            slotted.add(
+                cov.firstEpisode to EpisodeCardGroup(
+                    playEpisode = anchorEp,
+                    episodes = groupEpisodes,
+                    coverage = cov,
+                )
+            )
+        }
+    }
+
+    for (ep in sorted) {
+        if (ep.episode !in usedEpisodes) {
+            usedEpisodes.add(ep.episode)
+            slotted.add(ep.episode to EpisodeCardGroup(playEpisode = ep, episodes = listOf(ep), coverage = null))
+        }
+    }
+
+    return slotted.sortedBy { it.first }.map { it.second }
+}
+
+internal object MoviesSeasonPairingResolver {
+    private val cache = ConcurrentHashMap<String, Map<Int, MultiEpisodeCoverage>>()
+
+    private fun cacheKey(imdbId: String, season: Int): String = "$imdbId:$season"
+
+    fun cachedCoverages(imdbId: String, season: Int): Map<Int, MultiEpisodeCoverage>? =
+        cache[cacheKey(imdbId, season)]
+
+    fun cachedCoverageForFile(imdbId: String, season: Int, fileEpisodes: List<Int>): MultiEpisodeCoverage? {
+        val map = cache[cacheKey(imdbId, season)] ?: return null
+        return map.values.firstOrNull { it.fileEpisodes == fileEpisodes }
+            ?: fileEpisodes.firstOrNull()?.let { map[it] }
+    }
+
+    fun offlineCoverages(title: MovieTitle, season: Int, seasonEpisodes: List<MovieEpisode>): Map<Int, MultiEpisodeCoverage> {
+        val result = linkedMapOf<Int, MultiEpisodeCoverage>()
+        for (item in MoviesDownloadVault.items.value) {
+            if (item.title.imdbId != title.imdbId) continue
+            val ep = item.episode ?: continue
+            if (ep.season != season || item.coveredEpisodes.size < 2) continue
+            val cov = MoviesDownloadVault.downloadCoverage(title.copy(episodes = seasonEpisodes), ep) ?: continue
+            result[cov.firstEpisode] = cov
+        }
+        return result
+    }
+
+    suspend fun resolve(
+        title: MovieTitle,
+        season: Int,
+        seasonEpisodes: List<MovieEpisode>,
+        context: Context,
+        onUpdate: (List<EpisodeCardGroup>) -> Unit,
+    ): List<EpisodeCardGroup> {
+        val sorted = seasonEpisodes.filter { it.season == season }.sortedBy { it.episode }
+        if (sorted.size < 2 || season <= 0) {
+            val plain = sorted.map { EpisodeCardGroup(it, listOf(it), null) }
+            onUpdate(plain)
+            return plain
+        }
+
+        val key = cacheKey(title.imdbId, season)
+        val offline = offlineCoverages(title, season, sorted)
+        cache[key]?.let { existing ->
+            val merged = LinkedHashMap(offline).apply { putAll(existing) }
+            val groups = buildEpisodeCardGroups(sorted, merged)
+            onUpdate(groups)
+            return groups
+        }
+
+        val working = LinkedHashMap<Int, MultiEpisodeCoverage>(offline)
+        if (working.isNotEmpty()) {
+            onUpdate(buildEpisodeCardGroups(sorted, working))
+        }
+
+        val firstAvailable = sorted.firstOrNull { it.available } ?: sorted.first()
+        val firstCov = probeEpisode(title, firstAvailable, sorted, context)
+        if (firstCov == null || !firstCov.isMultiEpisode) {
+            if (working.isEmpty()) {
+                cache[key] = emptyMap()
+            }
+            val groups = buildEpisodeCardGroups(sorted, working)
+            onUpdate(groups)
+            return groups
+        }
+
+        working[firstCov.firstEpisode] = firstCov
+        onUpdate(buildEpisodeCardGroups(sorted, working))
+
+        val step = firstCov.fileEpisodes.size.coerceIn(2, 3)
+        val byNum = sorted.associateBy { it.episode }
+        val maxEp = sorted.maxOf { it.episode }
+        val probedNums = mutableSetOf(firstAvailable.episode)
+        val initialAnchors = mutableListOf<MovieEpisode>()
+        var cursor = firstCov.lastEpisode + 1
+        while (cursor <= maxEp) {
+            byNum[cursor]?.takeIf { it.available }?.let { initialAnchors.add(it) }
+            cursor += step
+        }
+
+        val semaphore = Semaphore(4)
+        for (wave in initialAnchors.chunked(4)) {
+            val found = coroutineScope {
+                wave.map { anchor ->
+                    async {
+                        semaphore.withPermit {
+                            anchor.episode to probeEpisode(title, anchor, sorted, context)
+                        }
+                    }
+                }.awaitAll()
+            }
+            var changed = false
+            for ((epNum, cov) in found) {
+                probedNums.add(epNum)
+                if (cov != null && cov.isMultiEpisode) {
+                    val prev = working[cov.firstEpisode]
+                    if (prev == null || (prev.segmentLabel.isNullOrBlank() && !cov.segmentLabel.isNullOrBlank())) {
+                        working[cov.firstEpisode] = cov
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                onUpdate(buildEpisodeCardGroups(sorted, working))
+            }
+        }
+
+        // Catch any offset shifts (e.g., after a single 22-minute special in the middle of a season)
+        val coveredFileSlots = working.values.flatMapTo(mutableSetOf()) { it.fileEpisodes }
+        val uncoveredCandidates = sorted.filter { ep ->
+            ep.available && ep.episode !in coveredFileSlots && ep.episode !in probedNums
+        }.take(16)
+
+        if (uncoveredCandidates.isNotEmpty()) {
+            for (wave in uncoveredCandidates.chunked(4)) {
+                val found = coroutineScope {
+                    wave.map { anchor ->
+                        async {
+                            semaphore.withPermit {
+                                anchor.episode to probeEpisode(title, anchor, sorted, context)
+                            }
+                        }
+                    }.awaitAll()
+                }
+                var changed = false
+                for ((_, cov) in found) {
+                    if (cov != null && cov.isMultiEpisode && cov.firstEpisode !in working) {
+                        working[cov.firstEpisode] = cov
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    onUpdate(buildEpisodeCardGroups(sorted, working))
+                }
+            }
+        }
+
+        cache[key] = working.toMap()
+        val finalGroups = buildEpisodeCardGroups(sorted, working)
+        onUpdate(finalGroups)
+        return finalGroups
+    }
+
+    private suspend fun probeEpisode(
+        title: MovieTitle,
+        episode: MovieEpisode,
+        seasonEpisodes: List<MovieEpisode>,
+        context: Context,
+    ): MultiEpisodeCoverage? {
+        return try {
+            val sources = findMovieSources(title, episode, context)
+            detectBestMultiEpisodeCoverage(sources, episode, seasonEpisodes)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
 }
 
 private fun extractSegmentLabel(fileName: String, afterIndex: Int): String? {

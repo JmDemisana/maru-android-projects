@@ -296,7 +296,19 @@ private suspend fun fetchDownload(
                 torrent?.stop()
                 torrent = null
             }
-            val coverage = detectMultiEpisodeCoverage(candidate, item.episode, item.title.episodes)
+            val knownEpisodes = item.title.episodes.ifEmpty {
+                MoviesDownloadVault.cachedTitle(item.title.imdbId)?.episodes.orEmpty()
+            }
+            val rawCoverage = detectMultiEpisodeCoverage(candidate, item.episode, knownEpisodes)
+            val coverage = if (rawCoverage != null && item.episode != null && rawCoverage.segmentLabel.isNullOrBlank()) {
+                MoviesSeasonPairingResolver.cachedCoverageForFile(
+                    item.title.imdbId,
+                    item.episode.season,
+                    rawCoverage.fileEpisodes,
+                ) ?: rawCoverage
+            } else {
+                rawCoverage
+            }
             val dedupKey = streamDedupKey(candidate)
             val savedFile = MoviesDownloadVault.finish(
                 context = context,

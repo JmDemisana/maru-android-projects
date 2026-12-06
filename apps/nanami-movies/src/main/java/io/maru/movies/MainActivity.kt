@@ -1160,28 +1160,36 @@ private fun MoviesApp(
                     openDetail(targetTitle)
                 },
                 onSelectEpisode = { episode -> startPlayback(request.title, episode) },
-                onProgress = { position, duration, completedMultiEpisodes ->
+                onProgress = { position, duration, coveredMultiEpisodes ->
                     if (doNotTrackMature && request.title.isMature) return@MoviesPlayback
                     if (!reportProgress && !rememberPosition) return@MoviesPlayback
+                    val completionThreshold = MoviesPreferences.completion(activity).coerceIn(10, 100)
+                    val reachedCompletion = duration > 0L && position >= duration * completionThreshold / 100.0
+                    val coveredEpNums = coveredMultiEpisodes.mapTo(mutableSetOf()) { it.episode }
+                    val anchorIsCovered = coveredMultiEpisodes.isEmpty() ||
+                        (request.episode != null && request.episode.episode in coveredEpNums)
+
                     val progress = library.record(
                         title = request.title.ref,
                         episode = request.episode,
                         position = position,
                         duration = duration,
-                        completion = MoviesPreferences.completion(activity),
-                        allowCompletion = reportProgress,
+                        completion = completionThreshold,
+                        allowCompletion = reportProgress && anchorIsCovered,
                     )
                     if (reportProgress) {
                         var shouldSync = false
-                        if (progress?.completed == true) {
-                            accountKey?.let { key ->
-                                if (library.queueWatch(key, progress, true)) {
-                                    shouldSync = true
+                        if (coveredMultiEpisodes.isEmpty()) {
+                            if (progress?.completed == true) {
+                                accountKey?.let { key ->
+                                    if (library.queueWatch(key, progress, true)) {
+                                        shouldSync = true
+                                    }
                                 }
                             }
-                        }
-                        if (completedMultiEpisodes.isNotEmpty()) {
-                            for (coveredEp in completedMultiEpisodes) {
+                        } else if (reachedCompletion) {
+                            // Mark ALL episodes inside this combined 2-in-1 / 3-in-1 file watched ONLY after full completion!
+                            for (coveredEp in coveredMultiEpisodes) {
                                 if (library.progress(request.title.ref, coveredEp)?.completed != true) {
                                     val extraProg = library.markWatched(request.title.ref, coveredEp, true)
                                     accountKey?.let { key ->
@@ -1189,7 +1197,17 @@ private fun MoviesApp(
                                             shouldSync = true
                                         }
                                     }
+                                } else if (coveredEp.id == request.episode?.id && progress?.completed == true) {
+                                    accountKey?.let { key ->
+                                        if (library.queueWatch(key, progress, true)) {
+                                            shouldSync = true
+                                        }
+                                    }
                                 }
+                            }
+                            if (!anchorIsCovered && request.episode != null) {
+                                // Clear temporary resume marker on mismatched anchor (e.g. S01E03 playing E4+E2)
+                                library.markWatched(request.title.ref, request.episode, false)
                             }
                         }
                         if (shouldSync) {

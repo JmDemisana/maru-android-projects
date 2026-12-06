@@ -28,7 +28,7 @@ class MoviesMultiEpisodeTest {
         )
 
     @Test
-    fun detectsPhineasAndFerbRealSegmentEpisodesAndLivePartSwitching() {
+    fun detectsPhineasAndFerbRealSegmentEpisodesAndBuildsCombinedCardGroups() {
         val season = listOf(
             ep(1, 1, "Rollercoaster"),
             ep(1, 2, "Lawn Gnome Beach Party of Terror!"),
@@ -38,35 +38,43 @@ class MoviesMultiEpisodeTest {
             ep(1, 6, "Raging Bully"),
             ep(1, 7, "Candace Loses Her Head"),
         )
-        val source = stream(
+        val source1 = stream(
             title = "Phineas and Ferb (2007) Season 1-4 S01-S04 Extras (1080p WEB-DL\n" +
                 "Season 1/Phineas and Ferb - S01E01-E02 - Rollercoaster & Candace Loses Her Head (1080p WEB-DL x265 HEVC 10bit AAC 2.0 RCVR) [UTR].mkv\n" +
                 "👤 174 💾 199.07 MB ⚙️ ThePirateBay"
         )
-        val coverage = detectMultiEpisodeCoverage(source, season[0], season)
-        assertNotNull(coverage)
-        assertEquals(listOf(1, 2), coverage!!.fileEpisodes)
-        assertEquals(listOf(1, 7), coverage.episodes)
-        assertEquals("Rollercoaster", coverage.parts[0].title)
-        assertEquals("Candace Loses Her Head", coverage.parts[1].title)
-        assertEquals("2-in-1 · S1:E1-E2", coverage.badgeLabel())
+        val source2 = stream(
+            title = "Phineas and Ferb (2007) Season 1-4 S01-S04 Extras (1080p WEB-DL\n" +
+                "Season 1/Phineas and Ferb - S01E03-E04 - The Fast and the Phineas & Lawn Gnome Beach Party of Terror (1080p WEB-DL x265 HEVC 10bit AAC 2.0 RCVR) [UTR].mkv\n" +
+                "👤 174 💾 199.07 MB ⚙️ ThePirateBay"
+        )
+        val cov1 = detectMultiEpisodeCoverage(source1, season[0], season)
+        val cov2 = detectMultiEpisodeCoverage(source2, season[2], season)
+        assertNotNull(cov1)
+        assertNotNull(cov2)
+        assertEquals(listOf(1, 2), cov1!!.fileEpisodes)
+        assertEquals(listOf(1, 7), cov1.episodes)
+        assertEquals("2-in-1 · E1 + E7", cov1.cardEpisodesBadge())
+        assertEquals("2-in-1 · Rollercoaster & Candace Loses Her Head", cov1.combinedTitleLabel())
 
-        // Live part switching across 22:40 video
-        val dur = 22 * 60_000L + 40_000L
-        assertEquals(0, coverage.activePartIndex(74_000L, dur))
-        assertEquals(1, coverage.activePart(74_000L, dur)?.episodeNumber)
-        assertEquals("2-in-1 · Part 1: Rollercoaster", coverage.liveNowLabel(74_000L, dur))
-        assertEquals(1, coverage.activePartIndex(13 * 60_000L, dur))
-        assertEquals(7, coverage.activePart(13 * 60_000L, dur)?.episodeNumber)
-        assertEquals("2-in-1 · Part 2: Candace Loses Her Head", coverage.liveNowLabel(13 * 60_000L, dur))
+        assertEquals(listOf(3, 4), cov2!!.fileEpisodes)
+        assertEquals(listOf(4, 2), cov2.episodes)
+        assertEquals("2-in-1 · The Fast and The Phineas & Lawn Gnome Beach Party of Terror!", cov2.combinedTitleLabel())
 
-        // Per-part completion tracking (90% threshold per segment!)
-        assertEquals(emptyList<Int>(), coverage.completedEpisodesAt(74_000L, dur, 90))
-        assertEquals(listOf(1), coverage.completedEpisodesAt(11 * 60_000L, dur, 90))
-        assertEquals(listOf(1, 7), coverage.completedEpisodesAt(21 * 60_000L, dur, 90))
+        // Combined Episode Card Groups: Card 1 = [E1, E7] (plays E1), Card 2 = [E4, E2] (plays E3), rest single
+        val groups = buildEpisodeCardGroups(season, mapOf(1 to cov1, 3 to cov2))
+        assertEquals(5, groups.size)
+        assertEquals(1, groups[0].playEpisode.episode)
+        assertEquals(listOf(1, 7), groups[0].episodes.map { it.episode })
+        assertEquals(3, groups[1].playEpisode.episode)
+        assertEquals(listOf(4, 2), groups[1].episodes.map { it.episode })
+        // Remaining episodes E3, E5, E6 appear once each with zero duplicates!
+        val allEpNums = groups.flatMap { it.episodes }.map { it.episode }
+        assertEquals(7, allEpNums.size)
+        assertEquals(7, allEpNums.toSet().size)
 
-        // Next episode still skips fileEpisodes [1, 2] -> jumps to E3!
-        assertEquals(3, resolveNextEpisodeSkippingCoverage(season, season[0], coverage)?.episode)
+        // Next episode skips fileEpisodes [1, 2] -> jumps to E3!
+        assertEquals(3, resolveNextEpisodeSkippingCoverage(season, season[0], cov1)?.episode)
     }
 
     @Test
@@ -100,8 +108,7 @@ class MoviesMultiEpisodeTest {
         val cov2 = detectMultiEpisodeCoverage(source, ep(1, 2))
         assertEquals(listOf(1, 2), cov1?.episodes)
         assertEquals(listOf(1, 2), cov2?.episodes)
-        assertEquals(0, cov1?.partIndexOf(1))
-        assertEquals(1, cov2?.partIndexOf(2))
+        assertEquals("2-in-1 · S1:E1-E2", cov1?.combinedTitleLabel())
     }
 
     @Test
@@ -114,8 +121,8 @@ class MoviesMultiEpisodeTest {
         val coverage = detectMultiEpisodeCoverage(source, ep(1, 2, "Reef Blower"))
         assertNotNull(coverage)
         assertEquals(listOf(1, 2, 3), coverage!!.episodes)
-        assertEquals(1, coverage.partIndexOf(2))
         assertEquals("3-in-1 · S1:E1-E3", coverage.badgeLabel())
+        assertEquals("3-in-1 · E1 + E2 + E3", coverage.cardEpisodesBadge())
     }
 
     @Test
@@ -202,10 +209,21 @@ class MoviesMultiEpisodeTest {
     }
 
     @Test
-    fun computesMidpointPartStartPosition() {
-        val dur = 22 * 60_000L
-        assertEquals(0L, partStartPositionMs(dur, 0, 2))
-        assertEquals(11 * 60_000L, partStartPositionMs(dur, 1, 2))
-        assertEquals(14 * 60_000L, partStartPositionMs(21 * 60_000L, 2, 3))
+    fun enrichesUntitledTopMultiEpisodeStreamFromNamedSibling() {
+        val season = listOf(
+            ep(1, 1, "Rollercoaster"),
+            ep(1, 2, "Lawn Gnome Beach Party of Terror!"),
+            ep(1, 7, "Candace Loses Her Head"),
+        )
+        val untitled = stream(
+            title = "Phineas.And.Ferb.S01\nPhineas.And.Ferb.S01E01E02.1080p.DSNP.WEB-DL.mkv\n👤 90 💾 1.3 GB"
+        )
+        val named = stream(
+            title = "Phineas and Ferb S01\nPhineas and Ferb - S01E01-E02 - Rollercoaster & Candace Loses Her Head (1080p).mkv\n👤 60 💾 200 MB"
+        )
+        val best = detectBestMultiEpisodeCoverage(listOf(untitled, named), season[0], season)
+        assertNotNull(best)
+        assertEquals(listOf(1, 7), best!!.episodes)
+        assertEquals("2-in-1 · Rollercoaster & Candace Loses Her Head", best.combinedTitleLabel())
     }
 }
