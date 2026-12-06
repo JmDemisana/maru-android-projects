@@ -1519,7 +1519,7 @@ private fun EpisodePlayerScreen(
             ) {
                 AndroidView(
                     factory = { ctx ->
-                        (LayoutInflater.from(ctx).inflate(R.layout.nanami_player_view, null) as PlayerView).apply {
+                        (LayoutInflater.from(ctx).inflate(io.maru.manime.R.layout.nanami_player_view, null) as PlayerView).apply {
                             player = exoPlayer
                             useController = false
                             resizeMode = videoResizeMode
