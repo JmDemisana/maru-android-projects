@@ -133,6 +133,21 @@ internal fun MoviesWatchInfoSheet(
             if (sourceBadgeLabel.isNotBlank()) add(sourceBadgeLabel)
         }.joinToString("  ·  ")
     }
+    val overview = remember(episode, hydratedTitle, multiEpisodeCoverage) {
+        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
+            val byNum = hydratedTitle.episodes
+                .filter { it.season == multiEpisodeCoverage.season }
+                .associateBy { it.episode }
+            val combined = multiEpisodeCoverage.episodes.mapNotNull { num ->
+                val ep = byNum[num] ?: return@mapNotNull null
+                val desc = ep.overview?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                "${ep.episode}. ${ep.title}: $desc"
+            }.joinToString("\n\n")
+            combined.ifBlank { episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty() }
+        } else {
+            episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -381,21 +396,6 @@ internal fun MoviesWatchInfoSheet(
             }
 
             // Overview, Genres & Cast Card
-            val overview = remember(episode, hydratedTitle, multiEpisodeCoverage) {
-                if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
-                    val byNum = hydratedTitle.episodes
-                        .filter { it.season == multiEpisodeCoverage.season }
-                        .associateBy { it.episode }
-                    val combined = multiEpisodeCoverage.episodes.mapNotNull { num ->
-                        val ep = byNum[num] ?: return@mapNotNull null
-                        val desc = ep.overview?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                        "${ep.episode}. ${ep.title}: $desc"
-                    }.joinToString("\n\n")
-                    combined.ifBlank { episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty() }
-                } else {
-                    episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty()
-                }
-            }
             if (overview.isNotBlank() || hydratedTitle.genres.isNotEmpty() || hydratedTitle.cast.isNotEmpty()) {
                 item(key = "overview") {
                     Surface(
