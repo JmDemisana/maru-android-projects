@@ -109,7 +109,7 @@ internal fun MoviesWatchInfoSheet(
     }
 
     val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage) {
-        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
+        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isRemapped) {
             multiEpisodeCoverage.combinedTitleLabel()
         } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
@@ -135,14 +135,14 @@ internal fun MoviesWatchInfoSheet(
         }.joinToString("  ·  ")
     }
     val overview = remember(episode, hydratedTitle, multiEpisodeCoverage) {
-        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
+        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isRemapped) {
             val byNum = hydratedTitle.episodes
                 .filter { it.season == multiEpisodeCoverage.season }
                 .associateBy { it.episode }
             val combined = multiEpisodeCoverage.episodes.mapNotNull { num ->
                 val ep = byNum[num] ?: return@mapNotNull null
                 val desc = ep.overview?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                "${ep.episode}. ${ep.title}: $desc"
+                if (multiEpisodeCoverage.episodes.size == 1) desc else "${ep.episode}. ${ep.title}: $desc"
             }.joinToString("\n\n")
             combined.ifBlank { episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty() }
         } else {
@@ -519,7 +519,7 @@ internal fun MoviesWatchInfoSheet(
                     val isCurrent = episode != null && (
                         group.playEpisode.id == episode.id ||
                             (multiEpisodeCoverage != null &&
-                                multiEpisodeCoverage.isMultiEpisode &&
+                                multiEpisodeCoverage.isRemapped &&
                                 group.coverage?.season == multiEpisodeCoverage.season &&
                                 group.coverage.fileEpisodes == multiEpisodeCoverage.fileEpisodes)
                         )

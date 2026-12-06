@@ -226,4 +226,39 @@ class MoviesMultiEpisodeTest {
         assertEquals(listOf(1, 7), best!!.episodes)
         assertEquals("2-in-1 · Rollercoaster & Candace Loses Her Head", best.combinedTitleLabel())
     }
+
+    @Test
+    fun matchesBoyfriendFrom27000BcAndStandaloneRemappedSpecials() {
+        val season = listOf(
+            ep(1, 13, "Are You My Mummy?"),
+            ep(1, 21, "It's About Time!"),
+            ep(1, 29, "Boyfriend from 27,000 B.C"),
+            ep(1, 30, "Voyage to the Bottom of Buford"),
+            ep(1, 33, "Traffic Cam Caper"),
+            ep(1, 34, "Got Game?"),
+        )
+        val bfSource = stream(
+            title = "Phineas and Ferb S01\nPhineas and Ferb - S01E33-E34 - Boyfriend From 27000 BC & Voyage to the Bottom of Buford (1080p).mkv\n👤 12"
+        )
+        val bfCov = detectMultiEpisodeCoverage(bfSource, season[4], season)
+        assertNotNull(bfCov)
+        assertEquals(listOf(29, 30), bfCov!!.episodes)
+
+        val specialSource = stream(
+            title = "Phineas and Ferb S01\nPhineas and Ferb - S01E13 - Its About Time (1080p).mkv\n👤 34"
+        )
+        val specialCov = detectSingleSlotRemap(listOf(specialSource), season[0], season)
+        assertNotNull(specialCov)
+        assertTrue(specialCov!!.isRemapped)
+        assertFalse(specialCov.isMultiEpisode)
+        assertEquals(listOf(13), specialCov.fileEpisodes)
+        assertEquals(listOf(21), specialCov.episodes)
+        assertEquals("S1:E21 · It's About Time!", specialCov.combinedTitleLabel())
+
+        val groups = buildEpisodeCardGroups(season, mapOf(13 to specialCov, 33 to bfCov))
+        val setFor13 = groups.first { it.playEpisode.episode == 13 }
+        assertEquals(listOf(21), setFor13.episodes.map { it.episode })
+        val setFor33 = groups.first { it.playEpisode.episode == 33 }
+        assertEquals(listOf(29, 30), setFor33.episodes.map { it.episode })
+    }
 }

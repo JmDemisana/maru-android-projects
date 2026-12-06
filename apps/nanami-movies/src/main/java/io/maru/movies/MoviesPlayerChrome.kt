@@ -132,7 +132,7 @@ internal fun MoviePlayerChrome(
     val isStatusOverlay = !hideChrome && (loading != null || problem != null)
     val showButtons = !compact && !hideChrome && !locked && !isStatusOverlay && (controls || nextCountdown != null)
     val subtitleLine = remember(episode, title, multiEpisodeCoverage) {
-        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
+        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isRemapped) {
             multiEpisodeCoverage.combinedTitleLabel()
         } else if (episode != null) {
             "Episode ${episode.episode}" + (episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }?.let { " • $it" } ?: "")

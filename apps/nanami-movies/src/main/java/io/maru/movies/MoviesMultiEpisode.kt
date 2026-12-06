@@ -25,6 +25,8 @@ internal data class MultiEpisodeCoverage(
 ) {
     val episodes: List<Int> get() = parts.map { it.episodeNumber }.distinct()
     val isMultiEpisode: Boolean get() = parts.size >= 2
+    val isRemapped: Boolean
+        get() = isMultiEpisode || (parts.size == 1 && fileEpisodes.firstOrNull() != parts.first().episodeNumber)
     val firstEpisode: Int get() = fileEpisodes.minOrNull() ?: parts.first().episodeNumber
     val lastEpisode: Int get() = fileEpisodes.maxOrNull() ?: parts.last().episodeNumber
 
@@ -46,6 +48,12 @@ internal data class MultiEpisodeCoverage(
     }
 
     fun combinedTitleLabel(): String {
+        if (parts.size == 1) {
+            val part = parts.first()
+            val partTitle = part.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
+            return if (partTitle != null) "S${season}:E${part.episodeNumber} · $partTitle"
+            else "S${season}:E${part.episodeNumber}"
+        }
         val named = parts.mapNotNull { part ->
             part.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
         }
@@ -316,13 +324,18 @@ private fun matchSeasonEpisodeByTitle(
     alreadyUsed: Set<Int>,
 ): MovieEpisode? {
     val normSeg = normalizeEpisodeTitleKey(segmentText)
-    if (normSeg.length < 3) return null
+    val compactSeg = compactTitleKey(segmentText)
+    if (normSeg.length < 3 || compactSeg.length < 3) return null
     val candidates = sameSeason.filter { it.episode !in alreadyUsed }
-    candidates.firstOrNull { normalizeEpisodeTitleKey(it.title) == normSeg }?.let { return it }
-    if (normSeg.length >= 5) {
+    candidates.firstOrNull {
+        normalizeEpisodeTitleKey(it.title) == normSeg || compactTitleKey(it.title) == compactSeg
+    }?.let { return it }
+    if (compactSeg.length >= 5) {
         candidates.firstOrNull { ep ->
             val normTitle = normalizeEpisodeTitleKey(ep.title)
-            normTitle.length >= 5 && (normTitle.contains(normSeg) || normSeg.contains(normTitle))
+            val compactTitle = compactTitleKey(ep.title)
+            (normTitle.length >= 5 && (normTitle.contains(normSeg) || normSeg.contains(normTitle))) ||
+                (compactTitle.length >= 5 && (compactTitle.contains(compactSeg) || compactSeg.contains(compactTitle)))
         }?.let { return it }
     }
     return null
@@ -383,6 +396,43 @@ internal fun resolvePreviousEpisodeSkippingCoverage(
     }
 }
 
+private val singleSeasonEpTokenRegex = Regex(
+    "(?i)(?:^|[^a-z0-9])s0*(\\d{1,3})[ ._\\-]*e0*(\\d{1,3})(?!\\d|\\s*(?:[-–+&]|to)\\s*(?:e0*)?\\d|[ ._\\-]*e0*\\d)"
+)
+
+internal fun detectSingleSlotRemap(
+    sources: List<StremioStreamResult>,
+    requestedEpisode: MovieEpisode?,
+    seasonEpisodes: List<MovieEpisode>,
+): MultiEpisodeCoverage? {
+    if (requestedEpisode == null || requestedEpisode.season <= 0 || seasonEpisodes.isEmpty()) return null
+    val sameSeason = seasonEpisodes.filter { it.season == requestedEpisode.season }.sortedBy { it.episode }
+    for (src in sources.take(12)) {
+        val fileName = extractStreamVideoFilename(src) ?: continue
+        // Skip multi-episode files here (handled by detectBestMultiEpisodeCoverage)
+        if (detectMultiEpisodeFromFilename(fileName, requestedEpisode, sameSeason) != null) continue
+        val match = singleSeasonEpTokenRegex.find(fileName) ?: continue
+        val season = match.groupValues[1].toIntOrNull()
+        val epNum = match.groupValues[2].toIntOrNull()
+        if (season != requestedEpisode.season || epNum != requestedEpisode.episode) continue
+        val label = extractSegmentLabel(fileName, match.range.last + 1) ?: continue
+        val matchedEp = matchSeasonEpisodeByTitle(label, sameSeason, emptySet()) ?: continue
+        return MultiEpisodeCoverage(
+            season = season,
+            fileEpisodes = listOf(epNum),
+            parts = listOf(
+                MultiEpisodePart(
+                    partNumber = 1,
+                    episodeNumber = matchedEp.episode,
+                    title = matchedEp.title,
+                )
+            ),
+            segmentLabel = matchedEp.title,
+        )
+    }
+    return null
+}
+
 internal fun detectBestMultiEpisodeCoverage(
     sources: List<StremioStreamResult>,
     requestedEpisode: MovieEpisode?,
@@ -391,7 +441,7 @@ internal fun detectBestMultiEpisodeCoverage(
     val top = sources.firstOrNull() ?: return null
     val topCov = detectMultiEpisodeCoverage(top, requestedEpisode, seasonEpisodes) ?: return null
     if (!topCov.segmentLabel.isNullOrBlank()) return topCov
-    val enriched = sources.drop(1).take(6).firstNotNullOfOrNull { alt ->
+    val enriched = sources.drop(1).take(12).firstNotNullOfOrNull { alt ->
         val altCov = detectMultiEpisodeCoverage(alt, requestedEpisode, seasonEpisodes)
         altCov?.takeIf { !it.segmentLabel.isNullOrBlank() && it.fileEpisodes == topCov.fileEpisodes }
     }
@@ -417,12 +467,20 @@ internal fun buildEpisodeCardGroups(
         .distinctBy { it.fileEpisodes }
 
     for (cov in orderedCoverages) {
-        if (!cov.isMultiEpisode) continue
         val anchorEp = cov.fileEpisodes.firstNotNullOfOrNull { byNum[it] } ?: continue
         val groupEpisodes = cov.episodes
             .mapNotNull { byNum[it] }
             .filter { it.episode !in usedEpisodes }
-        if (groupEpisodes.size >= 2) {
+        if (cov.isMultiEpisode && groupEpisodes.size >= 2) {
+            groupEpisodes.forEach { usedEpisodes.add(it.episode) }
+            slotted.add(
+                cov.firstEpisode to EpisodeCardGroup(
+                    playEpisode = anchorEp,
+                    episodes = groupEpisodes,
+                    coverage = cov,
+                )
+            )
+        } else if (!cov.isMultiEpisode && groupEpisodes.size == 1) {
             groupEpisodes.forEach { usedEpisodes.add(it.episode) }
             slotted.add(
                 cov.firstEpisode to EpisodeCardGroup(
@@ -458,6 +516,12 @@ internal object MoviesSeasonPairingResolver {
             ?: fileEpisodes.firstOrNull()?.let { map[it] }
     }
 
+    fun cachedCoverageForAnchor(imdbId: String, season: Int, anchorEpisode: Int): MultiEpisodeCoverage? {
+        val map = cache[cacheKey(imdbId, season)] ?: return null
+        return map[anchorEpisode]
+            ?: map.values.firstOrNull { anchorEpisode in it.fileEpisodes }
+    }
+
     fun offlineCoverages(title: MovieTitle, season: Int, seasonEpisodes: List<MovieEpisode>): Map<Int, MultiEpisodeCoverage> {
         val result = linkedMapOf<Int, MultiEpisodeCoverage>()
         for (item in MoviesDownloadVault.items.value) {
@@ -469,6 +533,11 @@ internal object MoviesSeasonPairingResolver {
         }
         return result
     }
+
+    private data class ProbeOutcome(
+        val coverage: MultiEpisodeCoverage?,
+        val failed: Boolean,
+    )
 
     suspend fun resolve(
         title: MovieTitle,
@@ -499,9 +568,10 @@ internal object MoviesSeasonPairingResolver {
         }
 
         val firstAvailable = sorted.firstOrNull { it.available } ?: sorted.first()
-        val firstCov = probeEpisode(title, firstAvailable, sorted, context)
+        val firstRes = probeEpisode(title, firstAvailable, sorted, context, allowSingleRemap = false)
+        val firstCov = firstRes.coverage
         if (firstCov == null || !firstCov.isMultiEpisode) {
-            if (working.isEmpty()) {
+            if (!firstRes.failed && working.isEmpty()) {
                 cache[key] = emptyMap()
             }
             val groups = buildEpisodeCardGroups(sorted, working)
@@ -510,7 +580,7 @@ internal object MoviesSeasonPairingResolver {
         }
 
         working[firstCov.firstEpisode] = firstCov
-        onUpdate(buildEpisodeCardGroups(sorted, working))
+        var anyFailed = false
 
         val step = firstCov.fileEpisodes.size.coerceIn(2, 3)
         val byNum = sorted.associateBy { it.episode }
@@ -523,64 +593,69 @@ internal object MoviesSeasonPairingResolver {
             cursor += step
         }
 
-        val semaphore = Semaphore(4)
-        for (wave in initialAnchors.chunked(4)) {
+        val semaphore = Semaphore(2)
+        for (wave in initialAnchors.chunked(2)) {
             val found = coroutineScope {
                 wave.map { anchor ->
                     async {
                         semaphore.withPermit {
-                            anchor.episode to probeEpisode(title, anchor, sorted, context)
+                            anchor.episode to probeEpisode(title, anchor, sorted, context, allowSingleRemap = true)
                         }
                     }
                 }.awaitAll()
             }
-            var changed = false
-            for ((epNum, cov) in found) {
+            for ((epNum, outcome) in found) {
                 probedNums.add(epNum)
-                if (cov != null && cov.isMultiEpisode) {
+                if (outcome.failed) anyFailed = true
+                val cov = outcome.coverage
+                if (cov != null) {
                     val prev = working[cov.firstEpisode]
-                    if (prev == null || (prev.segmentLabel.isNullOrBlank() && !cov.segmentLabel.isNullOrBlank())) {
+                    if (prev == null ||
+                        (!prev.isMultiEpisode && cov.isMultiEpisode) ||
+                        (prev.segmentLabel.isNullOrBlank() && !cov.segmentLabel.isNullOrBlank())
+                    ) {
                         working[cov.firstEpisode] = cov
-                        changed = true
                     }
                 }
             }
-            if (changed) {
-                onUpdate(buildEpisodeCardGroups(sorted, working))
-            }
+            kotlinx.coroutines.delay(90L)
         }
 
-        // Catch any offset shifts (e.g., after a single 22-minute special in the middle of a season)
+        // Probe EVERY remaining uncovered slot (catches offset shifts after 22-minute standalone specials like S01E13, S01E16, S01E25, S01E28, S01E43!)
         val coveredFileSlots = working.values.flatMapTo(mutableSetOf()) { it.fileEpisodes }
         val uncoveredCandidates = sorted.filter { ep ->
             ep.available && ep.episode !in coveredFileSlots && ep.episode !in probedNums
-        }.take(16)
-
-        if (uncoveredCandidates.isNotEmpty()) {
-            for (wave in uncoveredCandidates.chunked(4)) {
-                val found = coroutineScope {
-                    wave.map { anchor ->
-                        async {
-                            semaphore.withPermit {
-                                anchor.episode to probeEpisode(title, anchor, sorted, context)
-                            }
-                        }
-                    }.awaitAll()
-                }
-                var changed = false
-                for ((_, cov) in found) {
-                    if (cov != null && cov.isMultiEpisode && cov.firstEpisode !in working) {
-                        working[cov.firstEpisode] = cov
-                        changed = true
-                    }
-                }
-                if (changed) {
-                    onUpdate(buildEpisodeCardGroups(sorted, working))
-                }
-            }
         }
 
-        cache[key] = working.toMap()
+        for (wave in uncoveredCandidates.chunked(2)) {
+            val found = coroutineScope {
+                wave.map { anchor ->
+                    async {
+                        semaphore.withPermit {
+                            anchor.episode to probeEpisode(title, anchor, sorted, context, allowSingleRemap = true)
+                        }
+                    }
+                }.awaitAll()
+            }
+            for ((_, outcome) in found) {
+                if (outcome.failed) anyFailed = true
+                val cov = outcome.coverage
+                if (cov != null) {
+                    val prev = working[cov.firstEpisode]
+                    if (prev == null ||
+                        (!prev.isMultiEpisode && cov.isMultiEpisode) ||
+                        (prev.segmentLabel.isNullOrBlank() && !cov.segmentLabel.isNullOrBlank())
+                    ) {
+                        working[cov.firstEpisode] = cov
+                    }
+                }
+            }
+            kotlinx.coroutines.delay(90L)
+        }
+
+        if (!anyFailed) {
+            cache[key] = working.toMap()
+        }
         val finalGroups = buildEpisodeCardGroups(sorted, working)
         onUpdate(finalGroups)
         return finalGroups
@@ -591,15 +666,27 @@ internal object MoviesSeasonPairingResolver {
         episode: MovieEpisode,
         seasonEpisodes: List<MovieEpisode>,
         context: Context,
-    ): MultiEpisodeCoverage? {
-        return try {
-            val sources = findMovieSources(title, episode, context)
-            detectBestMultiEpisodeCoverage(sources, episode, seasonEpisodes)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            null
+        allowSingleRemap: Boolean,
+    ): ProbeOutcome {
+        var lastFailed = false
+        for (attempt in 0..1) {
+            try {
+                val sources = findMovieSources(title, episode, context)
+                val multi = detectBestMultiEpisodeCoverage(sources, episode, seasonEpisodes)
+                if (multi != null) return ProbeOutcome(multi, failed = false)
+                if (allowSingleRemap) {
+                    val single = detectSingleSlotRemap(sources, episode, seasonEpisodes)
+                    if (single != null) return ProbeOutcome(single, failed = false)
+                }
+                return ProbeOutcome(null, failed = false)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                lastFailed = true
+                if (attempt == 0) kotlinx.coroutines.delay(650L)
+            }
         }
+        return ProbeOutcome(null, failed = lastFailed)
     }
 }
 
@@ -624,5 +711,10 @@ private fun normalizeEpisodeTitleKey(text: String): String = text
     .lowercase(Locale.ROOT)
     .replace("'", "")
     .replace("’", "")
+    .replace(Regex("(\\d),(\\d)"), "$1$2")
     .replace(Regex("[^a-z0-9]+"), " ")
     .trim()
+
+private fun compactTitleKey(text: String): String = text
+    .lowercase(Locale.ROOT)
+    .replace(Regex("[^a-z0-9]+"), "")

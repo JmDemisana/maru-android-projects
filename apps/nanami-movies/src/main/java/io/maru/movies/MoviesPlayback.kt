@@ -337,11 +337,17 @@ private fun MoviePlaybackSession(
     }
     val activeCoverage = remember(useOffline, selected, sources, title.imdbId, episode, seasonEpisodes) {
         if (episode == null) null
-        else if (useOffline) MoviesDownloadVault.downloadCoverage(title, episode)
-        else {
+        else if (useOffline) {
+            MoviesDownloadVault.downloadCoverage(title, episode)
+                ?: MoviesSeasonPairingResolver.cachedCoverageForAnchor(title.imdbId, episode.season, episode.episode)
+        } else {
             val raw = detectMultiEpisodeCoverage(selected, episode, seasonEpisodes)
             when {
-                raw == null -> null
+                raw == null -> {
+                    val singleRemap = sources?.let { detectSingleSlotRemap(it, episode, seasonEpisodes) }
+                        ?: MoviesSeasonPairingResolver.cachedCoverageForAnchor(title.imdbId, episode.season, episode.episode)
+                    singleRemap?.takeIf { it.isRemapped }
+                }
                 !raw.segmentLabel.isNullOrBlank() -> raw
                 else -> {
                     val fromCached = MoviesSeasonPairingResolver.cachedCoverageForFile(
@@ -353,7 +359,7 @@ private fun MoviePlaybackSession(
                         fromCached
                     } else {
                         sources?.let { list ->
-                            list.take(6).firstNotNullOfOrNull { alt ->
+                            list.take(12).firstNotNullOfOrNull { alt ->
                                 detectMultiEpisodeCoverage(alt, episode, seasonEpisodes)?.takeIf {
                                     !it.segmentLabel.isNullOrBlank() && it.fileEpisodes == raw.fileEpisodes
                                 }
@@ -422,7 +428,7 @@ private fun MoviePlaybackSession(
         if (stateReady && duration > 0 && (player.currentPosition > 0 || resumePosition == 0L)) {
             resumePosition = player.currentPosition.coerceIn(0, duration)
             val cov = latestCoverage
-            val coveredEpisodes = if (cov != null && cov.isMultiEpisode) {
+            val coveredEpisodes = if (cov != null && cov.isRemapped) {
                 cov.episodes.map { num ->
                     latestSeasonByNum[num] ?: MovieEpisode(
                         id = "${title.imdbId}:${cov.season}:$num",
@@ -873,7 +879,7 @@ private fun MoviePlaybackSession(
     } else null
 
     val miniSubtitle = remember(episode, title, activeCoverage) {
-        if (activeCoverage != null && activeCoverage.isMultiEpisode) {
+        if (activeCoverage != null && activeCoverage.isRemapped) {
             activeCoverage.combinedTitleLabel()
         } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }

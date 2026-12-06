@@ -893,6 +893,7 @@ internal fun MovieDetails(
                         title = title,
                         group = group,
                         setNumber = idx + 1,
+                        inSetSeason = hasCombinedSets,
                         progress = groupProgress,
                         allWatched = groupWatched,
                         downloaded = epDownloaded,
@@ -1025,6 +1026,7 @@ private fun MovieEpisodeCard(
     title: MovieTitle,
     group: EpisodeCardGroup,
     setNumber: Int,
+    inSetSeason: Boolean,
     progress: WatchProgress?,
     allWatched: Boolean,
     downloaded: Boolean,
@@ -1148,6 +1150,7 @@ private fun MovieEpisodeCard(
                         }
                     }
                 } else {
+                    val singleEp = cardEpisodes.first()
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1156,8 +1159,8 @@ private fun MovieEpisodeCard(
                             .background(NetflixSurface),
                     ) {
                         CrossfadeArtwork(
-                            model = episode.thumbnail ?: title.backdrop,
-                            contentDescription = episode.title,
+                            model = singleEp.thumbnail ?: title.backdrop,
+                            contentDescription = singleEp.title,
                             modifier = Modifier.fillMaxSize(),
                         )
                         if (watched) {
@@ -1358,15 +1361,24 @@ private fun MovieEpisodeCard(
                         }
                     }
                 } else {
+                    val singleEp = cardEpisodes.first()
+                    if (inSetSeason) {
+                        Text(
+                            text = "Set $setNumber (E${singleEp.episode})",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = NetflixRed,
+                        )
+                    }
                     Text(
-                        text = "${episode.episode}. ${episode.title}",
+                        text = "${singleEp.episode}. ${singleEp.title}",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         lineHeight = 18.sp,
                     )
 
-                    episode.overview?.takeIf(String::isNotBlank)?.let {
+                    singleEp.overview?.takeIf(String::isNotBlank)?.let {
                         Text(
                             text = it,
                             fontSize = 12.sp,
@@ -1388,11 +1400,12 @@ private fun MovieEpisodeCard(
                         android.text.format.Formatter.formatFileSize(context, it)
                     }
                 } else null
+                val displayPrimary = cardEpisodes.first()
                 val statusText = when {
                     dlProgressText != null -> dlProgressText
-                    !episode.available && !downloaded -> "Airs " + episode.releasedAt?.toString()?.take(10).orEmpty()
+                    !displayPrimary.available && !downloaded -> "Airs " + displayPrimary.releasedAt?.toString()?.take(10).orEmpty()
                     else -> buildList {
-                        episode.rating?.takeIf { it > 0 }?.let { add(String.format(Locale.US, "★ %.1f", it)) }
+                        displayPrimary.rating?.takeIf { it > 0 }?.let { add(String.format(Locale.US, "★ %.1f", it)) }
                         sizeText?.let(::add)
                     }.takeIf { it.isNotEmpty() }?.joinToString(" • ")
                 }
@@ -1403,7 +1416,7 @@ private fun MovieEpisodeCard(
                         color = when {
                             downloadEntry?.state == MovieDownloadState.FAILED -> Color(0xFFFF8A80)
                             dlProgressText != null -> NetflixRed
-                            sizeText != null && episode.rating == null -> NetflixMatchGreen
+                            sizeText != null && displayPrimary.rating == null -> NetflixMatchGreen
                             else -> NetflixTextMuted
                         },
                         fontWeight = FontWeight.SemiBold,
