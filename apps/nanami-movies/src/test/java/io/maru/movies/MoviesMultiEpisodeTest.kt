@@ -266,31 +266,33 @@ class MoviesMultiEpisodeTest {
 
     @Test
     fun navigatesSetToSetUsingCachedGroupsAcrossStandaloneSpecials() {
-        val season = (11..16).map { ep(1, it, "Ep $it") } + listOf(
-            ep(1, 17, "Tree to Get Ready"),
-            ep(1, 21, "It's About Time!"),
-            ep(1, 23, "Jerk De Soleil"),
+        val season = listOf(
+            ep(1, 11, "Tree to Get Ready"),
+            ep(1, 12, "It's About Time!"),
+            ep(1, 13, "Jerk De Soleil"),
+            ep(1, 14, "Toy to the World"),
+            ep(1, 15, "Get That Bigfoot Outta My Face!"),
         )
         val cov6 = MultiEpisodeCoverage(
             season = 1,
             fileEpisodes = listOf(11, 12),
             parts = listOf(
-                MultiEpisodePart(1, 17, "Tree to Get Ready"),
-                MultiEpisodePart(2, 23, "Jerk De Soleil"),
+                MultiEpisodePart(1, 11, "Tree to Get Ready"),
+                MultiEpisodePart(2, 15, "Get That Bigfoot Outta My Face!"),
             ),
         )
         val cov7 = MultiEpisodeCoverage(
             season = 1,
             fileEpisodes = listOf(13),
-            parts = listOf(MultiEpisodePart(1, 21, "It's About Time!")),
+            parts = listOf(MultiEpisodePart(1, 12, "It's About Time!")),
             segmentLabel = "It's About Time!",
         )
         val cov8 = MultiEpisodeCoverage(
             season = 1,
             fileEpisodes = listOf(14, 15),
             parts = listOf(
-                MultiEpisodePart(1, 12, "Ep 12"),
-                MultiEpisodePart(2, 16, "Ep 16"),
+                MultiEpisodePart(1, 13, "Jerk De Soleil"),
+                MultiEpisodePart(2, 14, "Toy to the World"),
             ),
         )
         val groups = buildEpisodeCardGroups(season, mapOf(11 to cov6, 13 to cov7, 14 to cov8))
@@ -298,6 +300,7 @@ class MoviesMultiEpisodeTest {
         val ep13 = season.first { it.episode == 13 }
         val ep14 = season.first { it.episode == 14 }
 
+        assertEquals(3, groups.size)
         assertEquals(13, resolveNextEpisodeSkippingCoverage(season, ep11, cov6, groups)?.episode)
         assertEquals(14, resolveNextEpisodeSkippingCoverage(season, ep13, cov7, groups)?.episode)
         assertEquals(13, resolvePreviousEpisodeSkippingCoverage(season, ep14, cov8, groups)?.episode)
