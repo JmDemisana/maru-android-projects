@@ -28,17 +28,65 @@ class MoviesMultiEpisodeTest {
         )
 
     @Test
-    fun detectsPhineasAndFerbDashRangeAndSegmentLabel() {
+    fun detectsPhineasAndFerbRealSegmentEpisodesAndLivePartSwitching() {
+        val season = listOf(
+            ep(1, 1, "Rollercoaster"),
+            ep(1, 2, "Lawn Gnome Beach Party of Terror!"),
+            ep(1, 3, "Flop Starz"),
+            ep(1, 4, "The Fast and The Phineas"),
+            ep(1, 5, "Lights, Candace, Action!"),
+            ep(1, 6, "Raging Bully"),
+            ep(1, 7, "Candace Loses Her Head"),
+        )
         val source = stream(
             title = "Phineas and Ferb (2007) Season 1-4 S01-S04 Extras (1080p WEB-DL\n" +
                 "Season 1/Phineas and Ferb - S01E01-E02 - Rollercoaster & Candace Loses Her Head (1080p WEB-DL x265 HEVC 10bit AAC 2.0 RCVR) [UTR].mkv\n" +
                 "👤 174 💾 199.07 MB ⚙️ ThePirateBay"
         )
-        val coverage = detectMultiEpisodeCoverage(source, ep(1, 1, "Rollercoaster"))
+        val coverage = detectMultiEpisodeCoverage(source, season[0], season)
         assertNotNull(coverage)
-        assertEquals(listOf(1, 2), coverage!!.episodes)
-        assertEquals("Rollercoaster & Candace Loses Her Head", coverage.segmentLabel)
+        assertEquals(listOf(1, 2), coverage!!.fileEpisodes)
+        assertEquals(listOf(1, 7), coverage.episodes)
+        assertEquals("Rollercoaster", coverage.parts[0].title)
+        assertEquals("Candace Loses Her Head", coverage.parts[1].title)
         assertEquals("2-in-1 · S1:E1-E2", coverage.badgeLabel())
+
+        // Live part switching across 22:40 video
+        val dur = 22 * 60_000L + 40_000L
+        assertEquals(0, coverage.activePartIndex(74_000L, dur))
+        assertEquals(1, coverage.activePart(74_000L, dur)?.episodeNumber)
+        assertEquals("2-in-1 · Part 1: Rollercoaster", coverage.liveNowLabel(74_000L, dur))
+        assertEquals(1, coverage.activePartIndex(13 * 60_000L, dur))
+        assertEquals(7, coverage.activePart(13 * 60_000L, dur)?.episodeNumber)
+        assertEquals("2-in-1 · Part 2: Candace Loses Her Head", coverage.liveNowLabel(13 * 60_000L, dur))
+
+        // Per-part completion tracking (90% threshold per segment!)
+        assertEquals(emptyList<Int>(), coverage.completedEpisodesAt(74_000L, dur, 90))
+        assertEquals(listOf(1), coverage.completedEpisodesAt(11 * 60_000L, dur, 90))
+        assertEquals(listOf(1, 7), coverage.completedEpisodesAt(21 * 60_000L, dur, 90))
+
+        // Next episode still skips fileEpisodes [1, 2] -> jumps to E3!
+        assertEquals(3, resolveNextEpisodeSkippingCoverage(season, season[0], coverage)?.episode)
+    }
+
+    @Test
+    fun detectsNonAdjacentTitleOnlyPhineasAndFerbFile() {
+        val season = listOf(
+            ep(1, 1, "Rollercoaster"),
+            ep(1, 2, "Lawn Gnome Beach Party of Terror!"),
+            ep(1, 7, "Candace Loses Her Head"),
+        )
+        val source = stream(
+            title = "Phineas.and.Ferb.S01.1080p.WEB-DL\n" +
+                "Phineas.and.Ferb.S01E01.Rollercoaster.-.Candace.Loses.Her.Head.WEB-DL.h264.1080p.AAC.2.0-Pikanet128.mkv\n" +
+                "👤 12 💾 668 MB"
+        )
+        val coverage = detectMultiEpisodeCoverage(source, season[0], season)
+        assertNotNull(coverage)
+        assertEquals(listOf(1, 7), coverage!!.episodes)
+        assertEquals(listOf(1, 2), coverage.fileEpisodes)
+        assertEquals("Rollercoaster", coverage.parts[0].title)
+        assertEquals("Candace Loses Her Head", coverage.parts[1].title)
     }
 
     @Test
@@ -136,15 +184,20 @@ class MoviesMultiEpisodeTest {
     @Test
     fun skipsCoveredEpisodesForNextAndPreviousNavigation() {
         val season = (1..6).map { ep(1, it) }
-        val cov12 = MultiEpisodeCoverage(1, listOf(1, 2))
-        val cov34 = MultiEpisodeCoverage(1, listOf(3, 4))
+        val cov12 = MultiEpisodeCoverage(
+            season = 1,
+            fileEpisodes = listOf(1, 2),
+            parts = listOf(MultiEpisodePart(1, 1), MultiEpisodePart(2, 2)),
+        )
+        val cov34 = MultiEpisodeCoverage(
+            season = 1,
+            fileEpisodes = listOf(3, 4),
+            parts = listOf(MultiEpisodePart(1, 3), MultiEpisodePart(2, 4)),
+        )
 
-        // Watching E1 inside E1-E2 -> Next jumps directly to E3 (skipping E2!)
         assertEquals(3, resolveNextEpisodeSkippingCoverage(season, season[0], cov12)?.episode)
-        // Watching E2 inside E1-E2 -> Next jumps to E3, Prev does not replay E1 (none before E1)
         assertEquals(3, resolveNextEpisodeSkippingCoverage(season, season[1], cov12)?.episode)
         assertNull(resolvePreviousEpisodeSkippingCoverage(season, season[1], cov12))
-        // Watching E4 inside E3-E4 -> Prev skips E3 and goes to E2
         assertEquals(2, resolvePreviousEpisodeSkippingCoverage(season, season[3], cov34)?.episode)
     }
 

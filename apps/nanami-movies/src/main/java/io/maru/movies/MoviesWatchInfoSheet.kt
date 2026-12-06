@@ -86,11 +86,20 @@ internal fun MoviesWatchInfoSheet(
         availableEpisodes.filter { it.season == selectedSeason }.sortedBy { it.episode }
     }
 
-    val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage) {
+    val activePartIdx = multiEpisodeCoverage?.takeIf { it.isMultiEpisode && ui.duration > 0L }
+        ?.activePartIndex(ui.position, ui.duration) ?: 0
+    val activePartEpisodeNum = multiEpisodeCoverage?.takeIf { it.isMultiEpisode && ui.duration > 0L }
+        ?.parts?.getOrNull(activePartIdx)?.episodeNumber
+
+    val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage, activePartIdx, ui.duration > 0L) {
         if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
-            val seg = multiEpisodeCoverage.segmentLabel?.takeIf(String::isNotBlank)
-            if (seg != null) "${multiEpisodeCoverage.badgeLabel()} · $seg"
-            else multiEpisodeCoverage.badgeLabel()
+            if (ui.duration > 0L) {
+                multiEpisodeCoverage.liveNowLabel(ui.position, ui.duration)
+            } else {
+                val seg = multiEpisodeCoverage.segmentLabel?.takeIf(String::isNotBlank)
+                if (seg != null) "${multiEpisodeCoverage.badgeLabel()} · $seg"
+                else multiEpisodeCoverage.badgeLabel()
+            }
         } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
             if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
@@ -112,7 +121,7 @@ internal fun MoviesWatchInfoSheet(
         ui.seekable &&
         ui.duration >= 10 * 60_000L
     val targetPartStartMs = if (canShowParts && requestedPartIndex > 0) {
-        partStartPositionMs(ui.duration, requestedPartIndex, multiEpisodeCoverage!!.episodes.size)
+        partStartPositionMs(ui.duration, requestedPartIndex, multiEpisodeCoverage!!.parts.size)
     } else 0L
     val showJumpToPartBanner = canShowParts &&
         requestedPartIndex > 0 &&
@@ -376,7 +385,7 @@ internal fun MoviesWatchInfoSheet(
                         color = NetflixRed,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (metaSummary.isNotBlank()) {
@@ -390,10 +399,7 @@ internal fun MoviesWatchInfoSheet(
                         )
                     }
                     if (canShowParts && multiEpisodeCoverage != null) {
-                        val totalParts = multiEpisodeCoverage.episodes.size
-                        val currentPart = ((ui.position.toDouble() / ui.duration.coerceAtLeast(1L)) * totalParts)
-                            .toInt()
-                            .coerceIn(0, totalParts - 1)
+                        val totalParts = multiEpisodeCoverage.parts.size
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -402,9 +408,15 @@ internal fun MoviesWatchInfoSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            multiEpisodeCoverage.episodes.forEachIndexed { idx, epNum ->
-                                val isActivePart = idx == currentPart
+                            multiEpisodeCoverage.parts.forEachIndexed { idx, part ->
+                                val isActivePart = idx == activePartIdx
                                 val partStart = partStartPositionMs(ui.duration, idx, totalParts)
+                                val partTitle = part.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
+                                val chipLabel = if (partTitle != null) {
+                                    "Part ${part.partNumber}: $partTitle · ${formatPartTime(partStart)}"
+                                } else {
+                                    "Part ${part.partNumber} · E${part.episodeNumber} · ${formatPartTime(partStart)}"
+                                }
                                 Surface(
                                     onClick = { onSeek(partStart) },
                                     shape = RoundedCornerShape(6.dp),
@@ -412,10 +424,12 @@ internal fun MoviesWatchInfoSheet(
                                     border = BorderStroke(1.dp, if (isActivePart) NetflixRed else NetflixBorder)
                                 ) {
                                     Text(
-                                        text = "Part ${idx + 1} · E$epNum · ${formatPartTime(partStart)}",
+                                        text = chipLabel,
                                         color = if (isActivePart) Color.White else NetflixTextMuted,
                                         fontSize = 11.5.sp,
                                         fontWeight = if (isActivePart) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
@@ -576,12 +590,42 @@ internal fun MoviesWatchInfoSheet(
                 }
 
                 items(seasonEpisodes, key = { "movie_watch_ep_${it.id}" }) { ep ->
-                    val isCurrent = episode?.id == ep.id
+                    val partInFile = if (multiEpisodeCoverage != null &&
+                        multiEpisodeCoverage.isMultiEpisode &&
+                        ep.season == multiEpisodeCoverage.season
+                    ) {
+                        multiEpisodeCoverage.parts.firstOrNull { it.episodeNumber == ep.episode }
+                    } else null
+                    val isCurrent = if (activePartEpisodeNum != null && multiEpisodeCoverage?.season == ep.season) {
+                        ep.episode == activePartEpisodeNum
+                    } else {
+                        episode?.id == ep.id
+                    }
+                    val isCompanionPart = !isCurrent && partInFile != null
                     Surface(
-                        onClick = { if (!isCurrent) onSelectEpisode(ep) },
+                        onClick = {
+                            when {
+                                isCurrent -> Unit
+                                isCompanionPart && partInFile != null && ui.seekable && ui.duration > 0L && multiEpisodeCoverage != null -> {
+                                    onSeek(partStartPositionMs(ui.duration, partInFile.partNumber - 1, multiEpisodeCoverage.parts.size))
+                                }
+                                else -> onSelectEpisode(ep)
+                            }
+                        },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isCurrent) NetflixRed.copy(alpha = 0.16f) else NetflixSurface,
-                        border = BorderStroke(1.dp, if (isCurrent) NetflixRed else NetflixBorder),
+                        color = when {
+                            isCurrent -> NetflixRed.copy(alpha = 0.16f)
+                            isCompanionPart -> Color(0xFF171821)
+                            else -> NetflixSurface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isCurrent -> NetflixRed
+                                isCompanionPart -> NetflixRed.copy(alpha = 0.42f)
+                                else -> NetflixBorder
+                            }
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -632,6 +676,23 @@ internal fun MoviesWatchInfoSheet(
                                             color = Color.White,
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Black,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                } else if (isCompanionPart && partInFile != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = Color(0xDD1A1B24),
+                                        border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.65f)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "PART ${partInFile.partNumber}",
+                                            color = Color.White,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                         )
                                     }

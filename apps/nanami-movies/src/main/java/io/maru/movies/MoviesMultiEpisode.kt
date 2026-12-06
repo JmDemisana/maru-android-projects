@@ -3,24 +3,68 @@ package io.maru.movies
 import io.maru.manime.extensions.StremioStreamResult
 import java.util.Locale
 
+internal data class MultiEpisodePart(
+    val partNumber: Int,
+    val episodeNumber: Int,
+    val title: String? = null,
+)
+
 internal data class MultiEpisodeCoverage(
     val season: Int,
-    val episodes: List<Int>,
+    val fileEpisodes: List<Int>,
+    val parts: List<MultiEpisodePart>,
     val segmentLabel: String? = null,
 ) {
-    val isMultiEpisode: Boolean get() = episodes.size >= 2
-    val firstEpisode: Int get() = episodes.first()
-    val lastEpisode: Int get() = episodes.last()
+    val episodes: List<Int> get() = parts.map { it.episodeNumber }.distinct()
+    val isMultiEpisode: Boolean get() = parts.size >= 2
+    val firstEpisode: Int get() = fileEpisodes.minOrNull() ?: parts.first().episodeNumber
+    val lastEpisode: Int get() = fileEpisodes.maxOrNull() ?: parts.last().episodeNumber
 
-    fun partIndexOf(episodeNumber: Int): Int? = episodes.indexOf(episodeNumber).takeIf { it >= 0 }
+    fun partIndexOf(episodeNumber: Int): Int? =
+        parts.indexOfFirst { it.episodeNumber == episodeNumber }.takeIf { it >= 0 }
+            ?: fileEpisodes.indexOf(episodeNumber).takeIf { it >= 0 }
 
-    fun rangeLabel(): String = when {
-        episodes.isEmpty() -> ""
-        episodes.size == 1 -> "S${season}:E${episodes.first()}"
-        else -> "S${season}:E${episodes.first()}-E${episodes.last()}"
+    fun activePartIndex(positionMs: Long, durationMs: Long): Int {
+        if (parts.size <= 1 || durationMs <= 0L) return 0
+        return ((positionMs.coerceAtLeast(0L).toDouble() / durationMs.toDouble()) * parts.size)
+            .toInt()
+            .coerceIn(0, parts.size - 1)
     }
 
-    fun badgeLabel(): String = "${episodes.size}-in-1 · ${rangeLabel()}"
+    fun activePart(positionMs: Long, durationMs: Long): MultiEpisodePart? =
+        parts.getOrNull(activePartIndex(positionMs, durationMs))
+
+    fun completedEpisodesAt(positionMs: Long, durationMs: Long, completionPercent: Int): List<Int> {
+        if (!isMultiEpisode || durationMs <= 0L || positionMs <= 0L) return emptyList()
+        val ratio = completionPercent.coerceIn(10, 100) / 100.0
+        val partCount = parts.size
+        val partLen = durationMs.toDouble() / partCount.toDouble()
+        return parts.mapIndexedNotNull { idx, part ->
+            val partStart = partLen * idx
+            val requiredPos = partStart + partLen * ratio
+            if (positionMs.toDouble() >= requiredPos) part.episodeNumber else null
+        }.distinct()
+    }
+
+    fun rangeLabel(): String = when {
+        fileEpisodes.isEmpty() -> ""
+        fileEpisodes.size == 1 -> "S${season}:E${fileEpisodes.first()}"
+        else -> "S${season}:E${fileEpisodes.first()}-E${fileEpisodes.last()}"
+    }
+
+    fun badgeLabel(): String = "${parts.size}-in-1 · ${rangeLabel()}"
+
+    fun liveNowLabel(positionMs: Long, durationMs: Long): String {
+        val part = activePart(positionMs, durationMs)
+        val partTitle = part?.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
+        return when {
+            part != null && partTitle != null ->
+                "${parts.size}-in-1 · Part ${part.partNumber}: $partTitle"
+            part != null ->
+                "${parts.size}-in-1 · Part ${part.partNumber} (S${season}:E${part.episodeNumber})"
+            else -> badgeLabel()
+        }
+    }
 }
 
 private val videoExtRegex = Regex("(?i)\\.(mkv|mp4|webm|m4v|avi|ts|mov)$")
@@ -54,6 +98,8 @@ private val segmentLettersRegex = Regex(
 private val releaseMetadataCutoff = Regex(
     "(?i)(?:\\s*\\(\\s*(?:2160p|1080p|720p|480p|360p|4k|web|hdtv|bluray|bdrip|dvdrip|dsnp|amzn|nf|hulu|x264|x265|hevc|av1).*|\\s*\\[.*|\\b(?:2160p|1080p|720p|480p|360p|4k|web[- .]?dl|webrip|hdtv|bluray|bdrip|dvdrip|dsnp|amzn|x264|x265|h[ .]?264|h[ .]?265|hevc|aac\\s*2\\.?0|ddp\\s*5\\.?1|eac3|ac3|10bit|opus|rus|eng)\\b.*)"
 )
+
+private val segmentSplitRegex = Regex("\\s*(?:&|\\+|/|\\s-\\s|\\s–\\s)\\s*")
 
 internal fun extractStreamVideoFilename(source: StremioStreamResult): String? {
     source.filename?.trim()?.takeIf(String::isNotBlank)?.let { raw ->
@@ -119,6 +165,9 @@ internal fun detectMultiEpisodeFromFilename(
 ): MultiEpisodeCoverage? {
     val cleanFile = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
     if (cleanFile.isBlank()) return null
+    val sameSeason = seasonEpisodes
+        .filter { it.season == requestedEpisode.season }
+        .sortedBy { it.episode }
 
     // 1. Explicit range: S01E01-E02, S01E01-02, S01E01-E03, S01E01+E02
     seasonEpRangeRegex.find(cleanFile)?.let { match ->
@@ -128,9 +177,10 @@ internal fun detectMultiEpisodeFromFilename(
         if (season == requestedEpisode.season && start != null && end != null && end > start && end - start in 1..3 &&
             requestedEpisode.episode in start..end
         ) {
-            val eps = (start..end).toList()
+            val fileEps = (start..end).toList()
             val label = extractSegmentLabel(cleanFile, match.range.last + 1)
-            return MultiEpisodeCoverage(season, eps, label)
+            val parts = buildPartsForExplicitRange(fileEps, label, sameSeason)
+            return MultiEpisodeCoverage(season, fileEps, parts, label)
         }
     }
 
@@ -146,9 +196,10 @@ internal fun detectMultiEpisodeFromFilename(
             nums.last() - nums.first() in 1..3 &&
             requestedEpisode.episode in nums.first()..nums.last()
         ) {
-            val eps = (nums.first()..nums.last()).toList()
+            val fileEps = (nums.first()..nums.last()).toList()
             val label = extractSegmentLabel(cleanFile, match.range.last + 1)
-            return MultiEpisodeCoverage(season, eps, label)
+            val parts = buildPartsForExplicitRange(fileEps, label, sameSeason)
+            return MultiEpisodeCoverage(season, fileEps, parts, label)
         }
     }
 
@@ -163,33 +214,46 @@ internal fun detectMultiEpisodeFromFilename(
             start != null && end != null && end > start && end - start in 1..3 &&
             requestedEpisode.episode in start..end
         ) {
-            val eps = (start..end).toList()
+            val fileEps = (start..end).toList()
             val label = extractSegmentLabel(cleanFile, match.range.last + 1)
-            return MultiEpisodeCoverage(season, eps, label)
+            val parts = buildPartsForExplicitRange(fileEps, label, sameSeason)
+            return MultiEpisodeCoverage(season, fileEps, parts, label)
         }
     }
 
     // 4. Title-based multi-segment match inside the filename (catches "S01E01 Space Chicken - Steak Night.mkv",
-    //    "S01E01 Anne or Beast - Best Fronds.mkv", and "S01E01abc - Help Wanted - Reef Blowers - Tea at the Treedome.mkv")
-    val sameSeason = seasonEpisodes
-        .filter { it.season == requestedEpisode.season }
-        .sortedBy { it.episode }
+    //    "S01E01 Anne or Beast - Best Fronds.mkv", "Phineas.and.Ferb.S01E01.Rollercoaster.-.Candace.Loses.Her.Head.mkv")
     if (sameSeason.size >= 2) {
         val normFile = normalizeEpisodeTitleKey(cleanFile.replace(videoExtRegex, ""))
         if (normFile.length >= 8) {
-            val matched = sameSeason.filter { ep ->
+            val matchedWithIndex = sameSeason.mapNotNull { ep ->
                 val normTitle = normalizeEpisodeTitleKey(ep.title)
-                normTitle.length >= 5 &&
-                    !normTitle.startsWith("episode ") &&
-                    normFile.contains(normTitle)
-            }
-            if (matched.size in 2..4 && matched.any { it.episode == requestedEpisode.episode }) {
-                val nums = matched.map { it.episode }.sorted()
-                if (nums.last() - nums.first() in 1..3) {
-                    val eps = (nums.first()..nums.last()).toList()
-                    val label = matched.joinToString(" & ") { it.title }
-                    return MultiEpisodeCoverage(requestedEpisode.season, eps, label)
+                if (normTitle.length < 5 || normTitle.startsWith("episode ")) return@mapNotNull null
+                val pos = normFile.indexOf(normTitle)
+                if (pos >= 0) ep to pos else null
+            }.sortedBy { it.second }
+            // Drop any shorter title that is a substring inside a longer matched title at overlapping positions
+            val filtered = matchedWithIndex.filter { (ep, pos) ->
+                val key = normalizeEpisodeTitleKey(ep.title)
+                matchedWithIndex.none { (other, otherPos) ->
+                    other.episode != ep.episode &&
+                        otherPos <= pos &&
+                        otherPos + normalizeEpisodeTitleKey(other.title).length >= pos + key.length
                 }
+            }.map { it.first }
+
+            if (filtered.size in 2..4 && filtered.any { it.episode == requestedEpisode.episode }) {
+                val sortedNums = filtered.map { it.episode }.sorted()
+                val fileEps = if (sortedNums.last() - sortedNums.first() in 1..3) {
+                    (sortedNums.first()..sortedNums.last()).toList()
+                } else {
+                    (requestedEpisode.episode until requestedEpisode.episode + filtered.size).toList()
+                }
+                val parts = filtered.mapIndexed { idx, ep ->
+                    MultiEpisodePart(partNumber = idx + 1, episodeNumber = ep.episode, title = ep.title)
+                }
+                val label = filtered.joinToString(" & ") { it.title }
+                return MultiEpisodeCoverage(requestedEpisode.season, fileEps, parts, label)
             }
         }
     }
@@ -201,12 +265,67 @@ internal fun detectMultiEpisodeFromFilename(
         val letters = match.groupValues[3].lowercase(Locale.ROOT)
         val expected = "abcd".take(letters.length)
         if (season == requestedEpisode.season && baseEp == requestedEpisode.episode && letters == expected && baseEp == 1) {
-            val eps = (baseEp until baseEp + letters.length).toList()
+            val fileEps = (baseEp until baseEp + letters.length).toList()
             val label = extractSegmentLabel(cleanFile, match.range.last + 1)
-            return MultiEpisodeCoverage(season, eps, label)
+            val parts = buildPartsForExplicitRange(fileEps, label, sameSeason)
+            return MultiEpisodeCoverage(season, fileEps, parts, label)
         }
     }
 
+    return null
+}
+
+private fun buildPartsForExplicitRange(
+    fileEps: List<Int>,
+    segmentLabel: String?,
+    sameSeason: List<MovieEpisode>,
+): List<MultiEpisodePart> {
+    val byNum = sameSeason.associateBy { it.episode }
+    val pieces = segmentLabel
+        ?.split(segmentSplitRegex)
+        ?.map(String::trim)
+        ?.filter(String::isNotBlank)
+        .orEmpty()
+
+    if (pieces.size == fileEps.size) {
+        val usedEpisodeNums = mutableSetOf<Int>()
+        return pieces.mapIndexed { idx, piece ->
+            val matchedEp = matchSeasonEpisodeByTitle(piece, sameSeason, usedEpisodeNums)
+            val epNum = matchedEp?.episode ?: fileEps[idx]
+            usedEpisodeNums.add(epNum)
+            MultiEpisodePart(
+                partNumber = idx + 1,
+                episodeNumber = epNum,
+                title = matchedEp?.title ?: piece,
+            )
+        }
+    }
+
+    return fileEps.mapIndexed { idx, epNum ->
+        val meta = byNum[epNum]
+        MultiEpisodePart(
+            partNumber = idx + 1,
+            episodeNumber = epNum,
+            title = meta?.title?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", true) },
+        )
+    }
+}
+
+private fun matchSeasonEpisodeByTitle(
+    segmentText: String,
+    sameSeason: List<MovieEpisode>,
+    alreadyUsed: Set<Int>,
+): MovieEpisode? {
+    val normSeg = normalizeEpisodeTitleKey(segmentText)
+    if (normSeg.length < 3) return null
+    val candidates = sameSeason.filter { it.episode !in alreadyUsed }
+    candidates.firstOrNull { normalizeEpisodeTitleKey(it.title) == normSeg }?.let { return it }
+    if (normSeg.length >= 5) {
+        candidates.firstOrNull { ep ->
+            val normTitle = normalizeEpisodeTitleKey(ep.title)
+            normTitle.length >= 5 && (normTitle.contains(normSeg) || normSeg.contains(normTitle))
+        }?.let { return it }
+    }
     return null
 }
 
@@ -222,7 +341,7 @@ internal fun matchesTorrentFileForEpisode(fileName: String, season: Int, episode
     if (exactPattern.containsMatchIn(cleanFile)) return true
     val probe = MovieEpisode(id = "probe:$season:$episode", title = "", season = season, episode = episode)
     val coverage = detectMultiEpisodeFromFilename(cleanFile, probe)
-    return coverage != null && episode in coverage.episodes
+    return coverage != null && episode in coverage.fileEpisodes
 }
 
 internal fun resolveNextEpisodeSkippingCoverage(
@@ -237,11 +356,11 @@ internal fun resolveNextEpisodeSkippingCoverage(
     if (coverage == null || !coverage.isMultiEpisode || coverage.season != currentEpisode.season) {
         return available.getOrNull(currentIdx + 1)
     }
-    val coveredSet = coverage.episodes.toSet()
+    val coveredFileSet = coverage.fileEpisodes.toSet()
     val lastCovered = coverage.lastEpisode
     return available.drop(currentIdx + 1).firstOrNull { candidate ->
         candidate.season != currentEpisode.season ||
-            (candidate.episode > lastCovered && candidate.episode !in coveredSet)
+            (candidate.episode > lastCovered && candidate.episode !in coveredFileSet)
     }
 }
 
@@ -258,10 +377,10 @@ internal fun resolvePreviousEpisodeSkippingCoverage(
         return available.getOrNull(currentIdx - 1)
     }
     val firstCovered = coverage.firstEpisode
-    val coveredSet = coverage.episodes.toSet()
+    val coveredFileSet = coverage.fileEpisodes.toSet()
     return available.take(currentIdx).lastOrNull { candidate ->
         candidate.season != currentEpisode.season ||
-            (candidate.episode < firstCovered && candidate.episode !in coveredSet)
+            (candidate.episode < firstCovered && candidate.episode !in coveredFileSet)
     }
 }
 

@@ -1160,7 +1160,7 @@ private fun MoviesApp(
                     openDetail(targetTitle)
                 },
                 onSelectEpisode = { episode -> startPlayback(request.title, episode) },
-                onProgress = { position, duration, extraCoveredEpisodes ->
+                onProgress = { position, duration, completedMultiEpisodes ->
                     if (doNotTrackMature && request.title.isMature) return@MoviesPlayback
                     if (!reportProgress && !rememberPosition) return@MoviesPlayback
                     val progress = library.record(
@@ -1171,15 +1171,17 @@ private fun MoviesApp(
                         completion = MoviesPreferences.completion(activity),
                         allowCompletion = reportProgress,
                     )
-                    if (reportProgress && progress?.completed == true) {
+                    if (reportProgress) {
                         var shouldSync = false
-                        accountKey?.let { key ->
-                            if (library.queueWatch(key, progress, true)) {
-                                shouldSync = true
+                        if (progress?.completed == true) {
+                            accountKey?.let { key ->
+                                if (library.queueWatch(key, progress, true)) {
+                                    shouldSync = true
+                                }
                             }
                         }
-                        if (extraCoveredEpisodes.isNotEmpty()) {
-                            for (coveredEp in extraCoveredEpisodes) {
+                        if (completedMultiEpisodes.isNotEmpty()) {
+                            for (coveredEp in completedMultiEpisodes) {
                                 if (library.progress(request.title.ref, coveredEp)?.completed != true) {
                                     val extraProg = library.markWatched(request.title.ref, coveredEp, true)
                                     accountKey?.let { key ->

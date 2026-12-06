@@ -152,7 +152,22 @@ internal object MoviesDownloadVault {
             }
             ?: return null
         val covered = row.coveredEpisodes.distinct().sorted()
-        return if (covered.size >= 2) MultiEpisodeCoverage(episode.season, covered, row.segmentLabel) else null
+        if (covered.size < 2) return null
+        val sameSeason = title.episodes.filter { it.season == episode.season }
+        val byNum = sameSeason.associateBy { it.episode }
+        val parts = covered.mapIndexed { idx, epNum ->
+            MultiEpisodePart(
+                partNumber = idx + 1,
+                episodeNumber = epNum,
+                title = byNum[epNum]?.title?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", true) },
+            )
+        }
+        return MultiEpisodeCoverage(
+            season = episode.season,
+            fileEpisodes = covered,
+            parts = parts,
+            segmentLabel = row.segmentLabel,
+        )
     }
 
     fun findCompletedBySourceKey(imdbId: String, season: Int, sourceKey: String): MovieDownload? =
@@ -318,7 +333,7 @@ internal object MoviesDownloadVault {
                 ?: throw MovieDownloadException("This download uses an unsupported video format.")
             val size = source.length()
             if (!source.isFile || size <= 0) throw MovieDownloadException("The downloaded file is incomplete.")
-            val coveredList = coverage?.takeIf { it.isMultiEpisode }?.episodes?.distinct()?.sorted().orEmpty()
+            val coveredList = coverage?.takeIf { it.isMultiEpisode }?.fileEpisodes?.distinct()?.sorted().orEmpty()
             val complete = item.copy(
                 state = MovieDownloadState.COMPLETE,
                 message = null,

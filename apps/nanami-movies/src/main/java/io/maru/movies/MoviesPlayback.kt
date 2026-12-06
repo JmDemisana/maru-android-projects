@@ -332,28 +332,16 @@ private fun MoviePlaybackSession(
     val seasonEpisodes = remember(title.episodes, episode?.season) {
         if (episode == null) emptyList() else title.episodes.filter { it.season == episode.season }
     }
+    val seasonEpisodeByNum = remember(seasonEpisodes) {
+        seasonEpisodes.associateBy { it.episode }
+    }
     val activeCoverage = remember(useOffline, selected, title.imdbId, episode, seasonEpisodes) {
         if (episode == null) null
         else if (useOffline) MoviesDownloadVault.downloadCoverage(title, episode)
         else detectMultiEpisodeCoverage(selected, episode, seasonEpisodes)
     }
-    val extraCoveredEpisodes = remember(activeCoverage, seasonEpisodes, episode, title.imdbId) {
-        if (activeCoverage == null || !activeCoverage.isMultiEpisode || episode == null) emptyList()
-        else {
-            val byNum = seasonEpisodes.associateBy { it.episode }
-            activeCoverage.episodes
-                .filter { it != episode.episode }
-                .map { num ->
-                    byNum[num] ?: MovieEpisode(
-                        id = "${title.imdbId}:${activeCoverage.season}:$num",
-                        title = "Episode $num",
-                        season = activeCoverage.season,
-                        episode = num,
-                    )
-                }
-        }
-    }
-    val latestExtraCovered by rememberUpdatedState(extraCoveredEpisodes)
+    val latestCoverage by rememberUpdatedState(activeCoverage)
+    val latestSeasonByNum by rememberUpdatedState(seasonEpisodeByNum)
 
     val smartNextEpisode = remember(title.episodes, episode, activeCoverage) {
         resolveNextEpisodeSkippingCoverage(title.episodes, episode, activeCoverage)
@@ -404,7 +392,21 @@ private fun MoviePlaybackSession(
         val duration = player.duration
         if (stateReady && duration > 0 && (player.currentPosition > 0 || resumePosition == 0L)) {
             resumePosition = player.currentPosition.coerceIn(0, duration)
-            progressCallback(resumePosition, duration, latestExtraCovered)
+            val cov = latestCoverage
+            val completedParts = if (cov != null && cov.isMultiEpisode) {
+                val threshold = MoviesPreferences.completion(context)
+                cov.completedEpisodesAt(resumePosition, duration, threshold).map { num ->
+                    latestSeasonByNum[num] ?: MovieEpisode(
+                        id = "${title.imdbId}:${cov.season}:$num",
+                        title = cov.parts.firstOrNull { it.episodeNumber == num }?.title ?: "Episode $num",
+                        season = cov.season,
+                        episode = num,
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            progressCallback(resumePosition, duration, completedParts)
         }
     }
 
@@ -842,9 +844,12 @@ private fun MoviePlaybackSession(
         }
     } else null
 
-    val miniSubtitle = remember(episode, title, activeCoverage) {
+    val miniPartIdx = activeCoverage?.takeIf { it.isMultiEpisode && ui.duration > 0L }
+        ?.activePartIndex(ui.position, ui.duration) ?: 0
+    val miniSubtitle = remember(episode, title, activeCoverage, miniPartIdx, ui.duration > 0L) {
         if (activeCoverage != null && activeCoverage.isMultiEpisode) {
-            activeCoverage.badgeLabel() + (activeCoverage.segmentLabel?.let { " · $it" } ?: "")
+            if (ui.duration > 0L) activeCoverage.liveNowLabel(ui.position, ui.duration)
+            else activeCoverage.badgeLabel() + (activeCoverage.segmentLabel?.let { " · $it" } ?: "")
         } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
             if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
