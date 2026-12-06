@@ -1009,22 +1009,6 @@ private fun OfflineEpisodeDownloadCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                    if (item.isCompleted) {
-                        Surface(
-                            color = Color(0xCC000000),
-                            shape = CircleShape,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.PlayArrow,
-                                    contentDescription = "Play",
-                                    tint = CrunchyOrange,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    }
                     if (isWatched) {
                         Surface(
                             shape = CircleShape,

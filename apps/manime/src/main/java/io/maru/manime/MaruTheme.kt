@@ -375,24 +375,6 @@ fun WatchingCard(
             )
 
             Surface(
-                shape = CircleShape,
-                color = CrunchyOrange,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .size(30.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Continue",
-                        tint = Color.Black,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-
-            Surface(
                 shape = RoundedCornerShape(3.dp),
                 color = Color(0xE0000000),
                 modifier = Modifier
