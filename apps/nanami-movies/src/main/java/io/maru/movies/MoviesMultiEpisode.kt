@@ -41,7 +41,8 @@ internal data class MultiEpisodeCoverage(
         val partLen = durationMs.toDouble() / partCount.toDouble()
         return parts.mapIndexedNotNull { idx, part ->
             val partStart = partLen * idx
-            val requiredPos = partStart + partLen * ratio
+            val perPartEnd = partStart + partLen * ratio
+            val requiredPos = if (idx == partCount - 1) minOf(perPartEnd, durationMs.toDouble() * ratio) else perPartEnd
             if (positionMs.toDouble() >= requiredPos) part.episodeNumber else null
         }.distinct()
     }
