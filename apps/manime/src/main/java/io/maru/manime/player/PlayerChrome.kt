@@ -364,7 +364,8 @@ internal fun PlayerTimeline(
     onOpenSettings: (() -> Unit)? = null,
     isFullscreen: Boolean = true,
     onToggleFullscreen: (() -> Unit)? = null,
-    compact: Boolean = false
+    compact: Boolean = false,
+    showQualityBadge: Boolean = true
 ) {
     val end = duration.longValue
     val current = position.longValue
@@ -613,20 +614,17 @@ internal fun PlayerTimeline(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color(0x8016181D),
-                    border = BorderStroke(1.dp, CrunchyBorder),
-                    modifier = if (onOpenSettings != null) Modifier.clickable(onClick = onOpenSettings) else Modifier
-                ) {
+                if (showQualityBadge && label.isNotBlank()) {
                     Text(
                         text = label,
                         color = CrunchyTeal,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier
+                            .then(if (onOpenSettings != null) Modifier.clickable(onClick = onOpenSettings) else Modifier)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
                 if (onToggleFullscreen != null) {

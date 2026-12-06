@@ -1556,11 +1556,15 @@ private fun EpisodePlayerScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(isScreenLocked, isSeekable) {
+                            .pointerInput(isScreenLocked, isSeekable, isCompactPortrait) {
                                 detectTapGestures(
                                     onTap = {
-                                        showControls = !showControls
-                                        if (showControls) controlsInteraction++
+                                        if (isCompactPortrait) {
+                                            togglePlayPause()
+                                        } else {
+                                            showControls = !showControls
+                                            if (showControls) controlsInteraction++
+                                        }
                                     },
                                     onDoubleTap = { offset ->
                                         if (isScreenLocked) {
@@ -1683,9 +1687,10 @@ private fun EpisodePlayerScreen(
                     )
                 }
 
-                // Smooth Animated Main Transport & Seekbar Chrome (never unmounts abruptly mid-scrub!)
+                // Smooth Animated Main Transport & Seekbar Chrome (Landscape / Fullscreen only;
+                // Portrait places all controls cleanly below the video so the video stays unobstructed!)
                 AnimatedVisibility(
-                    visible = !isMini && controlsShowing,
+                    visible = !isMini && !isCompactPortrait && controlsShowing,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(180))
                 ) {
@@ -1793,7 +1798,9 @@ private fun EpisodePlayerScreen(
                             }
                         }
 
-                        if (next == null && !isCompactPortrait) {
+                        val interval = activeSkipInterval
+                        val hasSubtitlePrompt = englishSubtitle != null && !showRebuffering
+                        if (next == null && !isCompactPortrait && (hasSubtitlePrompt || showRebuffering || (interval != null && isSeekable))) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -1806,7 +1813,7 @@ private fun EpisodePlayerScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    if (englishSubtitle != null && !showRebuffering) {
+                                    if (hasSubtitlePrompt && englishSubtitle != null) {
                                         Surface(
                                             onClick = { useOpenSubtitle(englishSubtitle) },
                                             shape = RoundedCornerShape(4.dp),
@@ -1821,37 +1828,21 @@ private fun EpisodePlayerScreen(
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                             )
                                         }
-                                    } else if (showRebuffering || isOfflinePlayback) {
+                                    } else if (showRebuffering) {
                                         Text(
-                                            text = if (showRebuffering) "Buffering…" else "Offline Vault",
+                                            text = "Buffering…",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (showRebuffering) CrunchyOrange else CrunchyTeal
+                                            color = CrunchyOrange
                                         )
                                     }
                                 }
 
-                                val interval = activeSkipInterval
                                 if (interval != null && isSeekable) {
                                     CrunchySkipButton(
                                         label = interval.skipLabel,
                                         onClick = { performSeekTo((interval.endTimeSeconds * 1000).toLong()) }
                                     )
-                                } else if (isSeekable) {
-                                    Surface(
-                                        onClick = { jumpBy(85_000L) },
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = Color(0x9916181D),
-                                        border = BorderStroke(1.dp, CrunchyBorder)
-                                    ) {
-                                        Text(
-                                            text = "+85s OP",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -1923,12 +1914,12 @@ private fun EpisodePlayerScreen(
                         }
 
                         AnimatedVisibility(
-                            visible = !controlsShowing && !isScreenLocked && next != null,
+                            visible = !isCompactPortrait && !controlsShowing && !isScreenLocked && next != null,
                             enter = slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(180)),
                             exit = slideOutHorizontally(tween(180)) { it / 2 } + fadeOut(tween(150)),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(if (isCompactPortrait) 10.dp else 18.dp)
+                                .padding(18.dp)
                         ) {
                             if (next != null) {
                                 PlayerUpNext(episodeNum + 1, next, jumpToNext, { autoPlayCountdown = null })
@@ -1937,12 +1928,12 @@ private fun EpisodePlayerScreen(
 
                         val floatingSkip = activeSkipInterval
                         AnimatedVisibility(
-                            visible = !controlsShowing && !isScreenLocked && next == null && isSeekable && !isPlayerBuffering && floatingSkip != null,
+                            visible = !isCompactPortrait && !controlsShowing && !isScreenLocked && next == null && isSeekable && !isPlayerBuffering && floatingSkip != null,
                             enter = slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(180)),
                             exit = slideOutHorizontally(tween(180)) { it / 2 } + fadeOut(tween(150)),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = if (isCompactPortrait) 12.dp else 22.dp, bottom = if (isCompactPortrait) 12.dp else 24.dp)
+                                .padding(end = 22.dp, bottom = 24.dp)
                         ) {
                             if (floatingSkip != null) {
                                 CrunchySkipButton(
@@ -1956,7 +1947,7 @@ private fun EpisodePlayerScreen(
 
                 // Netflix / Crunchyroll Opening Content Warning Toast (first ~4 seconds of video playback!)
                 val advisoryTopPad by animateDpAsState(
-                    targetValue = if (controlsShowing) (if (isCompactPortrait) 44.dp else 64.dp) else (if (isCompactPortrait) 10.dp else 20.dp),
+                    targetValue = if (!isCompactPortrait && controlsShowing) 64.dp else (if (isCompactPortrait) 10.dp else 20.dp),
                     animationSpec = tween(200),
                     label = "advisory_top_pad"
                 )
@@ -2002,8 +1993,8 @@ private fun EpisodePlayerScreen(
                         )
                     }
 
-                    // YouTube-style Persistent Bottom Progress Bar (slim elapsed ratio line when controls are hidden)
-                    if ((persistentDurationLine || isCompactPortrait) && !isInPipMode && !showFullSettingsPage && !showSnippetEditor && hasRenderedFrame && resolveError == null) {
+                    // YouTube-style Persistent Bottom Progress Bar (fullscreen landscape only; portrait has its live seekbar right below!)
+                    if (persistentDurationLine && !isCompactPortrait && !isInPipMode && !showFullSettingsPage && !showSnippetEditor && hasRenderedFrame && resolveError == null) {
                         PersistentMiniProgressBar(
                             position = currentPosition.longValue,
                             bufferedPosition = bufferedPosition.longValue,
@@ -2025,10 +2016,48 @@ private fun EpisodePlayerScreen(
                 episodes = episodes,
                 qualityBadge = qualityBadgeLabel,
                 isOffline = isOfflinePlayback || offlineOnly,
+                position = currentPosition,
+                buffered = bufferedPosition,
+                duration = totalDuration,
+                isSeekable = isSeekable,
+                isPlaying = wantsPlayback && exoPlayer.playbackState != Player.STATE_ENDED,
+                isBuffering = resolveError == null && (!hasRenderedFrame || showRebuffering),
+                skipIntervals = skipIntervals,
+                activeSkipInterval = activeSkipInterval,
+                autoPlayCountdown = autoPlayCountdown,
+                hasPrevEpisode = hasPrevEpisode,
                 hasNextEpisode = hasNextEpisode,
-                onSwitchEpisode = onSwitchEpisode,
+                onScrub = { scrubbing -> isScrubbing = scrubbing },
+                onSeek = ::performSeekTo,
+                onJumpBy = ::jumpBy,
+                onTogglePlayPause = ::togglePlayPause,
+                onCancelAutoPlay = { autoPlayCountdown = null },
+                onSwitchEpisode = { nextEp ->
+                    autoPlayCountdown = null
+                    onSwitchEpisode(nextEp)
+                },
                 onOpenSettings = { openPlaybackSettings(videoSourcesFirst = !hasRenderedFrame || resolveError != null) },
                 onMinimize = { onMinimizedChange(true) },
+                onClipClick = if (!isTv && isSeekable && currentLoadedUri != null && totalDuration.longValue > SNIPPET_MIN_DURATION_MS) {
+                    {
+                        exoPlayer.pause()
+                        showControls = false
+                        snippetPreviewPlaying = false
+                        snippetExportState = SnippetExportState.Idle
+                        val saved = savedSnippetConfig
+                        if (saved != null) {
+                            snippetRange = normalizeSnippetRange(saved.startMs, saved.endMs, totalDuration.longValue)
+                            snippetBurnSubtitles = saved.burnSubtitles
+                            snippetControlsCollapsed = saved.controlsCollapsed
+                        } else {
+                            snippetRange = defaultSnippetRange(currentPosition.longValue, totalDuration.longValue)
+                            snippetBurnSubtitles = subtitlesEnabled != false && sourceAudio != "DUB"
+                            snippetControlsCollapsed = false
+                        }
+                        if (!isFullscreen) onRequestFullscreen(true)
+                        showSnippetEditor = true
+                    }
+                } else null,
                 onEnterPip = if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     { enterPip() }
                 } else null,
