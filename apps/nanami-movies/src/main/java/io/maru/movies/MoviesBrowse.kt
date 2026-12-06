@@ -414,7 +414,7 @@ internal fun MoviesHomeScreen(
                                         try {
                                             val full = attempt { catalog.details(hero.kind, hero.imdbId) }.getOrNull()
                                             val targetEpisode = if (full?.kind == MovieKind.SERIES) {
-                                                val heroHistory = history.filter { it.title == full.ref }
+                                                val heroHistory = (recent + history).filter { it.title == full.ref }
                                                 val resumeEntry = heroHistory.filter(WatchProgress::canResume).maxByOrNull(WatchProgress::updated)
                                                 val completedKeys = heroHistory.filter(WatchProgress::completed)
                                                     .mapTo(mutableSetOf()) { "${it.season}:${it.episode}" }
@@ -1224,15 +1224,25 @@ private fun MoviesDownloadsVaultTab(
     var bulkDeleteGroup by remember { mutableStateOf<List<MovieDownload>?>(null) }
 
     fun isDownloadWatched(item: MovieDownload): Boolean {
-        return if (item.episode == null) {
+        val ep = item.episode
+        return if (ep == null) {
             item.title.ref in watchedRefs || history.any {
                 it.title == item.title.ref && it.season == null && it.episode == null && it.completed
+            }
+        } else if (item.coveredEpisodes.isNotEmpty()) {
+            item.coveredEpisodes.all { coveredNum ->
+                history.any {
+                    it.title == item.title.ref &&
+                        it.season == ep.season &&
+                        it.episode == coveredNum &&
+                        it.completed
+                }
             }
         } else {
             history.any {
                 it.title == item.title.ref &&
-                    it.season == item.episode.season &&
-                    it.episode == item.episode.episode &&
+                    it.season == ep.season &&
+                    it.episode == ep.episode &&
                     it.completed
             }
         }
@@ -1398,9 +1408,13 @@ private fun VaultDownloadCard(
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
+    val pairingVersion by MoviesSeasonPairingResolver.version.collectAsState()
     val rawPct = item.progress?.fraction ?: 0f
     val animPct by animateFloatAsState(targetValue = rawPct, animationSpec = tween(250), label = "vault_pct")
     val isComplete = item.state == MovieDownloadState.COMPLETE
+    val displayTitle = remember(item, pairingVersion) {
+        if (item.episode != null) item.label else item.title.title
+    }
 
     NetflixCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1423,7 +1437,7 @@ private fun VaultDownloadCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     CrossfadeArtwork(
-                        model = item.episode?.thumbnail ?: item.title.backdrop ?: item.title.poster,
+                        model = item.segmentThumbnail ?: item.episode?.thumbnail ?: item.title.backdrop ?: item.title.poster,
                         contentDescription = item.title.title,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -1466,7 +1480,7 @@ private fun VaultDownloadCard(
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = if (item.episode != null) "S${item.episode.season}:E${item.episode.episode} • ${item.episode.title}" else item.title.title,
+                        text = displayTitle,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isWatched) Color(0xFFD5D8E0) else Color.White,

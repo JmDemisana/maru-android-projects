@@ -98,6 +98,7 @@ internal fun MoviePlayerChrome(
     isFullscreen: Boolean = true,
     onToggleFullscreen: (() -> Unit)? = null,
     multiEpisodeCoverage: MultiEpisodeCoverage? = null,
+    setNumber: Int? = null,
     nextEpisodeLabel: String? = null,
     tools: @Composable (Boolean) -> Unit,
 ) {
@@ -131,9 +132,12 @@ internal fun MoviePlayerChrome(
 
     val isStatusOverlay = !hideChrome && (loading != null || problem != null)
     val showButtons = !compact && !hideChrome && !locked && !isStatusOverlay && (controls || nextCountdown != null)
-    val subtitleLine = remember(episode, title, multiEpisodeCoverage) {
+    val subtitleLine = remember(episode, title, multiEpisodeCoverage, setNumber) {
         if (multiEpisodeCoverage != null && multiEpisodeCoverage.isRemapped) {
-            multiEpisodeCoverage.combinedTitleLabel()
+            multiEpisodeCoverage.combinedTitleLabel(setNumber)
+        } else if (episode != null && setNumber != null) {
+            val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
+            if (epName != null) "Set $setNumber · $epName" else "Set $setNumber"
         } else if (episode != null) {
             "Episode ${episode.episode}" + (episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }?.let { " • $it" } ?: "")
         } else {

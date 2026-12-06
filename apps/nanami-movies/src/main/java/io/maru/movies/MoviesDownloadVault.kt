@@ -37,14 +37,27 @@ internal data class MovieDownload(
     val attempt: String? = null,
     val coveredEpisodes: List<Int> = emptyList(),
     val segmentLabel: String? = null,
+    val segmentThumbnail: String? = null,
     val sourceKey: String? = null,
 ) {
     val key: String get() = downloadKey(title.imdbId, episode)
     val label: String get() = episode?.let { ep ->
-        if (coveredEpisodes.size >= 2) {
-            "S${ep.season} ${coveredEpisodes.joinToString("+") { "E$it" }} · ${segmentLabel ?: ep.title}"
-        } else {
-            "S${ep.season} E${ep.episode} · ${ep.title}"
+        val setNumber = MoviesSeasonPairingResolver.setNumberForAnchor(title.imdbId, ep.season, ep.episode)
+        val cachedCov = MoviesSeasonPairingResolver.cachedCoverageForAnchor(title.imdbId, ep.season, ep.episode)
+        val cleanTitle = segmentLabel?.takeIf(String::isNotBlank)
+            ?: cachedCov?.takeIf { it.isRemapped }?.let { cov ->
+                cov.parts.mapNotNull { part ->
+                    part.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
+                }.takeIf { it.isNotEmpty() }?.joinToString(" & ") ?: cov.segmentLabel
+            }
+            ?: ep.title
+        when {
+            setNumber != null -> "Set $setNumber · $cleanTitle"
+            coveredEpisodes.size >= 2 ->
+                "S${ep.season} (${coveredEpisodes.joinToString(", ") { "E$it" }}) · $cleanTitle"
+            coveredEpisodes.size == 1 && coveredEpisodes.first() != ep.episode ->
+                "S${ep.season} (E${coveredEpisodes.first()}) · $cleanTitle"
+            else -> "S${ep.season}:E${ep.episode} · $cleanTitle"
         }
     } ?: "Movie"
     val isActive: Boolean get() = state == MovieDownloadState.DOWNLOADING || state == MovieDownloadState.QUEUED
@@ -138,14 +151,17 @@ internal object MoviesDownloadVault {
         val row = items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
             ?: return null
         val covered = row.coveredEpisodes.distinct()
-        if (covered.size < 2) return null
+        val isRemappedSingle = covered.size == 1 &&
+            (covered.first() != episode.episode || !row.segmentLabel.isNullOrBlank())
+        if (covered.size < 2 && !isRemappedSingle) return null
         val sameSeason = title.episodes.filter { it.season == episode.season }
         val byNum = sameSeason.associateBy { it.episode }
         val parts = covered.mapIndexed { idx, epNum ->
             MultiEpisodePart(
                 partNumber = idx + 1,
                 episodeNumber = epNum,
-                title = byNum[epNum]?.title?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", true) },
+                title = byNum[epNum]?.title?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", true) }
+                    ?: if (covered.size == 1) row.segmentLabel else null,
             )
         }
         val anchorStart = row.episode?.episode ?: covered.min()
@@ -313,6 +329,7 @@ internal object MoviesDownloadVault {
         source: File,
         preserveForSeed: Boolean = false,
         coverage: MultiEpisodeCoverage? = null,
+        segmentThumbnail: String? = null,
         sourceKey: String? = null,
     ): File =
         synchronized(lock) {
@@ -321,7 +338,14 @@ internal object MoviesDownloadVault {
                 ?: throw MovieDownloadException("This download uses an unsupported video format.")
             val size = source.length()
             if (!source.isFile || size <= 0) throw MovieDownloadException("The downloaded file is incomplete.")
-            val coveredList = coverage?.takeIf { it.isMultiEpisode }?.episodes?.distinct().orEmpty()
+            val coveredList = coverage?.takeIf { it.isRemapped }?.episodes?.distinct().orEmpty()
+            val resolvedLabel = coverage?.takeIf { it.isRemapped }?.let { cov ->
+                val named = cov.parts.mapNotNull { part ->
+                    part.title?.takeIf { it.isNotBlank() && !it.equals("Episode ${part.episodeNumber}", true) }
+                }
+                if (named.size == cov.parts.size && named.isNotEmpty()) named.joinToString(" & ")
+                else cov.segmentLabel
+            } ?: coverage?.segmentLabel
             val complete = item.copy(
                 state = MovieDownloadState.COMPLETE,
                 message = null,
@@ -329,7 +353,8 @@ internal object MoviesDownloadVault {
                 progress = MovieDownloadProgress(size, size),
                 attempt = null,
                 coveredEpisodes = coveredList,
-                segmentLabel = coverage?.segmentLabel,
+                segmentLabel = resolvedLabel,
+                segmentThumbnail = segmentThumbnail ?: item.segmentThumbnail,
                 sourceKey = sourceKey,
             )
             val destination = requireNotNull(destination(context, complete))
@@ -467,8 +492,9 @@ private fun encode(item: MovieDownload): JSONObject = JSONObject().apply {
     put("requested", item.requestedAt)
     put("message", item.message)
     put("extension", item.fileExtension)
-    if (item.coveredEpisodes.size >= 2) put("covered_episodes", JSONArray(item.coveredEpisodes))
+    if (item.coveredEpisodes.isNotEmpty()) put("covered_episodes", JSONArray(item.coveredEpisodes))
     item.segmentLabel?.let { put("segment_label", it) }
+    item.segmentThumbnail?.let { put("segment_thumb", it) }
     item.sourceKey?.let { put("source_key", it) }
     if (item.state == MovieDownloadState.COMPLETE) put("size", item.progress?.total)
     item.episode?.let { episode ->
@@ -507,7 +533,7 @@ private fun readIndex(raw: String): List<MovieDownload> {
         val state = MovieDownloadState.entries.firstOrNull { it.name == row.optString("state") } ?: return@mapNotNull null
         val size = row.optLong("size")
         val coveredEpisodes = row.optJSONArray("covered_episodes")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i -> arr.optInt(i, -1).takeIf { it > 0 } }.distinct().sorted()
+            (0 until arr.length()).mapNotNull { i -> arr.optInt(i, -1).takeIf { it > 0 } }.distinct()
         }.orEmpty()
         MovieDownload(
             MovieTitle(
@@ -533,6 +559,7 @@ private fun readIndex(raw: String): List<MovieDownload> {
             size.takeIf { it > 0 }?.let { MovieDownloadProgress(it, it) },
             coveredEpisodes = coveredEpisodes,
             segmentLabel = row.text("segment_label"),
+            segmentThumbnail = row.text("segment_thumb"),
             sourceKey = row.text("source_key"),
         )
     }.distinctBy(MovieDownload::key)

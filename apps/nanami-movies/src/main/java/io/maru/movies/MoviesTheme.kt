@@ -519,6 +519,10 @@ internal fun NetflixContinueCard(
             )
 
             if (progress.season != null && progress.episode != null) {
+                val pairingVersion by MoviesSeasonPairingResolver.version.collectAsState()
+                val cwSetNum = remember(title.imdbId, progress.season, progress.episode, pairingVersion) {
+                    MoviesSeasonPairingResolver.setNumberForAnchor(title.imdbId, progress.season, progress.episode)
+                }
                 Surface(
                     shape = RoundedCornerShape(3.dp),
                     color = Color(0xDF000000),
@@ -527,7 +531,7 @@ internal fun NetflixContinueCard(
                         .padding(7.dp),
                 ) {
                     Text(
-                        text = "S${progress.season}:E${progress.episode}",
+                        text = if (cwSetNum != null) "S${progress.season} · Set $cwSetNum" else "S${progress.season}:E${progress.episode}",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,

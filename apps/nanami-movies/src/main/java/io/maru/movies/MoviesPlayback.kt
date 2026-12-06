@@ -335,7 +335,25 @@ private fun MoviePlaybackSession(
     val seasonEpisodeByNum = remember(seasonEpisodes) {
         seasonEpisodes.associateBy { it.episode }
     }
-    val activeCoverage = remember(useOffline, selected, sources, title.imdbId, episode, seasonEpisodes) {
+    val pairingVersion by MoviesSeasonPairingResolver.version.collectAsState()
+    LaunchedEffect(title.imdbId, episode?.season, seasonEpisodes.size) {
+        val seasonNum = episode?.season ?: return@LaunchedEffect
+        if (title.kind != MovieKind.SERIES || seasonNum <= 0 || seasonEpisodes.size < 2) return@LaunchedEffect
+        if (MoviesSeasonPairingResolver.cachedCoverages(title.imdbId, seasonNum) == null) {
+            MoviesSeasonPairingResolver.resolve(
+                title = title,
+                season = seasonNum,
+                seasonEpisodes = seasonEpisodes,
+                context = context,
+                onUpdate = {},
+            )
+        }
+    }
+    val cachedSeasonGroups = remember(title.imdbId, episode?.season, seasonEpisodes, pairingVersion) {
+        if (episode == null) emptyList()
+        else MoviesSeasonPairingResolver.cachedGroups(title.imdbId, episode.season, seasonEpisodes)
+    }
+    val activeCoverage = remember(useOffline, selected, sources, title.imdbId, episode, seasonEpisodes, pairingVersion) {
         if (episode == null) null
         else if (useOffline) {
             MoviesDownloadVault.downloadCoverage(title, episode)
@@ -373,11 +391,11 @@ private fun MoviePlaybackSession(
     val latestCoverage by rememberUpdatedState(activeCoverage)
     val latestSeasonByNum by rememberUpdatedState(seasonEpisodeByNum)
 
-    val smartNextEpisode = remember(title.episodes, episode, activeCoverage) {
-        resolveNextEpisodeSkippingCoverage(title.episodes, episode, activeCoverage)
+    val smartNextEpisode = remember(title.episodes, episode, activeCoverage, cachedSeasonGroups) {
+        resolveNextEpisodeSkippingCoverage(title.episodes, episode, activeCoverage, cachedSeasonGroups)
     }
-    val smartPreviousEpisode = remember(title.episodes, episode, activeCoverage) {
-        resolvePreviousEpisodeSkippingCoverage(title.episodes, episode, activeCoverage)
+    val smartPreviousEpisode = remember(title.episodes, episode, activeCoverage, cachedSeasonGroups) {
+        resolvePreviousEpisodeSkippingCoverage(title.episodes, episode, activeCoverage, cachedSeasonGroups)
     }
     val effectiveNextEpisodeAction: (() -> Unit)? = when {
         smartNextEpisode != null && onSelectEpisode != null -> { { onSelectEpisode(smartNextEpisode) } }
@@ -389,11 +407,18 @@ private fun MoviePlaybackSession(
         activeCoverage != null && activeCoverage.isMultiEpisode && title.episodes.isNotEmpty() -> null
         else -> onPreviousEpisode
     }
-    val nextEpisodeLabel = remember(smartNextEpisode, title.imdbId) {
+    val activeSetNumber = remember(title.imdbId, episode, seasonEpisodes, activeCoverage, pairingVersion) {
+        if (episode == null) null
+        else MoviesSeasonPairingResolver.setNumberForAnchor(title.imdbId, episode.season, episode.episode, seasonEpisodes)
+    }
+    val nextEpisodeLabel = remember(smartNextEpisode, title.imdbId, seasonEpisodes, pairingVersion) {
         smartNextEpisode?.let { ep ->
-            val cachedCov = MoviesSeasonPairingResolver.cachedCoverages(title.imdbId, ep.season)?.get(ep.episode)
-            if (cachedCov != null && cachedCov.isMultiEpisode) {
-                "Next: ${cachedCov.combinedTitleLabel()}"
+            val cachedCov = MoviesSeasonPairingResolver.cachedCoverageForAnchor(title.imdbId, ep.season, ep.episode)
+            val nextSetNum = MoviesSeasonPairingResolver.setNumberForAnchor(title.imdbId, ep.season, ep.episode, seasonEpisodes)
+            if (cachedCov != null && cachedCov.isRemapped) {
+                "Next: ${cachedCov.combinedTitleLabel(nextSetNum)}"
+            } else if (nextSetNum != null) {
+                "Next: Set $nextSetNum · ${ep.title}"
             } else {
                 val name = ep.title.takeIf { it.isNotBlank() && !it.equals("Episode ${ep.episode}", true) }
                 if (name != null) "Next: S${ep.season}:E${ep.episode} · $name" else "Next: S${ep.season}:E${ep.episode}"
@@ -647,7 +672,11 @@ private fun MoviePlaybackSession(
         prebufferPercent = 0
         ui = MoviePlaybackUi(position = resumePosition)
         val source = selected
-        val unitLabel = if (episode != null) "Episode ${episode.episode}" else "Movie"
+        val unitLabel = when {
+            activeSetNumber != null -> "Set $activeSetNumber"
+            episode != null -> "Episode ${episode.episode}"
+            else -> "Movie"
+        }
         if (useOffline && offlineFile != null) {
             status = "Opening saved download…"
             offlineSubtitleTracks = withContext(Dispatchers.IO) {
@@ -700,14 +729,32 @@ private fun MoviePlaybackSession(
         }
     }
 
+    val nowPlayingTitle = remember(title, episode, activeCoverage, activeSetNumber) {
+        when {
+            activeCoverage != null && activeCoverage.isRemapped -> activeCoverage.combinedTitleLabel(activeSetNumber)
+            episode != null && activeSetNumber != null -> "Set $activeSetNumber · ${episode.title}"
+            episode != null -> "S${episode.season}:E${episode.episode} · ${episode.title}"
+            else -> title.title
+        }
+    }
+
     LaunchedEffect(activeMedia, externalSubtitle) {
         player.stop()
         player.clearMediaItems()
         val media = activeMedia ?: return@LaunchedEffect
+        val subText = if (episode != null) title.title else title.year
+        val metaBuilder = MediaMetadata.Builder()
+            .setTitle(nowPlayingTitle)
+            .setDisplayTitle(nowPlayingTitle)
+            .setArtist(subText)
+            .setSubtitle(subText)
+        (title.backdrop ?: title.poster)?.let { art ->
+            runCatching { metaBuilder.setArtworkUri(Uri.parse(art)) }
+        }
         val item = MediaItem.Builder()
             .setUri(media.uri)
             .setMediaId(streamId)
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(episode?.title ?: title.title).build())
+            .setMediaMetadata(metaBuilder.build())
             .build()
         val video = if (media.torrent) ProgressiveMediaSource.Factory(media.factory).createMediaSource(item)
         else DefaultMediaSourceFactory(context).setDataSourceFactory(media.factory).createMediaSource(item)
@@ -878,9 +925,12 @@ private fun MoviePlaybackSession(
         }
     } else null
 
-    val miniSubtitle = remember(episode, title, activeCoverage) {
+    val miniSubtitle = remember(episode, title, activeCoverage, activeSetNumber) {
         if (activeCoverage != null && activeCoverage.isRemapped) {
-            activeCoverage.combinedTitleLabel()
+            activeCoverage.combinedTitleLabel(activeSetNumber)
+        } else if (episode != null && activeSetNumber != null) {
+            val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
+            if (epName != null) "Set $activeSetNumber · $epName" else "Set $activeSetNumber"
         } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
             if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
@@ -1106,6 +1156,7 @@ private fun MoviePlaybackSession(
                     isFullscreen = isFullscreen,
                     onToggleFullscreen = if (!isTv) { { onRequestFullscreen(!isFullscreen) } } else null,
                     multiEpisodeCoverage = activeCoverage,
+                    setNumber = activeSetNumber,
                     nextEpisodeLabel = nextEpisodeLabel,
                     tools = { visible ->
                         val clipSubSizeKey = when {
@@ -1183,6 +1234,7 @@ private fun MoviePlaybackSession(
                     }
                 },
                 multiEpisodeCoverage = activeCoverage,
+                setNumber = activeSetNumber,
                 nextEpisodeLabel = nextEpisodeLabel,
             )
         },

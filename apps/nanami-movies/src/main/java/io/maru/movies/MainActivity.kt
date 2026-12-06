@@ -234,6 +234,10 @@ private fun MoviesApp(
     var savedOrder by remember { mutableStateOf(library.savedOrder()) }
     var recent by remember { mutableStateOf(library.recent()) }
     var history by remember { mutableStateOf(library.history()) }
+    var slotResumes by remember { mutableStateOf(library.slotResumes()) }
+    LaunchedEffect(Unit) {
+        MoviesSeasonPairingResolver.init(activity)
+    }
     var remote by remember { mutableStateOf(emptySet<TitleRef>()) }
     var remoteHistory by remember { mutableStateOf(emptyList<WatchProgress>()) }
     var ratings by remember { mutableStateOf(library.ratings()) }
@@ -267,6 +271,7 @@ private fun MoviesApp(
     fun refreshProgress() {
         recent = library.recent()
         history = library.history()
+        slotResumes = library.slotResumes()
         pendingSyncCount = computePendingCount(accountKey)
     }
 
@@ -444,7 +449,7 @@ private fun MoviesApp(
             return
         }
         val position = if (rememberPosition) {
-            library.progress(title.ref, episode)?.takeIf { it.canResume }?.position ?: 0L
+            library.resumePositionFor(title.ref, episode)
         } else 0L
         playback = PlaybackRequest(title, episode, position, file ?: vault.completedFile(activity, title, episode))
         isPlayerMinimized = false
@@ -943,17 +948,17 @@ private fun MoviesApp(
                         } else {
                             castTargets[item.key] = item.title to item.episode
                             val startPos = if (rememberPosition) {
-                                library.progress(item.title.ref, item.episode)?.takeIf { it.canResume }?.position ?: 0L
+                                library.resumePositionFor(item.title.ref, item.episode)
                             } else 0L
                             castController.requestCast(
                                 DownloadedCastMedia(
                                     key = item.key,
-                                    title = item.episode?.let { "S${it.season}:E${it.episode} • ${it.title}" } ?: item.title.title,
+                                    title = if (item.episode != null) "${item.title.title} • ${item.label}" else item.title.title,
                                     seriesTitle = if (item.episode != null) item.title.title else null,
                                     subtitle = if (item.episode != null) item.title.title else "Downloaded Movie",
                                     seasonNumber = item.episode?.season,
                                     episodeNumber = item.episode?.episode,
-                                    artworkUrl = item.episode?.thumbnail ?: item.title.poster ?: item.title.backdrop,
+                                    artworkUrl = item.segmentThumbnail ?: item.episode?.thumbnail ?: item.title.poster ?: item.title.backdrop,
                                     file = file,
                                     startPositionMs = startPos,
                                     isMovie = item.title.kind == MovieKind.MOVIE,
@@ -977,6 +982,11 @@ private fun MoviesApp(
                                 onWatched = ::markWatched,
                                 onOpenRelated = { if (!isExpandedPlayer && route == currentRoute) openDetail(it) },
                                 history = combinedHistory,
+                                slotResumes = slotResumes,
+                                onClearSlotResume = { t, ep ->
+                                    library.clearSlotResume(t.ref, ep)
+                                    refreshProgress()
+                                },
                                 rating = ratings[route.title.ref] ?: 0,
                                 onRate = ::rate,
                                 watchStatus = tracking[route.title.ref],
@@ -1165,30 +1175,42 @@ private fun MoviesApp(
                     if (!reportProgress && !rememberPosition) return@MoviesPlayback
                     val completionThreshold = MoviesPreferences.completion(activity).coerceIn(10, 100)
                     val reachedCompletion = duration > 0L && position >= duration * completionThreshold / 100.0
-                    val coveredEpNums = coveredMultiEpisodes.mapTo(mutableSetOf()) { it.episode }
-                    val anchorIsCovered = coveredMultiEpisodes.isEmpty() ||
-                        (request.episode != null && request.episode.episode in coveredEpNums)
 
-                    val progress = library.record(
-                        title = request.title.ref,
-                        episode = request.episode,
-                        position = position,
-                        duration = duration,
-                        completion = completionThreshold,
-                        allowCompletion = reportProgress && anchorIsCovered,
-                    )
-                    if (reportProgress) {
-                        var shouldSync = false
-                        if (coveredMultiEpisodes.isEmpty()) {
-                            if (progress?.completed == true) {
-                                accountKey?.let { key ->
-                                    if (library.queueWatch(key, progress, true)) {
-                                        shouldSync = true
-                                    }
+                    if (coveredMultiEpisodes.isEmpty()) {
+                        val progress = library.record(
+                            title = request.title.ref,
+                            episode = request.episode,
+                            position = position,
+                            duration = duration,
+                            completion = completionThreshold,
+                            allowCompletion = reportProgress,
+                        )
+                        if (reportProgress && progress?.completed == true) {
+                            accountKey?.let { key ->
+                                if (library.queueWatch(key, progress, true)) {
+                                    pendingSyncCount = computePendingCount(key)
+                                    syncSignal.trySend(Unit)
                                 }
                             }
-                        } else if (reachedCompletion) {
-                            // Mark ALL episodes inside this combined 2-in-1 / 3-in-1 file watched ONLY after full completion!
+                        }
+                        if (progress != null) refreshProgress()
+                    } else if (!reachedCompletion) {
+                        // Store remapped set resume strictly in slot_resume so we NEVER collide with
+                        // Cinemeta episode watched status (e.g. Set 10 anchor E17 vs Set 6 real E17!).
+                        if (rememberPosition) {
+                            val slotProg = library.recordSlotResume(
+                                title = request.title.ref,
+                                episode = request.episode,
+                                position = position,
+                                duration = duration,
+                            )
+                            if (slotProg != null) refreshProgress()
+                        }
+                    } else {
+                        // Mark ALL real Cinemeta episodes inside this set watched ONLY on full completion,
+                        // and clear the file-slot resume marker without touching any unrelated anchor episode!
+                        var shouldSync = false
+                        if (reportProgress) {
                             for (coveredEp in coveredMultiEpisodes) {
                                 if (library.progress(request.title.ref, coveredEp)?.completed != true) {
                                     val extraProg = library.markWatched(request.title.ref, coveredEp, true)
@@ -1197,19 +1219,11 @@ private fun MoviesApp(
                                             shouldSync = true
                                         }
                                     }
-                                } else if (coveredEp.id == request.episode?.id && progress?.completed == true) {
-                                    accountKey?.let { key ->
-                                        if (library.queueWatch(key, progress, true)) {
-                                            shouldSync = true
-                                        }
-                                    }
                                 }
                             }
-                            if (!anchorIsCovered && request.episode != null) {
-                                // Clear temporary resume marker on mismatched anchor (e.g. S01E03 playing E4+E2)
-                                library.markWatched(request.title.ref, request.episode, false)
-                            }
                         }
+                        library.clearSlotResume(request.title.ref, request.episode)
+                        refreshProgress()
                         if (shouldSync) {
                             accountKey?.let { key ->
                                 pendingSyncCount = computePendingCount(key)

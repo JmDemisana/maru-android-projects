@@ -76,6 +76,8 @@ internal fun MovieDetails(
     onOpenRelated: ((MovieTitle) -> Unit)? = null,
     hideMature: Boolean = false,
     history: List<WatchProgress>? = null,
+    slotResumes: List<WatchProgress> = emptyList(),
+    onClearSlotResume: ((MovieTitle, MovieEpisode) -> Unit)? = null,
     rating: Int = 0,
     onRate: ((MovieTitle, Int) -> Unit)? = null,
     watchStatus: MovieWatchStatus? = null,
@@ -154,12 +156,23 @@ internal fun MovieDetails(
 
     val seasons = title.episodes.map(MovieEpisode::season).distinct().sorted()
     val titleHistory = history?.filter { it.title == title.ref }
+    val titleSlotResumes = remember(slotResumes, title.ref) {
+        slotResumes.filter { it.title == title.ref && it.canResume }
+    }
     fun progressFor(episode: MovieEpisode?): WatchProgress? =
         if (titleHistory == null) library.progress(title.ref, episode)
         else titleHistory.firstOrNull { it.season == episode?.season && it.episode == episode?.episode }
+    fun slotResumeFor(anchor: MovieEpisode?): WatchProgress? =
+        if (anchor == null) null
+        else titleSlotResumes.firstOrNull { it.season == anchor.season && it.episode == anchor.episode }
+            ?: library.slotResume(title.ref, anchor)?.takeIf { it.canResume }
 
-    val resume = if (titleHistory == null) library.recent().firstOrNull { it.title == title.ref }
-    else titleHistory.filter(WatchProgress::canResume).maxByOrNull(WatchProgress::updated)
+    val resume = run {
+        val fromSlots = titleSlotResumes.ifEmpty { library.slotResumes().filter { it.title == title.ref && it.canResume } }
+        val fromHistory = if (titleHistory == null) library.recent().filter { it.title == title.ref }
+        else titleHistory.filter(WatchProgress::canResume)
+        (fromSlots + fromHistory).maxByOrNull(WatchProgress::updated)
+    }
 
     val resumeEpisode = title.episodes.firstOrNull {
         it.season == resume?.season && it.episode == resume?.episode && (it.available || isDownloaded(title, it))
@@ -201,9 +214,9 @@ internal fun MovieDetails(
         if (title.kind != MovieKind.SERIES || !hasCombinedSets || episodeGroups.isEmpty()) {
             firstEpisode
         } else if (resume != null && resumeEpisode != null) {
-            val idx = episodeGroups.indexOfFirst { g ->
-                g.playEpisode.id == resumeEpisode.id || g.episodes.any { it.id == resumeEpisode.id }
-            }
+            val idx = episodeGroups.indexOfFirst { it.playEpisode.id == resumeEpisode.id }
+                .takeIf { it >= 0 }
+                ?: episodeGroups.indexOfFirst { g -> g.episodes.any { it.id == resumeEpisode.id } }
             if (idx >= 0) episodeGroups[idx].playEpisode else resumeEpisode
         } else {
             val nextIdx = episodeGroups.indexOfFirst { g ->
@@ -216,9 +229,9 @@ internal fun MovieDetails(
     val heroSetNumber = remember(heroPlayTarget, episodeGroups, hasCombinedSets) {
         if (!hasCombinedSets || heroPlayTarget == null) null
         else {
-            val idx = episodeGroups.indexOfFirst { g ->
-                g.playEpisode.id == heroPlayTarget.id || g.episodes.any { it.id == heroPlayTarget.id }
-            }
+            val idx = episodeGroups.indexOfFirst { it.playEpisode.id == heroPlayTarget.id }
+                .takeIf { it >= 0 }
+                ?: episodeGroups.indexOfFirst { g -> g.episodes.any { it.id == heroPlayTarget.id } }
             if (idx >= 0) idx + 1 else null
         }
     }
@@ -296,6 +309,7 @@ internal fun MovieDetails(
     if (downloadDialog && onDownload != null) {
         DownloadEpisodesDialog(
             available = downloadableEpisodes.size,
+            isSets = hasCombinedSets,
             close = { downloadDialog = false },
             enqueue = { count ->
                 onDownload(title, downloadableEpisodes.take(count))
@@ -844,7 +858,7 @@ internal fun MovieDetails(
                                 )
                                 Text(
                                     text = if (tab == DetailsTab.EPISODES && episodeGroups.isNotEmpty()) {
-                                        "Episodes (${episodeGroups.size})"
+                                        if (hasCombinedSets) "Sets (${episodeGroups.size})" else "Episodes (${episodeGroups.size})"
                                     } else tab.label,
                                     fontSize = 13.5.sp,
                                     fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
@@ -885,9 +899,12 @@ internal fun MovieDetails(
                 val anchorKey = downloadKey(title.imdbId, anchor)
                 val epDownload = titleDownloads.firstOrNull { it.key == anchorKey }
                 val epDownloaded = isDownloaded(title, anchor)
-                val groupProgress = progressFor(anchor)
-                    ?: group.episodes.firstNotNullOfOrNull { progressFor(it) }
                 val groupWatched = group.episodes.all { progressFor(it)?.completed == true }
+                val groupProgress = if (group.coverage?.isRemapped == true) {
+                    slotResumeFor(anchor) ?: progressFor(anchor)?.takeIf { it.canResume && !groupWatched }
+                } else {
+                    slotResumeFor(anchor) ?: progressFor(anchor)
+                }
                 Box(modifier = Modifier.animateItem()) {
                     MovieEpisodeCard(
                         title = title,
@@ -916,6 +933,7 @@ internal fun MovieDetails(
                         onWatched = onWatched?.let { cb ->
                             { w ->
                                 group.episodes.forEach { ep -> cb(title, ep, w) }
+                                onClearSlotResume?.invoke(title, anchor)
                             }
                         },
                     )
@@ -1452,16 +1470,23 @@ private fun MovieEpisodeCard(
 }
 
 @Composable
-private fun DownloadEpisodesDialog(available: Int, close: () -> Unit, enqueue: (Int) -> Unit) {
+private fun DownloadEpisodesDialog(
+    available: Int,
+    isSets: Boolean = false,
+    close: () -> Unit,
+    enqueue: (Int) -> Unit,
+) {
     var count by remember { mutableStateOf("") }
     val custom = count.toIntOrNull()?.takeIf { it in 1..available }
+    val unitPlural = if (isSets) "sets" else "episodes"
+    val unitSingle = if (isSets) "set" else "episode"
     AlertDialog(
         onDismissRequest = close,
         containerColor = NetflixSurface,
-        title = { Text("Download Episodes", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+        title = { Text(if (isSets) "Download Sets" else "Download Episodes", color = Color.White, fontWeight = FontWeight.ExtraBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("$available unwatched episodes ready to download", color = NetflixTextMuted, fontSize = 13.sp)
+                Text("$available unwatched $unitPlural ready to download", color = NetflixTextMuted, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (available > 5) {
                         NetflixChip("Next 5", selected = false, onClick = { enqueue(5) })
@@ -1473,7 +1498,7 @@ private fun DownloadEpisodesDialog(available: Int, close: () -> Unit, enqueue: (
                 OutlinedTextField(
                     value = count,
                     onValueChange = { count = it.filter(Char::isDigit).take(4) },
-                    label = { Text("Or enter custom episode count") },
+                    label = { Text("Or enter custom $unitSingle count") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     enabled = available > 0,

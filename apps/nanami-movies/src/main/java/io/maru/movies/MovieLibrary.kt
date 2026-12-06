@@ -117,13 +117,61 @@ internal class MovieLibrary(context: Context) {
         .sortedByDescending(WatchProgress::updated)
         .toList()
 
-    fun recent(): List<WatchProgress> = history()
+    fun slotResumes(): List<WatchProgress> = prefs.all.keys.asSequence()
+        .filter { it.startsWith("slot_resume/") }
+        .mapNotNull(::read)
+        .sortedByDescending(WatchProgress::updated)
+        .toList()
+
+    fun slotResume(title: TitleRef, episode: MovieEpisode?): WatchProgress? =
+        read("slot_resume/${WatchProgress(title, episode?.season, episode?.episode, 0, 0, 0).key}")
+
+    fun resumePositionFor(title: TitleRef, episode: MovieEpisode?): Long =
+        slotResume(title, episode)?.takeIf { it.canResume }?.position
+            ?: progress(title, episode)?.takeIf { it.canResume }?.position
+            ?: 0L
+
+    fun recent(): List<WatchProgress> = (slotResumes() + history())
         .filter(WatchProgress::canResume)
+        .sortedByDescending(WatchProgress::updated)
         .distinctBy(WatchProgress::title)
         .take(15)
 
     fun progress(title: TitleRef, episode: MovieEpisode?): WatchProgress? =
         read("progress/${WatchProgress(title, episode?.season, episode?.episode, 0, 0, 0).key}")
+
+    fun recordSlotResume(
+        title: TitleRef,
+        episode: MovieEpisode?,
+        position: Long,
+        duration: Long,
+    ): WatchProgress? {
+        if (episode == null || position <= 0 || duration <= 0) return null
+        val previous = slotResume(title, episode)
+        val progress = WatchProgress(title, episode.season, episode.episode, position, duration, System.currentTimeMillis(), completed = false)
+        if (previous != null && position == previous.position && duration == previous.duration) return previous
+        if (previous != null && progress.updated - previous.updated < 1_500 &&
+            kotlin.math.abs(position - previous.position) < 2_000
+        ) return previous
+        val edit = prefs.edit().putString("slot_resume/${progress.key}", progress.json().toString())
+        val legacy = progress(title, episode)
+        if (legacy != null && !legacy.completed) {
+            edit.remove("progress/${progress.key}")
+        }
+        edit.apply()
+        return progress
+    }
+
+    fun clearSlotResume(title: TitleRef, episode: MovieEpisode?) {
+        if (episode == null) return
+        val key = WatchProgress(title, episode.season, episode.episode, 0, 0, 0).key
+        val edit = prefs.edit().remove("slot_resume/$key")
+        val legacy = progress(title, episode)
+        if (legacy != null && !legacy.completed) {
+            edit.remove("progress/$key")
+        }
+        edit.apply()
+    }
 
     fun record(
         title: TitleRef,

@@ -61,6 +61,7 @@ internal fun MoviesWatchInfoSheet(
     onEnterFullscreen: () -> Unit,
     onOpenTitleDetail: ((MovieTitle) -> Unit)?,
     multiEpisodeCoverage: MultiEpisodeCoverage? = null,
+    setNumber: Int? = null,
     nextEpisodeLabel: String? = null,
 ) {
     var hydratedTitle by remember(title.ref) { mutableStateOf(title) }
@@ -108,9 +109,12 @@ internal fun MoviesWatchInfoSheet(
         )
     }
 
-    val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage) {
+    val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage, setNumber) {
         if (multiEpisodeCoverage != null && multiEpisodeCoverage.isRemapped) {
-            multiEpisodeCoverage.combinedTitleLabel()
+            multiEpisodeCoverage.combinedTitleLabel(setNumber)
+        } else if (episode != null && setNumber != null) {
+            val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
+            if (epName != null) "Set $setNumber · $epName" else "Set $setNumber"
         } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
             if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
@@ -474,11 +478,12 @@ internal fun MoviesWatchInfoSheet(
             }
 
             // TV Series Episodes List with Season Switcher
+            val inSetSeason = seasonGroups.any { it.isCombined }
             if (hydratedTitle.kind == MovieKind.SERIES && availableEpisodes.isNotEmpty() && onSelectEpisode != null) {
                 item(key = "episodes_header") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Episodes (${seasonGroups.size})",
+                            text = if (inSetSeason) "Sets (${seasonGroups.size})" else "Episodes (${seasonGroups.size})",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -700,6 +705,14 @@ internal fun MoviesWatchInfoSheet(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
+                                    if (inSetSeason) {
+                                        Text(
+                                            text = "Set $setNum (E${ep.episode})",
+                                            color = NetflixRed,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                        )
+                                    }
                                     Text(
                                         text = if (ep.title.isBlank() || ep.title.equals("Episode ${ep.episode}", true)) {
                                             "Episode ${ep.episode}"

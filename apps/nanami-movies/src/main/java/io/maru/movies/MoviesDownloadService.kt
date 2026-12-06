@@ -187,9 +187,12 @@ class MoviesDownloadService : Service() {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val launch = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val percent = progress?.fraction?.times(100)?.roundToInt()?.coerceIn(0, 99)
+        val notifTitle = item?.let { dl ->
+            if (dl.episode != null) "${dl.title.title} · ${dl.label}" else dl.title.title
+        } ?: "Nanami Movies"
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(item?.title?.title ?: "Nanami Movies")
+            .setContentTitle(notifTitle)
             .setContentText(message)
             .setContentIntent(PendingIntent.getActivity(this, 0, launch, flags))
             .setOnlyAlertOnce(true)
@@ -300,14 +303,27 @@ private suspend fun fetchDownload(
                 MoviesDownloadVault.cachedTitle(item.title.imdbId)?.episodes.orEmpty()
             }
             val rawCoverage = detectMultiEpisodeCoverage(candidate, item.episode, knownEpisodes)
-            val coverage = if (rawCoverage != null && item.episode != null && rawCoverage.segmentLabel.isNullOrBlank()) {
-                MoviesSeasonPairingResolver.cachedCoverageForFile(
-                    item.title.imdbId,
-                    item.episode.season,
-                    rawCoverage.fileEpisodes,
-                ) ?: rawCoverage
-            } else {
-                rawCoverage
+            val coverage = when {
+                rawCoverage != null && item.episode != null && rawCoverage.segmentLabel.isNullOrBlank() -> {
+                    MoviesSeasonPairingResolver.cachedCoverageForFile(
+                        item.title.imdbId,
+                        item.episode.season,
+                        rawCoverage.fileEpisodes,
+                    ) ?: rawCoverage
+                }
+                rawCoverage != null -> rawCoverage
+                item.episode != null -> {
+                    detectSingleSlotRemap(candidates, item.episode, knownEpisodes)
+                        ?: MoviesSeasonPairingResolver.cachedCoverageForAnchor(
+                            item.title.imdbId,
+                            item.episode.season,
+                            item.episode.episode,
+                        )?.takeIf { it.isRemapped }
+                }
+                else -> null
+            }
+            val segmentThumb = coverage?.takeIf { it.isRemapped }?.episodes?.firstOrNull()?.let { firstEpNum ->
+                knownEpisodes.firstOrNull { it.season == item.episode?.season && it.episode == firstEpNum }?.thumbnail
             }
             val dedupKey = streamDedupKey(candidate)
             val savedFile = MoviesDownloadVault.finish(
@@ -316,6 +332,7 @@ private suspend fun fetchDownload(
                 source = file,
                 preserveForSeed = seeding != null,
                 coverage = coverage,
+                segmentThumbnail = segmentThumb,
                 sourceKey = dedupKey,
             )
             runCatching {
