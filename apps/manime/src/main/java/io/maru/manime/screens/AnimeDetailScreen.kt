@@ -93,7 +93,8 @@ fun AnimeDetailScreen(
     onUserClick: (String) -> Unit = {},
     onLoginClick: () -> Unit = {},
     onCastOffline: ((OfflineEpisodeEntry) -> Unit)? = null,
-    activeCastKey: String? = null
+    activeCastKey: String? = null,
+    onStartPlayback: ((ActiveAnimePlayback) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -790,6 +791,27 @@ fun AnimeDetailScreen(
         }
     }
 
+    fun launchEpisode(ep: CrunchyEpisodeMeta) {
+        val lastPlayable = completeEpisodes.lastOrNull()?.episodeNumber ?: latestAiredEp ?: ep.episodeNumber
+        if (onStartPlayback != null) {
+            onStartPlayback(
+                ActiveAnimePlayback(
+                    media = currentMedia,
+                    episodeNum = ep.episodeNumber,
+                    episodeTitle = ep.title,
+                    initialAudioMode = if (hasAnyDub) selectedAudioMode else "SUB",
+                    hasEnglishDub = hasAnyDub,
+                    episodes = completeEpisodes,
+                    isSingleStandalone = isSingleStandalone,
+                    offlineOnly = false,
+                    lastPlayableEpisode = lastPlayable
+                )
+            )
+        } else {
+            activePlayingEp = ep
+        }
+    }
+
     if (activePlayingEp != null) {
         val ep = activePlayingEp!!
         val lastPlayable = completeEpisodes.lastOrNull()?.episodeNumber ?: latestAiredEp ?: ep.episodeNumber
@@ -989,7 +1011,7 @@ fun AnimeDetailScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = { if (activePlayingEp == null) activePlayingEp = targetEpMeta },
+                            onClick = { targetEpMeta?.let(::launchEpisode) },
                             enabled = targetEpMeta != null,
                             modifier = Modifier
                                 .weight(1f)
@@ -1519,7 +1541,7 @@ fun AnimeDetailScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
-                                    .clickable { if (activePlayingEp == null) activePlayingEp = streamEp }
+                                    .clickable { launchEpisode(streamEp) }
                             ) {
                                 Row(
                                     modifier = Modifier

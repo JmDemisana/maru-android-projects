@@ -56,6 +56,8 @@ internal fun PlayerHeader(
     title: String,
     episode: String,
     onBack: () -> Unit,
+    isMinimizeChevron: Boolean = false,
+    compact: Boolean = false,
     onClipClick: (() -> Unit)? = null,
     onLockClick: (() -> Unit)? = null,
     onPipClick: (() -> Unit)? = null,
@@ -64,75 +66,102 @@ internal fun PlayerHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (compact) 2.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
             onClick = onBack,
-            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+            modifier = Modifier
+                .then(if (compact) Modifier.size(38.dp) else Modifier)
+                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
         ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            Icon(
+                imageVector = if (isMinimizeChevron) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = if (isMinimizeChevron) "Minimize player" else "Back",
+                tint = Color.White,
+                modifier = Modifier.size(if (isMinimizeChevron) 26.dp else 22.dp)
+            )
         }
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .padding(horizontal = if (compact) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp)
         ) {
             Text(
                 text = title,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleSmall
+                style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
             Text(
                 text = episode,
                 color = Color(0xFFD0D3DC),
-                style = MaterialTheme.typography.bodySmall
+                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         }
         if (onClipClick != null) {
             IconButton(
                 onClick = onClipClick,
-                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                modifier = Modifier
+                    .then(if (compact) Modifier.size(36.dp) else Modifier)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.ContentCut,
                     contentDescription = "Save snippet to gallery",
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compact) 19.dp else 22.dp)
                 )
             }
         }
         if (onPipClick != null) {
             IconButton(
                 onClick = onPipClick,
-                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                modifier = Modifier
+                    .then(if (compact) Modifier.size(36.dp) else Modifier)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
             ) {
                 Icon(
                     Icons.Default.PictureInPictureAlt,
                     contentDescription = "Picture in picture",
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compact) 19.dp else 22.dp)
                 )
             }
         }
         if (onLockClick != null) {
             IconButton(
                 onClick = onLockClick,
-                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                modifier = Modifier
+                    .then(if (compact) Modifier.size(36.dp) else Modifier)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
             ) {
                 Icon(
                     Icons.Default.LockOpen,
                     contentDescription = "Lock controls",
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compact) 19.dp else 22.dp)
                 )
             }
         }
         if (onSettings != null) {
             IconButton(
                 onClick = onSettings,
-                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                modifier = Modifier
+                    .then(if (compact) Modifier.size(36.dp) else Modifier)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
             ) {
-                Icon(Icons.Default.Settings, contentDescription = "Playback settings", tint = Color.White)
+                Icon(
+                    Icons.Default.Settings,
+                    contentDescription = "Playback settings",
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compact) 19.dp else 22.dp)
+                )
             }
         }
     }
@@ -146,9 +175,11 @@ internal fun PlayerLoading(
     torrentRequest: String?,
     serviceStatus: State<ActiveStreamStatus>,
     onBack: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    isMinimizeChevron: Boolean = false,
+    compact: Boolean = false
 ) {
-    PlayerStatusLayout(title, episode, onBack, onSettings) {
+    PlayerStatusLayout(title, episode, onBack, onSettings, isMinimizeChevron, compact) {
         val status = if (torrentRequest == null) null
         else serviceStatus.value.takeIf { it.requestId == torrentRequest && !it.isReady }
         val stateLabel = when {
@@ -159,9 +190,18 @@ internal fun PlayerLoading(
             lookingForSource -> "Finding fastest video source…"
             else -> "Preparing video…"
         }
-        CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
-        Spacer(Modifier.height(4.dp))
-        Text(stateLabel, color = Color.White, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
+        CircularProgressIndicator(
+            color = CrunchyOrange,
+            strokeWidth = 3.dp,
+            modifier = Modifier.size(if (compact) 28.dp else 36.dp)
+        )
+        Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
+        Text(
+            text = stateLabel,
+            color = Color.White,
+            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+            textAlign = TextAlign.Center
+        )
         if (status?.phase == "prebuffer" && status.progressPercent > 0) {
             val animProgress by animateFloatAsState(
                 targetValue = (status.progressPercent / 100f).coerceIn(0f, 1f),
@@ -171,7 +211,7 @@ internal fun PlayerLoading(
             LinearProgressIndicator(
                 progress = { animProgress },
                 modifier = Modifier
-                    .widthIn(max = 220.dp)
+                    .widthIn(max = if (compact) 180.dp else 220.dp)
                     .fillMaxWidth()
                     .height(4.dp),
                 color = CrunchyOrange,
@@ -189,26 +229,34 @@ internal fun PlayerProblem(
     retryLabel: String,
     onBack: () -> Unit,
     onRetry: () -> Unit,
-    onSettings: (() -> Unit)? = null
+    onSettings: (() -> Unit)? = null,
+    isMinimizeChevron: Boolean = false,
+    compact: Boolean = false
 ) {
-    PlayerStatusLayout(title, episode, onBack, onSettings) {
-        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(36.dp))
+    PlayerStatusLayout(title, episode, onBack, onSettings, isMinimizeChevron, compact) {
+        Icon(
+            Icons.Default.ErrorOutline,
+            contentDescription = null,
+            tint = CrunchyOrange,
+            modifier = Modifier.size(if (compact) 28.dp else 36.dp)
+        )
         Text(
             text = message,
             color = Color.White,
             textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyMedium
+            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
         Button(
             onClick = onRetry,
             colors = ButtonDefaults.buttonColors(
                 containerColor = CrunchyOrange,
                 contentColor = Color.Black
             ),
-            shape = RoundedCornerShape(6.dp)
+            shape = RoundedCornerShape(6.dp),
+            contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding
         ) {
-            Text(retryLabel, fontWeight = FontWeight.ExtraBold)
+            Text(retryLabel, fontWeight = FontWeight.ExtraBold, fontSize = if (compact) 12.sp else 14.sp)
         }
     }
 }
@@ -219,25 +267,34 @@ private fun PlayerStatusLayout(
     episode: String,
     onBack: () -> Unit,
     onSettings: (() -> Unit)?,
+    isMinimizeChevron: Boolean,
+    compact: Boolean,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
         Modifier
             .fillMaxSize()
             .background(Color(0xEB08090C))
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .then(if (compact) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
     ) {
-        PlayerHeader(title, episode, onBack, onSettings = onSettings)
+        PlayerHeader(
+            title = title,
+            episode = episode,
+            onBack = onBack,
+            isMinimizeChevron = isMinimizeChevron,
+            compact = compact,
+            onSettings = onSettings
+        )
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = if (compact) 16.dp else 24.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
                 content = content
             )
         }
@@ -250,9 +307,15 @@ internal fun PlayerTransportButton(
     label: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    primary: Boolean = false
+    primary: Boolean = false,
+    compact: Boolean = false
 ) {
-    val size = if (primary) 62.dp else 48.dp
+    val size = when {
+        primary && compact -> 48.dp
+        primary -> 62.dp
+        compact -> 38.dp
+        else -> 48.dp
+    }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -272,7 +335,14 @@ internal fun PlayerTransportButton(
                 enabled -> Color.White
                 else -> Color(0x55FFFFFF)
             },
-            modifier = Modifier.size(if (primary) 34.dp else 24.dp)
+            modifier = Modifier.size(
+                when {
+                    primary && compact -> 26.dp
+                    primary -> 34.dp
+                    compact -> 20.dp
+                    else -> 24.dp
+                }
+            )
         )
     }
 }
@@ -291,7 +361,10 @@ internal fun PlayerTimeline(
     skipIntervals: List<AniSkipInterval> = emptyList(),
     onScrub: (Boolean) -> Unit,
     onSeek: (Long) -> Unit,
-    onOpenSettings: (() -> Unit)? = null
+    onOpenSettings: (() -> Unit)? = null,
+    isFullscreen: Boolean = true,
+    onToggleFullscreen: (() -> Unit)? = null,
+    compact: Boolean = false
 ) {
     val end = duration.longValue
     val current = position.longValue
@@ -358,7 +431,7 @@ internal fun PlayerTimeline(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = if (compact) 8.dp else 16.dp)
     ) {
         Box(
             modifier = Modifier.fillMaxWidth()
@@ -520,7 +593,7 @@ internal fun PlayerTimeline(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                .padding(start = 10.dp, end = if (onToggleFullscreen != null) 4.dp else 10.dp, bottom = if (compact) 4.dp else 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -538,19 +611,39 @@ internal fun PlayerTimeline(
                 modifier = Modifier.clickable { showRemaining = !showRemaining }
             )
 
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = Color(0x8016181D),
-                border = BorderStroke(1.dp, CrunchyBorder),
-                modifier = if (onOpenSettings != null) Modifier.clickable(onClick = onOpenSettings) else Modifier
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = label,
-                    color = CrunchyTeal,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color(0x8016181D),
+                    border = BorderStroke(1.dp, CrunchyBorder),
+                    modifier = if (onOpenSettings != null) Modifier.clickable(onClick = onOpenSettings) else Modifier
+                ) {
+                    Text(
+                        text = label,
+                        color = CrunchyTeal,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                if (onToggleFullscreen != null) {
+                    IconButton(
+                        onClick = onToggleFullscreen,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 17.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
             }
         }
     }

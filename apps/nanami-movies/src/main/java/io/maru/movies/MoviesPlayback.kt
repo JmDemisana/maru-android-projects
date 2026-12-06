@@ -6,21 +6,22 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Rect
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
 import android.util.Rational
 import android.view.KeyEvent
-import android.view.WindowManager
+import android.view.LayoutInflater
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -29,15 +30,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -70,6 +69,10 @@ import io.maru.manime.cast.NanamiCastSubtitleHelper
 import io.maru.manime.extensions.StremioStreamResult
 import io.maru.manime.extensions.SubtitleTrack
 import io.maru.manime.player.LiveCueRecorder
+import io.maru.manime.player.LocalNanamiPipController
+import io.maru.manime.player.NanamiWatchLayout
+import io.maru.manime.player.NanamiWatchWindowEffect
+import io.maru.manime.player.WatchOrientationMode
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
@@ -125,12 +128,76 @@ internal fun MoviesPlayback(
     onBack: () -> Unit,
     offlineFile: File? = null,
     preferredQuality: String = "1080p",
+    catalog: MoviesCatalog? = null,
+    saved: Boolean = false,
+    onToggleSaved: (() -> Unit)? = null,
+    isMinimized: Boolean = false,
+    onMinimizedChange: (Boolean) -> Unit = {},
+    bottomNavClearance: Dp = 12.dp,
+    onOpenTitleDetail: ((MovieTitle) -> Unit)? = null,
+    onSelectEpisode: ((MovieEpisode) -> Unit)? = null,
     onNextEpisode: (() -> Unit)? = null,
     onPreviousEpisode: (() -> Unit)? = null,
 ) {
     val activity = LocalContext.current.findMoviesActivity()
+    val pipController = LocalNanamiPipController.current
     val isTv = rememberDeviceFormFactor() == NanamiDeviceFormFactor.TV
-    MovieLandscapeWindow(activity, isTv)
+    val isLandscapeConfig = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    var orientationMode by remember { mutableStateOf(WatchOrientationMode.AUTO) }
+    var inPip by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
+    var isActivelyPlaying by remember { mutableStateOf(true) }
+
+    val isFullscreen = isTv ||
+        orientationMode == WatchOrientationMode.LOCKED_LANDSCAPE ||
+        (orientationMode == WatchOrientationMode.AUTO && isLandscapeConfig)
+
+    LaunchedEffect(orientationMode, isLandscapeConfig) {
+        if (orientationMode == WatchOrientationMode.LOCKED_PORTRAIT && !isLandscapeConfig) {
+            delay(1_500L)
+            orientationMode = WatchOrientationMode.AUTO
+        }
+    }
+
+    LaunchedEffect(isMinimized) {
+        if (isMinimized) {
+            orientationMode = WatchOrientationMode.AUTO
+        }
+    }
+
+    DisposableEffect(activity) {
+        val component = activity as? ComponentActivity
+        val pipEvents = Consumer<PictureInPictureModeChangedInfo> { info ->
+            inPip = info.isInPictureInPictureMode
+        }
+        component?.addOnPictureInPictureModeChangedListener(pipEvents)
+        onDispose {
+            component?.removeOnPictureInPictureModeChangedListener(pipEvents)
+            pipController?.clear(activity)
+        }
+    }
+
+    NanamiWatchWindowEffect(
+        activity = activity,
+        isTv = isTv,
+        isInPip = inPip,
+        isMinimized = isMinimized,
+        isFullscreen = isFullscreen,
+        orientationMode = orientationMode,
+        keepScreenOn = !isMinimized || isActivelyPlaying,
+    )
+
+    val requestFullscreen: (Boolean) -> Unit = { enter ->
+        if (!isTv) {
+            if (enter) {
+                onMinimizedChange(false)
+                orientationMode = WatchOrientationMode.LOCKED_LANDSCAPE
+            } else {
+                orientationMode = WatchOrientationMode.LOCKED_PORTRAIT
+            }
+        }
+    }
+
     MoviePlaybackSession(
         title = title,
         episode = episode,
@@ -140,6 +207,18 @@ internal fun MoviesPlayback(
         offlineFile = offlineFile,
         preferredQuality = preferredQuality,
         isTv = isTv,
+        catalog = catalog,
+        saved = saved,
+        onToggleSaved = onToggleSaved,
+        isMinimized = isMinimized,
+        onMinimizedChange = onMinimizedChange,
+        isFullscreen = isFullscreen,
+        onRequestFullscreen = requestFullscreen,
+        inPip = inPip,
+        bottomNavClearance = bottomNavClearance,
+        onPlayingStateChanged = { isActivelyPlaying = it },
+        onOpenTitleDetail = onOpenTitleDetail,
+        onSelectEpisode = onSelectEpisode,
         onNextEpisode = onNextEpisode,
         onPreviousEpisode = onPreviousEpisode,
     )
@@ -156,6 +235,18 @@ private fun MoviePlaybackSession(
     offlineFile: File?,
     preferredQuality: String,
     isTv: Boolean,
+    catalog: MoviesCatalog?,
+    saved: Boolean,
+    onToggleSaved: (() -> Unit)?,
+    isMinimized: Boolean,
+    onMinimizedChange: (Boolean) -> Unit,
+    isFullscreen: Boolean,
+    onRequestFullscreen: (Boolean) -> Unit,
+    inPip: Boolean,
+    bottomNavClearance: Dp,
+    onPlayingStateChanged: (Boolean) -> Unit,
+    onOpenTitleDetail: ((MovieTitle) -> Unit)?,
+    onSelectEpisode: ((MovieEpisode) -> Unit)?,
     onNextEpisode: (() -> Unit)?,
     onPreviousEpisode: (() -> Unit)?,
 ) {
@@ -222,7 +313,9 @@ private fun MoviePlaybackSession(
     var isScrubbing by remember(streamId) { mutableStateOf(false) }
     var controlPulse by remember(streamId) { mutableIntStateOf(0) }
     var locked by remember(streamId) { mutableStateOf(false) }
-    var inPip by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
+    var videoBoundsRect by remember { mutableStateOf<Rect?>(null) }
+    var wasInPip by remember { mutableStateOf(false) }
+    val pipController = LocalNanamiPipController.current
     val supportsPip = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
     var subtitleOptions by remember(streamId) { mutableStateOf<List<SubtitleTrack>?>(null) }
     var offlineSubtitleTracks by remember(streamId, offlineFile) { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
@@ -335,7 +428,7 @@ private fun MoviePlaybackSession(
         }
     }
 
-    BackHandler(!inPip) {
+    BackHandler(!isMinimized && !inPip) {
         when {
             showSettingsSheet -> showSettingsSheet = false
             isTv && controls -> controls = false
@@ -343,6 +436,8 @@ private fun MoviePlaybackSession(
                 locked = false
                 resetControls()
             }
+            !isTv && isFullscreen -> onRequestFullscreen(false)
+            !isTv -> onMinimizedChange(true)
             else -> {
                 captureProgress()
                 player.pause()
@@ -351,16 +446,14 @@ private fun MoviePlaybackSession(
         }
     }
 
-    val revealControls by rememberUpdatedState<() -> Unit>(::resetControls)
-    val dismissSettings by rememberUpdatedState<() -> Unit>({ showSettingsSheet = false })
-    DisposableEffect(activity) {
-        val component = activity as? ComponentActivity
-        val pipEvents = Consumer<PictureInPictureModeChangedInfo> { info ->
-            inPip = info.isInPictureInPictureMode
-            if (inPip) dismissSettings() else revealControls()
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            wasInPip = true
+            showSettingsSheet = false
+            controls = false
+        } else {
+            resetControls()
         }
-        component?.addOnPictureInPictureModeChangedListener(pipEvents)
-        onDispose { component?.removeOnPictureInPictureModeChangedListener(pipEvents) }
     }
 
     DisposableEffect(player, lifecycle) {
@@ -402,7 +495,14 @@ private fun MoviePlaybackSession(
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && activity?.isInPictureInPictureMode != true) {
                 captureProgress()
-                if (!backgroundAvailable || !player.isPlaying) player.pause()
+                if (wasInPip) {
+                    wasInPip = false
+                    player.pause()
+                } else if (!backgroundAvailable || !player.isPlaying) {
+                    player.pause()
+                }
+            } else if (event == Lifecycle.Event.ON_RESUME && activity?.isInPictureInPictureMode != true) {
+                wasInPip = false
             }
         }
         player.addListener(listener)
@@ -653,296 +753,371 @@ private fun MoviePlaybackSession(
     }
 
     val playerRootFocus = remember { FocusRequester() }
-    LaunchedEffect(controls, showSettingsSheet, problem) {
-        if (!controls && !showSettingsSheet && problem == null) {
+    LaunchedEffect(controls, showSettingsSheet, problem, isMinimized) {
+        if (!isMinimized && !controls && !showSettingsSheet && problem == null) {
             runCatching { playerRootFocus.requestFocus() }
         }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .focusRequester(playerRootFocus)
-            .focusable()
-            .onPreviewKeyEvent { keyEvent ->
-                val native = keyEvent.nativeKeyEvent
-                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                when (native.keyCode) {
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                        togglePlayPause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                        if (!player.playWhenReady || ended) togglePlayPause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                        if (player.playWhenReady) togglePlayPause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        seekTo(ui.position + 10_000L)
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        seekTo(ui.position - 10_000L)
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (isTv && !controls && !showSettingsSheet && ui.seekable) {
-                            seekTo(ui.position - 10_000L)
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (isTv && !controls && !showSettingsSheet && ui.seekable) {
-                            seekTo(ui.position + 10_000L)
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (isTv && !controls && !showSettingsSheet) {
-                            resetControls()
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (isTv && !controls && !showSettingsSheet) {
-                            togglePlayPause()
-                            true
-                        } else false
-                    }
-                    else -> false
-                }
-            },
-    ) {
-        // Bottom-most pointer shield so NO touch event inside MoviesPlayback can ever leak to screens behind it!
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            event.changes.forEach { it.consume() }
-                        }
-                    }
-                },
-        )
+    val isCurrentlyPlaying = playIntent && !ended && (ui.playing || player.playWhenReady)
+    LaunchedEffect(isCurrentlyPlaying) {
+        onPlayingStateChanged(isCurrentlyPlaying)
+    }
 
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { PlayerView(it).apply { useController = false; this.player = player } },
-            update = { view ->
-                if (view.player !== player) view.player = player
-                view.resizeMode = options.fit.resizeMode
-                view.subtitleView?.apply {
-                    setApplyEmbeddedFontSizes(false)
-                    setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * options.subtitleSize)
-                    setStyle(
-                        CaptionStyleCompat(
-                            android.graphics.Color.WHITE,
-                            if (options.subtitleBackground) 0xBE000000.toInt() else android.graphics.Color.TRANSPARENT,
-                            android.graphics.Color.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                            android.graphics.Color.BLACK,
-                            null,
-                        )
-                    )
-                }
-            },
+    val latestTogglePlayPause by rememberUpdatedState(::togglePlayPause)
+    val latestSeekTo by rememberUpdatedState(::seekTo)
+    val latestUiPosition by rememberUpdatedState(ui.position)
+    LaunchedEffect(pipController, isTv, supportsPip, isCurrentlyPlaying, problem, videoBoundsRect) {
+        pipController?.onTogglePlayPause = { latestTogglePlayPause() }
+        pipController?.onSeekDelta = { delta -> latestSeekTo(latestUiPosition + delta) }
+        pipController?.updateState(
+            activity = activity,
+            eligible = !isTv && supportsPip && isCurrentlyPlaying && problem == null,
+            playing = isCurrentlyPlaying,
+            sourceRect = videoBoundsRect,
         )
+    }
 
-        MoviePlayerChrome(
-            title = title,
-            episode = episode,
-            ui = ui,
-            sourceBadgeLabel = sourceBadgeLabel,
-            advisory = advisory,
-            showOpeningAdvisory = showOpeningAdvisory && !showSettingsSheet,
-            segments = segmentOptions,
-            loading = loading,
-            loadingProgressPercent = if (loading != null && !hasRenderedFrame) prebufferPercent else 0,
-            rebuffering = showRebuffering,
-            problem = problem,
-            controls = controls && !inPip && !showSettingsSheet,
-            locked = locked && !inPip,
-            hideChrome = inPip,
-            persistentProgress = options.persistentProgress && !showSettingsSheet,
-            swipeGestures = options.swipeGestures && !showSettingsSheet,
-            skipSegment = activeSegment.takeUnless { showSettingsSheet },
-            nextCountdown = nextCountdown.takeUnless { showSettingsSheet },
-            onScrubChange = { active ->
-                isScrubbing = active
-                if (active) resetControls()
-            },
-            onCancelNext = { nextCountdown = null },
-            onSkipSegment = { segment -> seekTo(segment.end) },
-            onToggleControls = { if (controls) controls = false else resetControls() },
-            onBack = {
-                captureProgress()
-                player.pause()
-                onBack()
-            },
-            // Open half-screen Playback Settings (Video Sources FIRST when still loading or on error, matching Nanami Anime!)
-            onSettings = {
-                showVideoSourcesFirst = !hasRenderedFrame || loading != null || problem != null
-                showSettingsSheet = true
-            },
-            onSources = {
-                showVideoSourcesFirst = true
-                showSettingsSheet = true
-            },
-            onLock = if (isTv) null else ({ locked = !locked; resetControls() }),
-            onPip = if (!isTv && supportsPip && ui.ready && activity != null) ({
+    val enterPipNow: (() -> Unit)? = if (!isTv && supportsPip && activity != null) {
+        {
+            if (pipController != null) {
+                pipController.enterPipNow(activity)
+            } else {
                 runCatching {
                     activity.enterPictureInPictureMode(
                         PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
                     )
                 }
-            }) else null,
-            onTogglePlayback = { togglePlayPause() },
-            onSeek = ::seekTo,
-            onPreviousEpisode = onPreviousEpisode?.let { { captureProgress(); it() } },
-            onNextEpisode = onNextEpisode?.let { { captureProgress(); it() } },
-            readBrightness = { currentBrightness(activity) },
-            setBrightness = { value ->
-                activity?.window?.let { window ->
-                    window.attributes = window.attributes.apply { screenBrightness = value.coerceIn(0.03f, 1f) }
-                }
-            },
-            readVolume = {
-                deviceAudio?.let {
-                    it.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
-                        it.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                } ?: 0.5f
-            },
-            setVolume = { value ->
-                deviceAudio?.let {
-                    runCatching {
-                        it.setStreamVolume(
-                            AudioManager.STREAM_MUSIC,
-                            (value * it.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).roundToInt(),
-                            0,
-                        )
-                    }
-                }
-            },
-            onRetry = {
-                failure = null
-                if (useOffline) {
-                    useOffline = false
-                    if (selected == null) sources?.let(::chooseInitial)
-                } else if (selected != null && !lookupError) {
-                    val source = selected
-                    attempted.clear()
-                    if (source != null) attempted.add(source)
-                    sourceAttempt++
-                } else lookupAttempt++
-            },
-            retryLabel = if (useOffline) "Try Streaming Instead" else "Try Again",
-            tools = { visible ->
-                val clipSubSizeKey = when {
-                    options.subtitleSize <= 0.85f -> "SMALL"
-                    options.subtitleSize >= 1.40f -> "EXTRA_LARGE"
-                    options.subtitleSize >= 1.20f -> "LARGE"
-                    else -> "MEDIUM"
-                }
-                MoviesPlayerTools(
-                    title = title,
-                    episode = episode,
-                    activeSource = selected.takeUnless { useOffline },
-                    mediaUri = activeMedia?.uri,
-                    dataSource = activeMedia?.factory,
-                    position = ui.position,
-                    duration = ui.duration,
-                    activeSubtitle = externalSubtitle ?: offlineSubtitleTracks.firstOrNull(),
-                    subtitleBlackFill = options.subtitleBackground,
-                    subtitleSizeKey = clipSubSizeKey,
-                    captureRecordedCues = {
-                        liveCueRecorder.flush(player.currentPosition.coerceAtLeast(0L))
-                        liveCueRecorder.snapshot()
+            }
+        }
+    } else null
+
+    val miniSubtitle = remember(episode, title) {
+        if (episode != null) {
+            val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
+            if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
+            else "S${episode.season}:E${episode.episode}"
+        } else {
+            title.year?.takeIf(String::isNotBlank) ?: "Movie"
+        }
+    }
+    val progressRatio = if (ui.duration > 0L) (ui.position.toFloat() / ui.duration.toFloat()).coerceIn(0f, 1f) else 0f
+
+    NanamiWatchLayout(
+        isTv = isTv,
+        isInPip = inPip,
+        isMinimized = isMinimized,
+        onMinimizedChange = { mini ->
+            if (mini) controls = false
+            onMinimizedChange(mini)
+        },
+        isFullscreen = isFullscreen,
+        onRequestFullscreen = onRequestFullscreen,
+        canDragMinimize = !locked && !showSettingsSheet && !isScrubbing,
+        bottomNavClearance = bottomNavClearance,
+        accentColor = NetflixRed,
+        backgroundColor = NetflixBlack,
+        surfaceColor = NetflixSurface,
+        borderColor = NetflixBorder,
+        mutedTextColor = NetflixTextMuted,
+        title = title.title,
+        subtitle = miniSubtitle,
+        isPlaying = ui.playing,
+        isBuffering = problem == null && (loading != null || showRebuffering),
+        progressFraction = progressRatio,
+        onTogglePlayPause = ::togglePlayPause,
+        onClose = {
+            captureProgress()
+            player.pause()
+            onBack()
+        },
+        onVideoBoundsChanged = { videoBoundsRect = it },
+        videoContent = { isMini, isCompactPortrait ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .then(
+                        if (!isMini) {
+                            Modifier
+                                .focusRequester(playerRootFocus)
+                                .focusable()
+                                .onPreviewKeyEvent { keyEvent ->
+                                    val native = keyEvent.nativeKeyEvent
+                                    if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (native.keyCode) {
+                                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                                            togglePlayPause()
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                            if (!player.playWhenReady || ended) togglePlayPause()
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                            if (player.playWhenReady) togglePlayPause()
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                                            seekTo(ui.position + 10_000L)
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                                            seekTo(ui.position - 10_000L)
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            if (isTv && !controls && !showSettingsSheet && ui.seekable) {
+                                                seekTo(ui.position - 10_000L)
+                                                true
+                                            } else false
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            if (isTv && !controls && !showSettingsSheet && ui.seekable) {
+                                                seekTo(ui.position + 10_000L)
+                                                true
+                                            } else false
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (isTv && !controls && !showSettingsSheet) {
+                                                resetControls()
+                                                true
+                                            } else false
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                            if (isTv && !controls && !showSettingsSheet) {
+                                                togglePlayPause()
+                                                true
+                                            } else false
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        } else Modifier
+                    ),
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.nanami_player_view, null) as PlayerView).apply {
+                            useController = false
+                            this.player = player
+                        }
                     },
-                    visible = visible,
-                    onClipVisibilityChanged = { clipOpen ->
-                        if (clipOpen) {
-                            wasPlayingBeforeClip = player.playWhenReady
-                            player.pause()
-                        } else {
-                            if (wasPlayingBeforeClip && playIntent && !ended &&
-                                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                            ) player.play()
-                            wasPlayingBeforeClip = false
+                    update = { view ->
+                        if (view.player !== player) view.player = player
+                        view.resizeMode = if (isMini) AspectRatioFrameLayout.RESIZE_MODE_FIT else options.fit.resizeMode
+                        view.subtitleView?.apply {
+                            visibility = if (isMini) View.GONE else View.VISIBLE
+                            setApplyEmbeddedFontSizes(false)
+                            setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * options.subtitleSize)
+                            setStyle(
+                                CaptionStyleCompat(
+                                    android.graphics.Color.WHITE,
+                                    if (options.subtitleBackground) 0xBE000000.toInt() else android.graphics.Color.TRANSPARENT,
+                                    android.graphics.Color.TRANSPARENT,
+                                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                    android.graphics.Color.BLACK,
+                                    null,
+                                )
+                            )
                         }
                     },
                 )
-            },
-        )
 
-        val addOnSubtitles = selected?.subtitles.orEmpty().filter { Uri.parse(it.url).scheme == "https" }
-        MoviePlaybackSettingsSheet(
-            visible = showSettingsSheet && !inPip,
-            isTv = isTv,
-            showVideoSourcesFirst = showVideoSourcesFirst,
-            options = options,
-            onOptions = ::setOptions,
-            sources = sources,
-            isOffline = useOffline,
-            offlineAvailable = offlineFile?.isFile == true,
-            selectedSource = selected,
-            onSelectSource = ::chooseSource,
-            onRetrySources = { lookupAttempt++ },
-            onUseOffline = {
-                captureProgress()
-                useOffline = true
-                showSettingsSheet = false
-            },
-            tracks = ui.tracks,
-            subtitleOptions = (offlineSubtitleTracks + addOnSubtitles + subtitleOptions.orEmpty()).distinctBy(SubtitleTrack::url),
-            subtitlesLoading = subtitleOptions == null && !useOffline,
-            selectedSubtitle = externalSubtitle,
-            onSelectExternal = ::selectExternal,
-            onSelectTrack = { type, track ->
-                if (type == C.TRACK_TYPE_TEXT) ensureTextOverride = null
-                selectTrack(type, track)
-            },
-            onDismiss = {
-                showSettingsSheet = false
-                resetControls()
-            },
-        )
-    }
-}
+                val chromeBackAction: () -> Unit = when {
+                    isCompactPortrait -> { { onMinimizedChange(true) } }
+                    !isTv && isFullscreen -> { { onRequestFullscreen(false) } }
+                    else -> {
+                        {
+                            captureProgress()
+                            player.pause()
+                            onBack()
+                        }
+                    }
+                }
 
-@Composable
-private fun MovieLandscapeWindow(activity: Activity?, isTv: Boolean) {
-    if (activity == null) return
-    DisposableEffect(activity, isTv) {
-        val window = activity.window
-        val decor = window.decorView
-        val controller = WindowCompat.getInsetsController(window, decor)
-        val insets = ViewCompat.getRootWindowInsets(decor)
-        val statusWasVisible = insets?.isVisible(WindowInsetsCompat.Type.statusBars()) != false
-        val navigationWasVisible = insets?.isVisible(WindowInsetsCompat.Type.navigationBars()) != false
-        val originalOrientation = activity.requestedOrientation
-        val originalBrightness = window.attributes.screenBrightness
-        val originalBehavior = controller.systemBarsBehavior
-        val keepAwake = window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
-        if (!isTv && !activity.isInMultiWindowMode) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        onDispose {
-            if (!isTv) activity.requestedOrientation = originalOrientation
-            window.attributes = window.attributes.apply { screenBrightness = originalBrightness }
-            if (!keepAwake) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            controller.systemBarsBehavior = originalBehavior
-            val mask = (if (statusWasVisible) WindowInsetsCompat.Type.statusBars() else 0) or
-                if (navigationWasVisible) WindowInsetsCompat.Type.navigationBars() else 0
-            if (mask != 0) controller.show(mask)
-        }
-    }
+                MoviePlayerChrome(
+                    title = title,
+                    episode = episode,
+                    ui = ui,
+                    sourceBadgeLabel = sourceBadgeLabel,
+                    advisory = advisory,
+                    showOpeningAdvisory = !isMini && showOpeningAdvisory && !showSettingsSheet,
+                    segments = segmentOptions,
+                    loading = loading,
+                    loadingProgressPercent = if (loading != null && !hasRenderedFrame) prebufferPercent else 0,
+                    rebuffering = showRebuffering,
+                    problem = problem,
+                    controls = !isMini && controls && !inPip && !showSettingsSheet,
+                    locked = !isMini && locked && !inPip,
+                    hideChrome = inPip || isMini,
+                    persistentProgress = options.persistentProgress && !showSettingsSheet,
+                    swipeGestures = options.swipeGestures && !showSettingsSheet && !isCompactPortrait,
+                    skipSegment = activeSegment.takeUnless { showSettingsSheet || isMini },
+                    nextCountdown = nextCountdown.takeUnless { showSettingsSheet || isMini },
+                    onScrubChange = { active ->
+                        isScrubbing = active
+                        if (active) resetControls()
+                    },
+                    onCancelNext = { nextCountdown = null },
+                    onSkipSegment = { segment -> seekTo(segment.end) },
+                    onToggleControls = { if (controls) controls = false else resetControls() },
+                    onBack = chromeBackAction,
+                    onSettings = {
+                        showVideoSourcesFirst = !hasRenderedFrame || loading != null || problem != null
+                        showSettingsSheet = true
+                    },
+                    onSources = {
+                        showVideoSourcesFirst = true
+                        showSettingsSheet = true
+                    },
+                    onLock = if (isTv || isCompactPortrait) null else ({ locked = !locked; resetControls() }),
+                    onPip = if (ui.ready) enterPipNow else null,
+                    onTogglePlayback = { togglePlayPause() },
+                    onSeek = ::seekTo,
+                    onPreviousEpisode = onPreviousEpisode?.let { { captureProgress(); it() } },
+                    onNextEpisode = onNextEpisode?.let { { captureProgress(); it() } },
+                    readBrightness = { currentBrightness(activity) },
+                    setBrightness = { value ->
+                        activity?.window?.let { window ->
+                            window.attributes = window.attributes.apply { screenBrightness = value.coerceIn(0.03f, 1f) }
+                        }
+                    },
+                    readVolume = {
+                        deviceAudio?.let {
+                            it.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
+                                it.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        } ?: 0.5f
+                    },
+                    setVolume = { value ->
+                        deviceAudio?.let {
+                            runCatching {
+                                it.setStreamVolume(
+                                    AudioManager.STREAM_MUSIC,
+                                    (value * it.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).roundToInt(),
+                                    0,
+                                )
+                            }
+                        }
+                    },
+                    onRetry = {
+                        failure = null
+                        if (useOffline) {
+                            useOffline = false
+                            if (selected == null) sources?.let(::chooseInitial)
+                        } else if (selected != null && !lookupError) {
+                            val source = selected
+                            attempted.clear()
+                            if (source != null) attempted.add(source)
+                            sourceAttempt++
+                        } else lookupAttempt++
+                    },
+                    retryLabel = if (useOffline) "Try Streaming Instead" else "Try Again",
+                    compact = isCompactPortrait,
+                    isFullscreen = isFullscreen,
+                    onToggleFullscreen = if (!isTv) { { onRequestFullscreen(!isFullscreen) } } else null,
+                    tools = { visible ->
+                        val clipSubSizeKey = when {
+                            options.subtitleSize <= 0.85f -> "SMALL"
+                            options.subtitleSize >= 1.40f -> "EXTRA_LARGE"
+                            options.subtitleSize >= 1.20f -> "LARGE"
+                            else -> "MEDIUM"
+                        }
+                        MoviesPlayerTools(
+                            title = title,
+                            episode = episode,
+                            activeSource = selected.takeUnless { useOffline },
+                            mediaUri = activeMedia?.uri,
+                            dataSource = activeMedia?.factory,
+                            position = ui.position,
+                            duration = ui.duration,
+                            activeSubtitle = externalSubtitle ?: offlineSubtitleTracks.firstOrNull(),
+                            subtitleBlackFill = options.subtitleBackground,
+                            subtitleSizeKey = clipSubSizeKey,
+                            captureRecordedCues = {
+                                liveCueRecorder.flush(player.currentPosition.coerceAtLeast(0L))
+                                liveCueRecorder.snapshot()
+                            },
+                            visible = visible && !isMini,
+                            onClipVisibilityChanged = { clipOpen ->
+                                if (clipOpen) {
+                                    if (!isFullscreen) onRequestFullscreen(true)
+                                    wasPlayingBeforeClip = player.playWhenReady
+                                    player.pause()
+                                } else {
+                                    if (wasPlayingBeforeClip && playIntent && !ended &&
+                                        lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                                    ) player.play()
+                                    wasPlayingBeforeClip = false
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        },
+        portraitInfoContent = {
+            MoviesWatchInfoSheet(
+                title = title,
+                episode = episode,
+                catalog = catalog,
+                sourceBadgeLabel = sourceBadgeLabel,
+                isSaved = saved,
+                onToggleSaved = onToggleSaved,
+                hasNextEpisode = onNextEpisode != null,
+                onNextEpisode = onNextEpisode?.let { { captureProgress(); it() } },
+                onSelectEpisode = onSelectEpisode?.let { select -> { ep -> captureProgress(); select(ep) } },
+                onOpenSettings = {
+                    showVideoSourcesFirst = !hasRenderedFrame || loading != null || problem != null
+                    showSettingsSheet = true
+                },
+                onMinimize = { onMinimizedChange(true) },
+                onEnterPip = enterPipNow,
+                onEnterFullscreen = { onRequestFullscreen(true) },
+                onOpenTitleDetail = onOpenTitleDetail?.let { openDetail ->
+                    { targetTitle ->
+                        onMinimizedChange(true)
+                        openDetail(targetTitle)
+                    }
+                },
+            )
+        },
+        fullOverlayContent = {
+            val addOnSubtitles = selected?.subtitles.orEmpty().filter { Uri.parse(it.url).scheme == "https" }
+            MoviePlaybackSettingsSheet(
+                visible = showSettingsSheet && !inPip,
+                isTv = isTv,
+                showVideoSourcesFirst = showVideoSourcesFirst,
+                options = options,
+                onOptions = ::setOptions,
+                sources = sources,
+                isOffline = useOffline,
+                offlineAvailable = offlineFile?.isFile == true,
+                selectedSource = selected,
+                onSelectSource = ::chooseSource,
+                onRetrySources = { lookupAttempt++ },
+                onUseOffline = {
+                    captureProgress()
+                    useOffline = true
+                    showSettingsSheet = false
+                },
+                tracks = ui.tracks,
+                subtitleOptions = (offlineSubtitleTracks + addOnSubtitles + subtitleOptions.orEmpty()).distinctBy(SubtitleTrack::url),
+                subtitlesLoading = subtitleOptions == null && !useOffline,
+                selectedSubtitle = externalSubtitle,
+                onSelectExternal = ::selectExternal,
+                onSelectTrack = { type, track ->
+                    if (type == C.TRACK_TYPE_TEXT) ensureTextOverride = null
+                    selectTrack(type, track)
+                },
+                onDismiss = {
+                    showSettingsSheet = false
+                    resetControls()
+                },
+            )
+        },
+    )
 }
 
 private tailrec fun Context.findMoviesActivity(): Activity? = when (this) {

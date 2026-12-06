@@ -57,6 +57,8 @@ import io.maru.manime.cast.DownloadedNowCastingBar
 import io.maru.manime.cast.NanamiCastUiTheme
 import io.maru.manime.cast.rememberNanamiDownloadedCastController
 import io.maru.manime.disguise.AppDisguiseManager
+import io.maru.manime.player.LocalNanamiPipController
+import io.maru.manime.player.NanamiPipController
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.isAndroidTv
 import io.maru.manime.tv.nanamiFocusHighlight
@@ -118,6 +120,7 @@ internal fun openCinemaCustomTab(context: Context, url: String) {
 
 class MainActivity : ComponentActivity() {
     internal val incomingAuthCallbacks = Channel<Uri>(Channel.BUFFERED)
+    private val pipController = NanamiPipController()
     private var lastDispatchedAuthUri: String? = null
 
     private fun dispatchIncomingAuth(uri: Uri?) {
@@ -130,6 +133,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pipController.register(this)
         AppDisguiseManager.syncTaskDescription(
             activity = this,
             defaultLabel = "Nanami Movies",
@@ -147,10 +151,22 @@ class MainActivity : ComponentActivity() {
         val library = MovieLibrary(applicationContext)
         val simkl = Simkl(applicationContext)
         setContent {
-            MaterialTheme(colorScheme = NanamiMoviesColorScheme) {
-                MoviesApp(this, catalog, library, simkl)
+            CompositionLocalProvider(LocalNanamiPipController provides pipController) {
+                MaterialTheme(colorScheme = NanamiMoviesColorScheme) {
+                    MoviesApp(this, catalog, library, simkl)
+                }
             }
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        pipController.handleUserLeaveHint(this)
+    }
+
+    override fun onDestroy() {
+        pipController.unregister(this)
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -199,8 +215,8 @@ private fun MoviesApp(
     val currentRoute: MoviesRoute = detailStack.lastOrNull() ?: MoviesRoute.Tab(selectedTab)
 
     var playback by remember { mutableStateOf<PlaybackRequest?>(null) }
-    var lastPlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
-    if (playback != null) lastPlayback = playback
+    var isPlayerMinimized by remember { mutableStateOf(false) }
+    val isExpandedPlayer = playback != null && !isPlayerMinimized
 
     var showSimklAuthDialog by remember { mutableStateOf(false) }
     var showSimklQrDialog by remember { mutableStateOf(false) }
@@ -254,7 +270,7 @@ private fun MoviesApp(
     }
 
     fun openDetail(title: MovieTitle) {
-        if (playback != null) return
+        if (isExpandedPlayer) return
         if (hideMature && title.isMature) return
         if (detailStack.lastOrNull()?.title?.ref == title.ref) return
         detailStack = detailStack + MoviesRoute.Detail(title, nextRouteId++)
@@ -313,12 +329,16 @@ private fun MoviesApp(
     LaunchedEffect(vault) { vault.load(activity.applicationContext) }
     LaunchedEffect(playback) { if (playback == null) refreshProgress() }
 
-    LaunchedEffect(hideMature, detailStack) {
+    LaunchedEffect(hideMature, detailStack, playback) {
         if (hideMature) {
             val hidden = detailStack.filter { it.title.isMature }
             if (hidden.isNotEmpty()) {
                 hidden.forEach { routeStateHolder.removeState(it.stateKey) }
                 detailStack = detailStack - hidden.toSet()
+            }
+            if (playback?.title?.isMature == true) {
+                playback = null
+                isPlayerMinimized = false
             }
         }
     }
@@ -417,10 +437,16 @@ private fun MoviesApp(
     }
 
     fun startPlayback(title: MovieTitle, episode: MovieEpisode?, file: File? = null) {
+        val current = playback
+        if (current != null && current.title.ref == title.ref && current.episode?.id == episode?.id) {
+            isPlayerMinimized = false
+            return
+        }
         val position = if (rememberPosition) {
             library.progress(title.ref, episode)?.takeIf { it.canResume }?.position ?: 0L
         } else 0L
         playback = PlaybackRequest(title, episode, position, file ?: vault.completedFile(activity, title, episode))
+        isPlayerMinimized = false
     }
 
     fun toggleSaved(title: MovieTitle) {
@@ -536,15 +562,14 @@ private fun MoviesApp(
         }
     }
 
-    BackHandler(playback != null || detailStack.isNotEmpty() || selectedTab != MoviesNavTab.HOME) {
+    BackHandler(!isExpandedPlayer && (detailStack.isNotEmpty() || selectedTab != MoviesNavTab.HOME)) {
         when {
-            playback != null -> playback = null
             detailStack.isNotEmpty() -> closeDetail(detailStack.last())
             else -> selectedTab = MoviesNavTab.HOME
         }
     }
 
-    val showNavigationChrome = currentRoute is MoviesRoute.Tab && playback == null
+    val showNavigationChrome = currentRoute is MoviesRoute.Tab && !isExpandedPlayer
     val combinedHistory = remember(history, remoteHistory) {
         (history + remoteHistory).distinctBy(WatchProgress::key).sortedByDescending(WatchProgress::updated)
     }
@@ -941,13 +966,13 @@ private fun MoviesApp(
                                 catalog = catalog,
                                 library = library,
                                 saved = route.title.ref in saved || route.title.ref in remote,
-                                onSave = { if (playback == null) toggleSaved(route.title) },
-                                onBack = { if (playback == null) closeDetail(route) },
-                                onPlay = { item, episode -> if (playback == null) startPlayback(item, episode) },
+                                onSave = { if (!isExpandedPlayer) toggleSaved(route.title) },
+                                onBack = { if (!isExpandedPlayer) closeDetail(route) },
+                                onPlay = { item, episode -> if (!isExpandedPlayer) startPlayback(item, episode) },
                                 hideMature = hideMature,
                                 onDownload = ::queueDownloads,
                                 onWatched = ::markWatched,
-                                onOpenRelated = { if (playback == null && route == currentRoute) openDetail(it) },
+                                onOpenRelated = { if (!isExpandedPlayer && route == currentRoute) openDetail(it) },
                                 history = combinedHistory,
                                 rating = ratings[route.title.ref] ?: 0,
                                 onRate = ::rate,
@@ -983,12 +1008,12 @@ private fun MoviesApp(
                                     hideMature = hideMature,
                                     open = ::openDetail,
                                     resume = { item, entry ->
-                                        if (playback != null) return@MoviesHomeScreen
+                                        if (isExpandedPlayer) return@MoviesHomeScreen
                                         val episode = item.episodes.firstOrNull { it.season == entry.season && it.episode == entry.episode && it.available }
                                         if (item.kind == MovieKind.MOVIE || episode != null) startPlayback(item, episode)
                                         else openDetail(item)
                                     },
-                                    playFeatured = { item, episode -> if (playback == null) startPlayback(item, episode) },
+                                    playFeatured = { item, episode -> if (!isExpandedPlayer) startPlayback(item, episode) },
                                     toggleSaved = ::toggleSaved,
                                 )
                                 MoviesNavTab.LIST -> MoviesMyListScreen(
@@ -1006,12 +1031,12 @@ private fun MoviesApp(
                                     onConnectClick = { openSimklWebAuth(clearCookies = false) },
                                     open = ::openDetail,
                                     resume = { item, entry ->
-                                        if (playback != null) return@MoviesMyListScreen
+                                        if (isExpandedPlayer) return@MoviesMyListScreen
                                         val episode = item.episodes.firstOrNull { it.season == entry.season && it.episode == entry.episode && it.available }
                                         if (item.kind == MovieKind.MOVIE || episode != null) startPlayback(item, episode)
                                         else openDetail(item)
                                     },
-                                    playOffline = { item, episode, file -> if (playback == null) startPlayback(item, episode, file) },
+                                    playOffline = { item, episode, file -> if (!isExpandedPlayer) startPlayback(item, episode, file) },
                                     onCastOffline = castOfflineMovie,
                                     activeCastKey = currentActiveCastKey,
                                 )
@@ -1099,50 +1124,65 @@ private fun MoviesApp(
             )
         }
 
-        // Smooth Fullscreen Player Overlay (preserves underlying scroll state & animates cleanly!)
-        AnimatedVisibility(
-            visible = playback != null,
-            enter = fadeIn(tween(220)) + scaleIn(tween(240), initialScale = 0.96f),
-            exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.97f),
-            label = "fullscreen_playback_transition",
-        ) {
-            val request = playback ?: lastPlayback
-            if (request != null) {
-                val episodes = request.title.episodes.filter { it.available && (it.season > 0 || request.episode?.season == 0) }
-                val index = episodes.indexOfFirst { it.id == request.episode?.id }
-                val next = episodes.getOrNull(index + 1).takeIf { index >= 0 }
-                val previous = episodes.getOrNull(index - 1)
-                MoviesPlayback(
-                    title = request.title,
-                    episode = request.episode,
-                    startPosition = request.position,
-                    offlineFile = request.offlineFile,
-                    preferredQuality = preferredQuality,
-                    onProgress = { position, duration ->
-                        if (doNotTrackMature && request.title.isMature) return@MoviesPlayback
-                        if (!reportProgress && !rememberPosition) return@MoviesPlayback
-                        val progress = library.record(
-                            title = request.title.ref,
-                            episode = request.episode,
-                            position = position,
-                            duration = duration,
-                            completion = MoviesPreferences.completion(activity),
-                            allowCompletion = reportProgress,
-                        )
-                        if (reportProgress && progress?.completed == true) {
-                            accountKey?.let { key ->
-                                if (library.queueWatch(key, progress, true)) {
-                                    pendingSyncCount = computePendingCount(key)
-                                    syncSignal.trySend(Unit)
-                                }
+        // Root-level YouTube-style Watch Overlay & Draggable Miniplayer (persists across ALL app navigation!)
+        val request = playback
+        if (request != null) {
+            val isCastBarVisible = !isTv &&
+                showNavigationChrome &&
+                (castController.activeMedia != null || castController.pendingMedia != null)
+            val miniBottomClearance = when {
+                !useSideRail && showNavigationChrome && isCastBarVisible -> 150.dp
+                !useSideRail && showNavigationChrome -> 88.dp
+                else -> 12.dp
+            }
+            val episodes = request.title.episodes.filter { it.available && (it.season > 0 || request.episode?.season == 0) }
+            val index = episodes.indexOfFirst { it.id == request.episode?.id }
+            val next = episodes.getOrNull(index + 1).takeIf { index >= 0 }
+            val previous = episodes.getOrNull(index - 1)
+            MoviesPlayback(
+                title = request.title,
+                episode = request.episode,
+                startPosition = request.position,
+                offlineFile = request.offlineFile,
+                preferredQuality = preferredQuality,
+                catalog = catalog,
+                saved = request.title.ref in saved || request.title.ref in remote,
+                onToggleSaved = { toggleSaved(request.title) },
+                isMinimized = isPlayerMinimized,
+                onMinimizedChange = { isPlayerMinimized = it },
+                bottomNavClearance = miniBottomClearance,
+                onOpenTitleDetail = { targetTitle ->
+                    isPlayerMinimized = true
+                    openDetail(targetTitle)
+                },
+                onSelectEpisode = { episode -> startPlayback(request.title, episode) },
+                onProgress = { position, duration ->
+                    if (doNotTrackMature && request.title.isMature) return@MoviesPlayback
+                    if (!reportProgress && !rememberPosition) return@MoviesPlayback
+                    val progress = library.record(
+                        title = request.title.ref,
+                        episode = request.episode,
+                        position = position,
+                        duration = duration,
+                        completion = MoviesPreferences.completion(activity),
+                        allowCompletion = reportProgress,
+                    )
+                    if (reportProgress && progress?.completed == true) {
+                        accountKey?.let { key ->
+                            if (library.queueWatch(key, progress, true)) {
+                                pendingSyncCount = computePendingCount(key)
+                                syncSignal.trySend(Unit)
                             }
                         }
-                    },
-                    onBack = { playback = null },
-                    onNextEpisode = next?.let { episode -> { startPlayback(request.title, episode) } },
-                    onPreviousEpisode = previous?.let { episode -> { startPlayback(request.title, episode) } },
-                )
-            }
+                    }
+                },
+                onBack = {
+                    playback = null
+                    isPlayerMinimized = false
+                },
+                onNextEpisode = next?.let { episode -> { startPlayback(request.title, episode) } },
+                onPreviousEpisode = previous?.let { episode -> { startPlayback(request.title, episode) } },
+            )
         }
 
         if (showSimklAuthDialog || completingSimklCallback) {

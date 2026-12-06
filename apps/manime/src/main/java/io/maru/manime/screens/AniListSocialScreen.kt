@@ -1,7 +1,10 @@
 package io.maru.manime.screens
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -39,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +52,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import io.maru.manime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -278,22 +287,49 @@ fun AniListPostComposerDialog(
 
     Dialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        val dialogView = LocalView.current
+        val density = LocalDensity.current
+        SideEffect {
+            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+                @Suppress("DEPRECATION")
+                dialogWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                ViewCompat.requestApplyInsets(dialogWindow.decorView)
+            }
+        }
+        val hostActivity = remember(context) {
+            var cur: Context? = context
+            while (cur is ContextWrapper && cur !is Activity) cur = cur.baseContext
+            cur as? Activity
+        }
+        val fallbackInsets = remember(hostActivity) {
+            hostActivity?.window?.decorView?.let { ViewCompat.getRootWindowInsets(it) }
+                ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        }
+        val composeTopPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
+        val composeBottomPx = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
+        val safeTopDp = with(density) { maxOf(composeTopPx, fallbackInsets?.top ?: 0).toDp() }
+        val safeBottomDp = with(density) { maxOf(composeBottomPx, fallbackInsets?.bottom ?: 0).toDp() }
+
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .background(CrunchyBgBlack)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .imePadding(),
+                .background(CrunchyBgBlack),
             color = CrunchyBgBlack
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Facebook-style Create Post Top Bar
+                // Facebook-style Create Post Top Bar (padded below status bar)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(CrunchySurface)
+                        .padding(top = safeTopDp)
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -605,6 +641,7 @@ fun AniListPostComposerDialog(
                 }
 
                 // Classic Facebook-Style Bottom "Add to your post" Action Dock
+                // Always padded cleanly above the system navigation bar and IME keyboard!
                 Surface(
                     color = CrunchySurface,
                     border = BorderStroke(1.dp, CrunchyBorder),
@@ -614,6 +651,7 @@ fun AniListPostComposerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(bottom = safeBottomDp)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween

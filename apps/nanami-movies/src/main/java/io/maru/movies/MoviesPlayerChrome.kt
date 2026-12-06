@@ -94,6 +94,9 @@ internal fun MoviePlayerChrome(
     setVolume: (Float) -> Unit,
     onRetry: () -> Unit,
     retryLabel: String = "Try Again",
+    compact: Boolean = false,
+    isFullscreen: Boolean = true,
+    onToggleFullscreen: (() -> Unit)? = null,
     tools: @Composable (Boolean) -> Unit,
 ) {
     val state by rememberUpdatedState(ui)
@@ -150,24 +153,28 @@ internal fun MoviePlayerChrome(
                             },
                         )
                     }
-                    .pointerInput(swipeGestures, locked) {
-                        if (!swipeGestures || locked) return@pointerInput
-                        var left = false
-                        var level = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { start ->
-                                left = start.x < size.width / 2f
-                                level = if (left) brightness() else volume()
-                            },
-                            onVerticalDrag = { change, dy ->
-                                change.consume()
-                                level = (level - dy / (size.height.coerceAtLeast(1) * 0.72f)).coerceIn(0f, 1f)
-                                if (left) applyBrightness(level) else applyVolume(level)
-                                gestureHud = GestureHudState(isBrightness = left, fraction = level)
-                                hudPulse++
-                            },
-                        )
-                    },
+                    .then(
+                        if (!compact) {
+                            Modifier.pointerInput(swipeGestures, locked) {
+                                if (!swipeGestures || locked) return@pointerInput
+                                var left = false
+                                var level = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { start ->
+                                        left = start.x < size.width / 2f
+                                        level = if (left) brightness() else volume()
+                                    },
+                                    onVerticalDrag = { change, dy ->
+                                        change.consume()
+                                        level = (level - dy / (size.height.coerceAtLeast(1) * 0.72f)).coerceIn(0f, 1f)
+                                        if (left) applyBrightness(level) else applyVolume(level)
+                                        gestureHud = GestureHudState(isBrightness = left, fraction = level)
+                                        hudPulse++
+                                    },
+                                )
+                            }
+                        } else Modifier
+                    ),
             )
         }
 
@@ -192,24 +199,26 @@ internal fun MoviePlayerChrome(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xFA050507))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                    .then(if (compact) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (compact) 2.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        modifier = Modifier
+                            .then(if (compact) Modifier.size(38.dp) else Modifier)
+                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(
+                            imageVector = if (compact) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (compact) "Minimize player" else "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 26.dp else 22.dp),
+                        )
                     }
                     Column(
                         modifier = Modifier
@@ -316,16 +325,26 @@ internal fun MoviePlayerChrome(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .then(
+                        if (compact) Modifier
+                        else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    )
+                    .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (compact) 2.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showButtons) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        modifier = Modifier
+                            .then(if (compact) Modifier.size(38.dp) else Modifier)
+                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(
+                            imageVector = if (compact) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (compact) "Minimize player" else "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 26.dp else 22.dp),
+                        )
                     }
                     Column(
                         modifier = Modifier
@@ -387,8 +406,11 @@ internal fun MoviePlayerChrome(
                 visible = !hideChrome && showOpeningAdvisory,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
-                    .padding(top = if (showButtons) 60.dp else 18.dp, start = 16.dp),
+                    .then(
+                        if (compact) Modifier
+                        else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                    )
+                    .padding(top = if (showButtons) (if (compact) 42.dp else 60.dp) else (if (compact) 10.dp else 18.dp), start = if (compact) 10.dp else 16.dp),
             )
 
             // Screen Lock Shield Button (auto-hides with controls so video stays unobstructed, tap anywhere to reveal!)
@@ -432,22 +454,23 @@ internal fun MoviePlayerChrome(
             if (showButtons && nextCountdown == null) {
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 14.dp else 28.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (onPreviousEpisode != null) {
-                        MovieTransportButton(Icons.Default.SkipPrevious, "Previous episode", onPreviousEpisode)
+                        MovieTransportButton(Icons.Default.SkipPrevious, "Previous episode", onPreviousEpisode, compact = compact)
                     }
-                    MovieTransportButton(Icons.Default.Replay10, "Back 10 seconds", { onSeek(ui.position - 10_000L) }, enabled = ui.seekable)
+                    MovieTransportButton(Icons.Default.Replay10, "Back 10 seconds", { onSeek(ui.position - 10_000L) }, enabled = ui.seekable, compact = compact)
                     MovieTransportButton(
                         icon = if (ui.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         label = if (ui.playing) "Pause" else "Play",
                         onClick = onTogglePlayback,
                         primary = true,
+                        compact = compact,
                     )
-                    MovieTransportButton(Icons.Default.Forward10, "Forward 10 seconds", { onSeek(ui.position + 10_000L) }, enabled = ui.seekable)
+                    MovieTransportButton(Icons.Default.Forward10, "Forward 10 seconds", { onSeek(ui.position + 10_000L) }, enabled = ui.seekable, compact = compact)
                     if (onNextEpisode != null) {
-                        MovieTransportButton(Icons.Default.SkipNext, "Next episode", onNextEpisode)
+                        MovieTransportButton(Icons.Default.SkipNext, "Next episode", onNextEpisode, compact = compact)
                     }
                 }
             }
@@ -459,8 +482,11 @@ internal fun MoviePlayerChrome(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(bottom = 4.dp),
+                    .then(
+                        if (compact) Modifier
+                        else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    )
+                    .padding(bottom = if (compact) 2.dp else 4.dp),
             ) {
                 MoviePlayerTimeline(
                     positionMs = ui.position,
@@ -472,9 +498,12 @@ internal fun MoviePlayerChrome(
                     onScrub = onScrubChange,
                     onSeek = onSeek,
                     onOpenSources = onSources,
+                    compact = compact,
+                    isFullscreen = isFullscreen,
+                    onToggleFullscreen = onToggleFullscreen,
                 )
             }
-        } else if (!isStatusOverlay && !hideChrome && persistentProgress && ui.duration > 0L) {
+        } else if (!isStatusOverlay && !hideChrome && (persistentProgress || compact) && ui.duration > 0L) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -588,8 +617,14 @@ private fun MovieTransportButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     primary: Boolean = false,
+    compact: Boolean = false,
 ) {
-    val buttonSize = if (primary) 64.dp else 46.dp
+    val buttonSize = when {
+        primary && compact -> 48.dp
+        primary -> 64.dp
+        compact -> 38.dp
+        else -> 46.dp
+    }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -605,7 +640,14 @@ private fun MovieTransportButton(
             imageVector = icon,
             contentDescription = label,
             tint = if (enabled) Color.White else Color(0x55FFFFFF),
-            modifier = Modifier.size(if (primary) 34.dp else 24.dp),
+            modifier = Modifier.size(
+                when {
+                    primary && compact -> 26.dp
+                    primary -> 34.dp
+                    compact -> 20.dp
+                    else -> 24.dp
+                },
+            ),
         )
     }
 }
@@ -621,6 +663,9 @@ private fun MoviePlayerTimeline(
     onScrub: (Boolean) -> Unit,
     onSeek: (Long) -> Unit,
     onOpenSources: () -> Unit,
+    compact: Boolean = false,
+    isFullscreen: Boolean = true,
+    onToggleFullscreen: (() -> Unit)? = null,
 ) {
     var scrubFraction by remember { mutableFloatStateOf(-1f) }
     var settledTargetMs by remember { mutableLongStateOf(-1L) }
@@ -682,7 +727,7 @@ private fun MoviePlayerTimeline(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = if (compact) 8.dp else 16.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             androidx.compose.animation.AnimatedVisibility(
@@ -835,7 +880,7 @@ private fun MoviePlayerTimeline(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 6.dp, bottom = 6.dp),
+                .padding(start = 10.dp, end = if (onToggleFullscreen != null) 4.dp else 6.dp, bottom = if (compact) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val remainingMs = (durationMs - effectiveCurrentMs).coerceAtLeast(0L)
@@ -854,20 +899,40 @@ private fun MoviePlayerTimeline(
 
             Spacer(Modifier.weight(1f))
 
-            Surface(
-                onClick = onOpenSources,
-                shape = RoundedCornerShape(4.dp),
-                color = Color(0x8816161C),
-                border = BorderStroke(1.dp, NetflixBorder),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = sourceLabel,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                )
+                Surface(
+                    onClick = onOpenSources,
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color(0x8816161C),
+                    border = BorderStroke(1.dp, NetflixBorder),
+                ) {
+                    Text(
+                        text = sourceLabel,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+                if (onToggleFullscreen != null) {
+                    IconButton(
+                        onClick = onToggleFullscreen,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 17.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
             }
         }
     }

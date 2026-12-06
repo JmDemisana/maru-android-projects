@@ -49,6 +49,10 @@ import io.maru.manime.cast.DownloadedNowCastingBar
 import io.maru.manime.cast.NanamiCastUiTheme
 import io.maru.manime.cast.rememberNanamiDownloadedCastController
 import io.maru.manime.disguise.AppDisguiseManager
+import io.maru.manime.extensions.CrunchyEpisodeMeta
+import io.maru.manime.player.LocalNanamiPipController
+import io.maru.manime.player.NanamiPipController
+import io.maru.manime.player.PlayerScreen
 import io.maru.manime.screens.*
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.TorrentStreamService
@@ -78,11 +82,25 @@ enum class NavigationScreen(
     SETTINGS("Account", "Accounts, Sync & Preferences", Icons.Default.PersonOutline)
 }
 
+data class ActiveAnimePlayback(
+    val media: AnimeMedia,
+    val episodeNum: Int,
+    val episodeTitle: String,
+    val initialAudioMode: String,
+    val hasEnglishDub: Boolean = true,
+    val episodes: List<CrunchyEpisodeMeta> = emptyList(),
+    val isSingleStandalone: Boolean = false,
+    val offlineOnly: Boolean = false,
+    val lastPlayableEpisode: Int? = media.latestAiredEpisode
+)
+
 class MainActivity : ComponentActivity() {
     private val authRedirects = Channel<Uri>(Channel.BUFFERED)
+    private val pipController = NanamiPipController()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pipController.register(this)
         AppDisguiseManager.syncTaskDescription(
             activity = this,
             defaultLabel = "Nanami Anime",
@@ -100,10 +118,22 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val prefs = remember { MAnimePrefs(applicationContext) }
-            MaterialTheme(colorScheme = NanamiColors) {
-                AppNavigation(prefs = prefs, authRedirects = authRedirects)
+            CompositionLocalProvider(LocalNanamiPipController provides pipController) {
+                MaterialTheme(colorScheme = NanamiColors) {
+                    AppNavigation(prefs = prefs, authRedirects = authRedirects)
+                }
             }
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        pipController.handleUserLeaveHint(this)
+    }
+
+    override fun onDestroy() {
+        pipController.unregister(this)
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -228,7 +258,20 @@ fun AppNavigation(
     }
     var showTopAccountMenu by remember { mutableStateOf(false) }
     var isOfflinePlaybackVisible by remember { mutableStateOf(false) }
+    var activePlayback by remember { mutableStateOf<ActiveAnimePlayback?>(null) }
+    var isPlayerMinimized by remember { mutableStateOf(false) }
 
+    fun startPlayback(request: ActiveAnimePlayback) {
+        val current = activePlayback
+        if (current != null && current.media.mediaId == request.media.mediaId && current.episodeNum == request.episodeNum) {
+            isPlayerMinimized = false
+            return
+        }
+        activePlayback = request
+        isPlayerMinimized = false
+    }
+
+    val isExpandedPlayer = activePlayback != null && !isPlayerMinimized
     val showNavigationBars = currentRoute is ScreenRoute.Tab &&
         !(currentRoute.screen == NavigationScreen.PROFILE && isOfflinePlaybackVisible)
 
@@ -282,13 +325,17 @@ fun AppNavigation(
         }
     }
 
-    LaunchedEffect(hideNsfwContent, detailStack) {
+    LaunchedEffect(hideNsfwContent, detailStack, activePlayback) {
         if (hideNsfwContent) {
             val hiddenRoutes = detailStack.filterIsInstance<ScreenRoute.Anime>()
                 .filterNot { it.media.isVisibleWithNsfwHidden }
             if (hiddenRoutes.isNotEmpty()) {
                 hiddenRoutes.forEach { screenStateHolder.removeState(it.stateKey) }
                 detailStack = detailStack - hiddenRoutes.toSet()
+            }
+            if (activePlayback != null && !activePlayback!!.media.isVisibleWithNsfwHidden) {
+                activePlayback = null
+                isPlayerMinimized = false
             }
         }
     }
@@ -572,7 +619,7 @@ fun AppNavigation(
         completedDownloads.sumOf { it.sizeBytes } / (1024L * 1024L)
     }
 
-    androidx.activity.compose.BackHandler(enabled = detailStack.isNotEmpty() || selectedScreen != NavigationScreen.DASHBOARD) {
+    androidx.activity.compose.BackHandler(enabled = !isExpandedPlayer && (detailStack.isNotEmpty() || selectedScreen != NavigationScreen.DASHBOARD)) {
         if (detailStack.isNotEmpty()) closeRoute(currentRoute)
         else selectedScreen = NavigationScreen.DASHBOARD
     }
@@ -581,6 +628,7 @@ fun AppNavigation(
         modifier = Modifier.fillMaxSize(),
         color = CrunchyBgBlack
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxSize()) {
             if (useSideRail && showNavigationBars) {
                 NavigationRail(
@@ -929,7 +977,7 @@ fun AppNavigation(
                                     anilistToken = anilistToken,
                                     anilistUsername = anilistUsername,
                                     prefs = prefs,
-                                    isActive = route == currentRoute,
+                                    isActive = route == currentRoute && !isExpandedPlayer,
                                     hideNsfwContent = hideNsfwContent,
                                     onBack = { closeRoute(route) },
                                     onMediaUpdated = { profileRefresh++ },
@@ -937,7 +985,8 @@ fun AppNavigation(
                                     onUserClick = { if (route == currentRoute) openUser(it) },
                                     onLoginClick = { openAuthDialog(clearCookies = false) },
                                     onCastOffline = castOfflineAnime,
-                                    activeCastKey = currentActiveCastKey
+                                    activeCastKey = currentActiveCastKey,
+                                    onStartPlayback = ::startPlayback
                                 )
                             }
                         }
@@ -1172,6 +1221,69 @@ fun AppNavigation(
                 onConnected = { profileRefresh++ },
                 onClose = { showAnilistAuthDialog = false }
             )
+        }
+
+        // Root-level YouTube-style Watch Overlay & Draggable Miniplayer (persists across ALL app navigation!)
+        val playing = activePlayback
+        if (playing != null) {
+            val isCastBarVisible = formFactor != NanamiDeviceFormFactor.TV &&
+                showNavigationBars &&
+                (castController.activeMedia != null || castController.pendingMedia != null)
+            val miniBottomClearance = when {
+                !useSideRail && showNavigationBars && isCastBarVisible -> 150.dp
+                !useSideRail && showNavigationBars -> 88.dp
+                else -> 12.dp
+            }
+            val lastPlayable = playing.episodes.lastOrNull()?.episodeNumber
+                ?: playing.lastPlayableEpisode
+                ?: playing.episodeNum
+            PlayerScreen(
+                media = playing.media,
+                episodeNum = playing.episodeNum,
+                episodeTitle = playing.episodeTitle,
+                initialAudioMode = playing.initialAudioMode,
+                hasEnglishDub = playing.hasEnglishDub,
+                prefs = prefs,
+                episodes = playing.episodes,
+                isMinimized = isPlayerMinimized,
+                onMinimizedChange = { isPlayerMinimized = it },
+                bottomNavClearance = miniBottomClearance,
+                onOpenSeriesDetail = { targetMedia ->
+                    isPlayerMinimized = true
+                    openAnime(targetMedia)
+                },
+                onEpisodeWatched = { watchedNum ->
+                    activePlayback = activePlayback?.let { cur ->
+                        if (cur.media.mediaId == playing.media.mediaId && watchedNum > cur.media.progress) {
+                            cur.copy(
+                                media = cur.media.copy(
+                                    progress = watchedNum,
+                                    listStatus = cur.media.listStatus ?: "CURRENT"
+                                )
+                            )
+                        } else cur
+                    }
+                    profileRefresh++
+                },
+                onSwitchEpisode = { targetNum ->
+                    activePlayback = activePlayback?.let { cur ->
+                        val epMeta = cur.episodes.firstOrNull { it.episodeNumber == targetNum }
+                        cur.copy(
+                            episodeNum = targetNum,
+                            episodeTitle = epMeta?.title ?: "Episode $targetNum"
+                        )
+                    }
+                },
+                hasPrevEpisode = !playing.isSingleStandalone && playing.episodeNum > 1,
+                hasNextEpisode = !playing.isSingleStandalone && playing.episodeNum < lastPlayable,
+                offlineOnly = playing.offlineOnly,
+                lastPlayableEpisode = lastPlayable,
+                onBack = {
+                    activePlayback = null
+                    isPlayerMinimized = false
+                }
+            )
+        }
         }
     }
 }

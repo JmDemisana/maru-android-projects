@@ -14,6 +14,7 @@ val syncStreamingSources by tasks.registering(Sync::class) {
             "io/maru/manime/extensions/StremioAddonClient.kt",
             "io/maru/manime/player/SnippetExporter.kt",
             "io/maru/manime/player/SubtitleBurnIn.kt",
+            "io/maru/manime/player/NanamiWatchEngine.kt",
             "io/maru/manime/torrent/StreamSafety.kt",
             "io/maru/manime/tv/AdaptiveDevice.kt",
             "io/maru/manime/auth/NanamiTvQrAuth.kt",

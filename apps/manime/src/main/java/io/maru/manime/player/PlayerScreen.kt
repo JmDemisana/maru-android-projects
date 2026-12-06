@@ -4,8 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
@@ -13,8 +14,9 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Rational
 import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -53,18 +55,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.util.Consumer
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -90,6 +94,7 @@ import androidx.media3.ui.SubtitleView
 import io.maru.manime.*
 import io.maru.manime.cast.NanamiCastSubtitleHelper
 import io.maru.manime.extensions.AniSkipInterval
+import io.maru.manime.extensions.CrunchyEpisodeMeta
 import io.maru.manime.extensions.CrunchyrollStreamEngine
 import io.maru.manime.extensions.ExternalSubtitleItem
 import io.maru.manime.extensions.AdultStreamFallback
@@ -128,6 +133,11 @@ fun PlayerScreen(
     initialAudioMode: String, // "SUB" | "DUB"
     hasEnglishDub: Boolean = true,
     prefs: MAnimePrefs,
+    episodes: List<CrunchyEpisodeMeta> = emptyList(),
+    isMinimized: Boolean = false,
+    onMinimizedChange: (Boolean) -> Unit = {},
+    bottomNavClearance: Dp = 12.dp,
+    onOpenSeriesDetail: ((AnimeMedia) -> Unit)? = null,
     onEpisodeWatched: (Int) -> Unit = {},
     onSwitchEpisode: (Int) -> Unit = {},
     hasPrevEpisode: Boolean = episodeNum > 1,
@@ -137,38 +147,61 @@ fun PlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
+    val pipController = LocalNanamiPipController.current
     val isTv = rememberDeviceFormFactor() == NanamiDeviceFormFactor.TV
+    val isLandscapeConfig = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    // Keep landscape orientation on phones/tablets and immersive system bars
-    // mounted across episode transitions so Next/Previous never flashes portrait or corrupts orientation!
-    DisposableEffect(isTv) {
-        val activity = context as? Activity
-        val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        val originalBrightness = activity?.window?.attributes?.screenBrightness
-            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    var orientationMode by remember { mutableStateOf(WatchOrientationMode.AUTO) }
+    var isInPipMode by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
+    var isActivelyPlaying by remember { mutableStateOf(true) }
 
-        if (!isTv && activity?.isInMultiWindowMode != true) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    val isFullscreen = isTv ||
+        orientationMode == WatchOrientationMode.LOCKED_LANDSCAPE ||
+        (orientationMode == WatchOrientationMode.AUTO && isLandscapeConfig)
+
+    LaunchedEffect(orientationMode, isLandscapeConfig) {
+        if (orientationMode == WatchOrientationMode.LOCKED_PORTRAIT && !isLandscapeConfig) {
+            delay(1_500L)
+            orientationMode = WatchOrientationMode.AUTO
         }
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (activity != null) {
-            WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
-                hide(WindowInsetsCompat.Type.systemBars())
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        }
+    }
 
+    LaunchedEffect(isMinimized) {
+        if (isMinimized) {
+            orientationMode = WatchOrientationMode.AUTO
+        }
+    }
+
+    DisposableEffect(context) {
+        val compActivity = context as? ComponentActivity
+        val pipConsumer = Consumer<androidx.core.app.PictureInPictureModeChangedInfo> { info ->
+            isInPipMode = info.isInPictureInPictureMode
+        }
+        compActivity?.addOnPictureInPictureModeChangedListener(pipConsumer)
         onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            if (activity != null) {
-                val lp = activity.window.attributes
-                lp.screenBrightness = originalBrightness
-                activity.window.attributes = lp
-                if (!isTv) {
-                    activity.requestedOrientation = originalOrientation
-                }
-                WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-                    .show(WindowInsetsCompat.Type.systemBars())
+            compActivity?.removeOnPictureInPictureModeChangedListener(pipConsumer)
+            pipController?.clear(activity)
+        }
+    }
+
+    NanamiWatchWindowEffect(
+        activity = activity,
+        isTv = isTv,
+        isInPip = isInPipMode,
+        isMinimized = isMinimized,
+        isFullscreen = isFullscreen,
+        orientationMode = orientationMode,
+        keepScreenOn = !isMinimized || isActivelyPlaying
+    )
+
+    val requestFullscreen: (Boolean) -> Unit = { enter ->
+        if (!isTv) {
+            if (enter) {
+                onMinimizedChange(false)
+                orientationMode = WatchOrientationMode.LOCKED_LANDSCAPE
+            } else {
+                orientationMode = WatchOrientationMode.LOCKED_PORTRAIT
             }
         }
     }
@@ -182,6 +215,15 @@ fun PlayerScreen(
             hasEnglishDub = hasEnglishDub,
             prefs = prefs,
             isTv = isTv,
+            episodes = episodes,
+            isMinimized = isMinimized,
+            onMinimizedChange = onMinimizedChange,
+            isFullscreen = isFullscreen,
+            onRequestFullscreen = requestFullscreen,
+            isInPipMode = isInPipMode,
+            bottomNavClearance = bottomNavClearance,
+            onPlayingStateChanged = { isActivelyPlaying = it },
+            onOpenSeriesDetail = onOpenSeriesDetail,
             onEpisodeWatched = onEpisodeWatched,
             onSwitchEpisode = onSwitchEpisode,
             hasPrevEpisode = hasPrevEpisode,
@@ -203,6 +245,15 @@ private fun EpisodePlayerScreen(
     hasEnglishDub: Boolean,
     prefs: MAnimePrefs,
     isTv: Boolean,
+    episodes: List<CrunchyEpisodeMeta>,
+    isMinimized: Boolean,
+    onMinimizedChange: (Boolean) -> Unit,
+    isFullscreen: Boolean,
+    onRequestFullscreen: (Boolean) -> Unit,
+    isInPipMode: Boolean,
+    bottomNavClearance: Dp,
+    onPlayingStateChanged: (Boolean) -> Unit,
+    onOpenSeriesDetail: ((AnimeMedia) -> Unit)?,
     onEpisodeWatched: (Int) -> Unit,
     onSwitchEpisode: (Int) -> Unit,
     hasPrevEpisode: Boolean,
@@ -272,8 +323,11 @@ private fun EpisodePlayerScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var controlsInteraction by remember { mutableIntStateOf(0) }
     var showControls by remember { mutableStateOf(false) }
-    var isInPipMode by remember { mutableStateOf(false) }
     var isScreenLocked by remember { mutableStateOf(false) }
+    var videoBoundsRect by remember { mutableStateOf<Rect?>(null) }
+    var wasInPip by remember { mutableStateOf(false) }
+    val pipController = LocalNanamiPipController.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var videoResizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var autoPlayCountdown by remember { mutableStateOf<Int?>(null) }
@@ -467,6 +521,10 @@ private fun EpisodePlayerScreen(
 
     fun enterPip() {
         val activity = context as? Activity ?: return
+        if (pipController != null) {
+            pipController.enterPipNow(activity)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val params = PictureInPictureParams.Builder()
@@ -477,19 +535,28 @@ private fun EpisodePlayerScreen(
         }
     }
 
-    DisposableEffect(context) {
-        val compActivity = context as? ComponentActivity
-        val pipConsumer = Consumer<androidx.core.app.PictureInPictureModeChangedInfo> { info ->
-            isInPipMode = info.isInPictureInPictureMode
-            if (info.isInPictureInPictureMode) {
-                showControls = false
-                showFullSettingsPage = false
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            wasInPip = true
+            showControls = false
+            showFullSettingsPage = false
+        }
+    }
+
+    DisposableEffect(context, lifecycle, exoPlayer) {
+        val activity = context as? Activity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && wasInPip && activity?.isInPictureInPictureMode != true) {
+                wasInPip = false
+                exoPlayer.pause()
+            } else if (event == Lifecycle.Event.ON_RESUME && activity?.isInPictureInPictureMode != true) {
+                wasInPip = false
             }
         }
-        compActivity?.addOnPictureInPictureModeChangedListener(pipConsumer)
+        lifecycle.addObserver(observer)
         onDispose {
             isAttached = false
-            compActivity?.removeOnPictureInPictureModeChangedListener(pipConsumer)
+            lifecycle.removeObserver(observer)
         }
     }
 
@@ -1212,7 +1279,7 @@ private fun EpisodePlayerScreen(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = !isMinimized && !isInPipMode) {
         when {
             showSnippetEditor -> dismissSnippetEditor()
             showFullSettingsPage -> showFullSettingsPage = false
@@ -1222,6 +1289,8 @@ private fun EpisodePlayerScreen(
                 controlsInteraction++
             }
             isTv && showControls -> showControls = false
+            !isTv && isFullscreen -> onRequestFullscreen(false)
+            !isTv -> onMinimizedChange(true)
             else -> onBack()
         }
     }
@@ -1321,566 +1390,664 @@ private fun EpisodePlayerScreen(
     )
 
     val playerRootFocus = remember { FocusRequester() }
-    LaunchedEffect(controlsShowing, showFullSettingsPage, showSnippetEditor, resolveError) {
-        if (!controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null) {
+    LaunchedEffect(controlsShowing, showFullSettingsPage, showSnippetEditor, resolveError, isMinimized) {
+        if (!isMinimized && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null) {
             runCatching { playerRootFocus.requestFocus() }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .clipToBounds()
-            .onSizeChanged { viewportSize = it }
-            .focusRequester(playerRootFocus)
-            .focusable()
-            .onPreviewKeyEvent { keyEvent ->
-                val native = keyEvent.nativeKeyEvent
-                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                when (native.keyCode) {
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                        togglePlayPause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                        if (!exoPlayer.playWhenReady || exoPlayer.playbackState == Player.STATE_ENDED) togglePlayPause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                        if (exoPlayer.playWhenReady) exoPlayer.pause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        jumpBy(10_000L)
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        jumpBy(-10_000L)
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && isSeekable) {
-                            jumpBy(-10_000L)
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && isSeekable) {
-                            jumpBy(10_000L)
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && canToggleChrome) {
-                            showControls = true
-                            controlsInteraction++
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null) {
-                            togglePlayPause()
-                            true
-                        } else false
-                    }
-                    else -> false
-                }
-            }
-    ) {
-        // Bottom-most touch shield so pointer events never leak through to screens below the player
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            event.changes.forEach { it.consume() }
-                        }
-                    }
-                }
-        )
+    val isCurrentlyPlaying = wantsPlayback && exoPlayer.playbackState != Player.STATE_ENDED
+    LaunchedEffect(isCurrentlyPlaying) {
+        onPlayingStateChanged(isCurrentlyPlaying)
+    }
 
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = videoResizeMode
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    subtitleView?.let { subView ->
-                        subView.setBottomPaddingFraction(0.06f)
-                        applySubtitleAppearance(subView, subtitleBlackFill, subtitleSize)
-                    }
-                }
-            },
-            update = { view ->
-                if (view.resizeMode != videoResizeMode) view.resizeMode = videoResizeMode
-                view.subtitleView?.let { subView ->
-                    applySubtitleAppearance(subView, subtitleBlackFill, subtitleSize)
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = snippetVideoBottomInset)
+    val latestTogglePlayPause by rememberUpdatedState(::togglePlayPause)
+    val latestJumpBy by rememberUpdatedState(::jumpBy)
+    LaunchedEffect(pipController, isTv, isCurrentlyPlaying, hasRenderedFrame, resolveError, videoBoundsRect) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        pipController?.onTogglePlayPause = { latestTogglePlayPause() }
+        pipController?.onSeekDelta = { delta -> latestJumpBy(delta) }
+        pipController?.updateState(
+            activity = activity,
+            eligible = !isTv && isCurrentlyPlaying && resolveError == null,
+            playing = isCurrentlyPlaying,
+            sourceRect = videoBoundsRect
         )
+    }
 
-        // Dedicated Touch Gesture Surface: Single-tap Chrome toggle, Double-tap -10s/+10s/Play,
-        // and Left/Right Vertical Swipes for Brightness & Volume (phones & tablets)!
-        if (canToggleChrome) {
-            val edgeMarginPx = with(density) { 26.dp.toPx() }
-            val topBottomMarginPx = with(density) { 42.dp.toPx() }
+    val qualityBadgeLabel = buildString {
+        append(activeQuality)
+        append(" · ")
+        append(if (sourceAudio == "DUB") "Dub" else "Sub")
+        if (playbackSpeed != 1.0f) append(" · ${playbackSpeed}×")
+    }
+    val progressRatio = if (totalDuration.longValue > 0L) {
+        (currentPosition.longValue.toFloat() / totalDuration.longValue.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    NanamiWatchLayout(
+        isTv = isTv,
+        isInPip = isInPipMode,
+        isMinimized = isMinimized,
+        onMinimizedChange = { mini ->
+            if (mini) showControls = false
+            onMinimizedChange(mini)
+        },
+        isFullscreen = isFullscreen,
+        onRequestFullscreen = onRequestFullscreen,
+        canDragMinimize = !isScreenLocked && !showFullSettingsPage && !showSnippetEditor && !isScrubbing,
+        bottomNavClearance = bottomNavClearance,
+        accentColor = CrunchyOrange,
+        backgroundColor = CrunchyBgBlack,
+        surfaceColor = CrunchySurface,
+        borderColor = CrunchyBorder,
+        mutedTextColor = MaruTextMuted,
+        title = media.title,
+        subtitle = episodeLabel,
+        isPlaying = isCurrentlyPlaying,
+        isBuffering = resolveError == null && (!hasRenderedFrame || showRebuffering),
+        progressFraction = progressRatio,
+        onTogglePlayPause = ::togglePlayPause,
+        onClose = onBack,
+        onVideoBoundsChanged = { videoBoundsRect = it },
+        videoContent = { isMini, isCompactPortrait ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(isScreenLocked, isSeekable) {
-                        detectTapGestures(
-                            onTap = {
-                                showControls = !showControls
-                                if (showControls) controlsInteraction++
-                            },
-                            onDoubleTap = { offset ->
-                                if (isScreenLocked) {
-                                    showControls = true
-                                    return@detectTapGestures
-                                }
-                                val width = size.width.coerceAtLeast(1)
-                                when {
-                                    offset.x < width * 0.35f && isSeekable -> {
-                                        jumpBy(-10_000L)
-                                        doubleTapLeftSide = true
-                                        doubleTapDeltaSec = if (doubleTapVisible && doubleTapDeltaSec < 0) doubleTapDeltaSec - 10 else -10
-                                        doubleTapVisible = true
-                                        doubleTapTick++
+                    .background(Color.Black)
+                    .clipToBounds()
+                    .onSizeChanged { viewportSize = it }
+                    .then(
+                        if (!isMini) {
+                            Modifier
+                                .focusRequester(playerRootFocus)
+                                .focusable()
+                                .onPreviewKeyEvent { keyEvent ->
+                                    val native = keyEvent.nativeKeyEvent
+                                    if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (native.keyCode) {
+                                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                                            togglePlayPause()
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                            if (!exoPlayer.playWhenReady || exoPlayer.playbackState == Player.STATE_ENDED) togglePlayPause()
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                            if (exoPlayer.playWhenReady) exoPlayer.pause()
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                                            jumpBy(10_000L)
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                                            jumpBy(-10_000L)
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && isSeekable) {
+                                                jumpBy(-10_000L)
+                                                true
+                                            } else false
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && isSeekable) {
+                                                jumpBy(10_000L)
+                                                true
+                                            } else false
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && canToggleChrome) {
+                                                showControls = true
+                                                controlsInteraction++
+                                                true
+                                            } else false
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                            if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null) {
+                                                togglePlayPause()
+                                                true
+                                            } else false
+                                        }
+                                        else -> false
                                     }
-                                    offset.x > width * 0.65f && isSeekable -> {
-                                        jumpBy(10_000L)
-                                        doubleTapLeftSide = false
-                                        doubleTapDeltaSec = if (doubleTapVisible && doubleTapDeltaSec > 0) doubleTapDeltaSec + 10 else 10
-                                        doubleTapVisible = true
-                                        doubleTapTick++
-                                    }
-                                    else -> togglePlayPause()
                                 }
-                            }
-                        )
-                    }
-                    .pointerInput(isScreenLocked, swipeGesturesEnabled, isTv) {
-                        if (isScreenLocked || !latestSwipeEnabled || isTv) return@pointerInput
-                        var dragIsBrightness = true
-                        var dragFraction = 0.5f
-                        var validGestureZone = false
-
-                        detectVerticalDragGestures(
-                            onDragStart = { start ->
-                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                val h = size.height.toFloat().coerceAtLeast(1f)
-                                validGestureZone = start.x in edgeMarginPx..(w - edgeMarginPx) &&
-                                    start.y in topBottomMarginPx..(h - topBottomMarginPx)
-                                if (!validGestureZone) return@detectVerticalDragGestures
-                                dragIsBrightness = start.x < (w * 0.5f)
-                                dragFraction = if (dragIsBrightness) readInitialBrightness() else readInitialVolumeFraction()
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                if (!validGestureZone) return@detectVerticalDragGestures
-                                change.consume()
-                                val gestureRangePx = (size.height * 0.68f).coerceAtLeast(180f)
-                                val delta = -dragAmount / gestureRangePx
-                                dragFraction = (dragFraction + delta).coerceIn(if (dragIsBrightness) 0.02f else 0f, 1f)
-                                if (dragIsBrightness) applyBrightness(dragFraction) else applyVolumeFraction(dragFraction)
-                            },
-                            onDragEnd = {
-                                if (validGestureZone) gestureHideTick++
-                                validGestureZone = false
-                            },
-                            onDragCancel = {
-                                if (validGestureZone) gestureHideTick++
-                                validGestureZone = false
-                            }
-                        )
-                    }
-            )
-        }
-
-        val next = autoPlayCountdown
-        val jumpToNext: () -> Unit = {
-            autoPlayCountdown = null
-            onSwitchEpisode(episodeNum + 1)
-        }
-
-        // Loading & Error States
-        AnimatedVisibility(
-            visible = !isInPipMode && !showFullSettingsPage && resolveError != null,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(150))
-        ) {
-            PlayerProblem(
-                title = media.title,
-                episode = episodeLabel,
-                message = resolveError.orEmpty(),
-                retryLabel = if (isOfflinePlayback && !offlineOnly) "Try Streaming Instead" else "Retry",
-                onBack = onBack,
-                onRetry = {
-                    skipOffline = isOfflinePlayback && !offlineOnly
-                    streamReload++
-                },
-                onSettings = if (!isOfflinePlayback && rankedStreams.isNotEmpty()) {
-                    { openPlaybackSettings(videoSourcesFirst = true) }
-                } else null
-            )
-        }
-
-        AnimatedVisibility(
-            visible = !isInPipMode && !showFullSettingsPage && resolveError == null && !hasRenderedFrame,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(220))
-        ) {
-            PlayerLoading(
-                title = media.title,
-                episode = episodeLabel,
-                lookingForSource = waitingForAlternative != null || (selectedStream == null && isResolvingStreams),
-                torrentRequest = expectedTorrentRequest,
-                serviceStatus = serviceStatus,
-                onBack = onBack,
-                onSettings = { openPlaybackSettings(videoSourcesFirst = !offlineOnly && !isOfflinePlayback) }
-            )
-        }
-
-        // Smooth Animated Main Transport & Seekbar Chrome (never unmounts abruptly mid-scrub!)
-        AnimatedVisibility(
-            visible = controlsShowing,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(180))
-        ) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xD8000000), Color(0x28000000), Color(0xEB000000))
-                        )
+                        } else Modifier
                     )
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
             ) {
-                PlayerHeader(
-                    title = media.title,
-                    episode = episodeLabel,
-                    onBack = onBack,
-                    onClipClick = if (!isTv && isSeekable && currentLoadedUri != null && totalDuration.longValue > SNIPPET_MIN_DURATION_MS) {
-                        {
-                            exoPlayer.pause()
-                            showControls = false
-                            snippetPreviewPlaying = false
-                            snippetExportState = SnippetExportState.Idle
-                            val saved = savedSnippetConfig
-                            if (saved != null) {
-                                snippetRange = normalizeSnippetRange(saved.startMs, saved.endMs, totalDuration.longValue)
-                                snippetBurnSubtitles = saved.burnSubtitles
-                                snippetControlsCollapsed = saved.controlsCollapsed
-                            } else {
-                                snippetRange = defaultSnippetRange(currentPosition.longValue, totalDuration.longValue)
-                                snippetBurnSubtitles = subtitlesEnabled != false && sourceAudio != "DUB"
-                                snippetControlsCollapsed = false
+                AndroidView(
+                    factory = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.nanami_player_view, null) as PlayerView).apply {
+                            player = exoPlayer
+                            useController = false
+                            resizeMode = videoResizeMode
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            subtitleView?.let { subView ->
+                                subView.setBottomPaddingFraction(0.06f)
+                                applySubtitleAppearance(subView, subtitleBlackFill, subtitleSize)
                             }
-                            showSnippetEditor = true
                         }
-                    } else null,
-                    onLockClick = if (!isTv) {
-                        {
-                            isScreenLocked = true
-                            showControls = false
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) view.player = exoPlayer
+                        val targetResize = if (isMini) AspectRatioFrameLayout.RESIZE_MODE_FIT else videoResizeMode
+                        if (view.resizeMode != targetResize) view.resizeMode = targetResize
+                        view.subtitleView?.let { subView ->
+                            subView.visibility = if (isMini) View.GONE else View.VISIBLE
+                            applySubtitleAppearance(subView, subtitleBlackFill, subtitleSize)
                         }
-                    } else null,
-                    onPipClick = if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        { enterPip() }
-                    } else null,
-                    onSettings = { openPlaybackSettings() }
-                )
-
-                BoxWithConstraints(
+                    },
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (next != null) {
-                        PlayerUpNext(episodeNum + 1, next, jumpToNext, { autoPlayCountdown = null })
-                    } else {
-                        val spacing = if (maxWidth < 380.dp) 14.dp else 24.dp
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(spacing),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (hasPrevEpisode) {
-                                PlayerTransportButton(
-                                    icon = Icons.Default.SkipPrevious,
-                                    label = "Previous episode",
-                                    onClick = { onSwitchEpisode(episodeNum - 1) }
-                                )
-                            }
-                            PlayerTransportButton(
-                                icon = Icons.Default.Replay10,
-                                label = "Rewind 10 seconds",
-                                onClick = { jumpBy(-10_000L) },
-                                enabled = isSeekable
-                            )
-                            val canPause = wantsPlayback && exoPlayer.playbackState != Player.STATE_ENDED
-                            PlayerTransportButton(
-                                icon = if (canPause) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                label = if (canPause) "Pause" else "Play",
-                                onClick = ::togglePlayPause,
-                                primary = true
-                            )
-                            PlayerTransportButton(
-                                icon = Icons.Default.Forward10,
-                                label = "Forward 10 seconds",
-                                onClick = { jumpBy(10_000L) },
-                                enabled = isSeekable
-                            )
-                            if (hasNextEpisode) {
-                                PlayerTransportButton(
-                                    icon = Icons.Default.SkipNext,
-                                    label = "Next episode",
-                                    onClick = { onSwitchEpisode(episodeNum + 1) }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (next == null) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (englishSubtitle != null && !showRebuffering) {
-                                Surface(
-                                    onClick = { useOpenSubtitle(englishSubtitle) },
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = Color(0xCC16181D),
-                                    border = BorderStroke(1.dp, CrunchyOrange)
-                                ) {
-                                    Text(
-                                        text = "Load English Subtitles",
-                                        color = CrunchyOrange,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.5.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-                            } else if (showRebuffering || isOfflinePlayback) {
-                                Text(
-                                    text = if (showRebuffering) "Buffering…" else "Offline Vault",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (showRebuffering) CrunchyOrange else CrunchyTeal
-                                )
-                            }
-                        }
-
-                        val interval = activeSkipInterval
-                        if (interval != null && isSeekable) {
-                            CrunchySkipButton(
-                                label = interval.skipLabel,
-                                onClick = { performSeekTo((interval.endTimeSeconds * 1000).toLong()) }
-                            )
-                        } else if (isSeekable) {
-                            Surface(
-                                onClick = { jumpBy(85_000L) },
-                                shape = RoundedCornerShape(4.dp),
-                                color = Color(0x9916181D),
-                                border = BorderStroke(1.dp, CrunchyBorder)
-                            ) {
-                                Text(
-                                    text = "+85s OP",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                PlayerTimeline(
-                    position = currentPosition,
-                    buffered = bufferedPosition,
-                    duration = totalDuration,
-                    isSeekable = isSeekable,
-                    label = buildString {
-                        append(activeQuality)
-                        append(" · ")
-                        append(if (sourceAudio == "DUB") "Dub" else "Sub")
-                        if (playbackSpeed != 1.0f) append(" · ${playbackSpeed}×")
-                    },
-                    skipIntervals = skipIntervals,
-                    onScrub = { scrubbing ->
-                        isScrubbing = scrubbing
-                        if (!scrubbing) controlsInteraction++
-                    },
-                    onSeek = ::performSeekTo,
-                    onOpenSettings = { openPlaybackSettings() }
+                        .fillMaxSize()
+                        .padding(bottom = if (isMini) 0.dp else snippetVideoBottomInset)
                 )
-            }
-        }
 
-        // Ambient Overlays when Main Controls are Hidden (Rebuffering, Screen Unlock, Autoplay, Skip Intro)
-        if (!isInPipMode && !showFullSettingsPage && hasRenderedFrame && resolveError == null) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-            ) {
-                if (showRebuffering && !controlsShowing) {
-                    CircularProgressIndicator(
-                        color = CrunchyOrange,
-                        strokeWidth = 3.dp,
+                // Dedicated Touch Gesture Surface: Single-tap Chrome toggle, Double-tap -10s/+10s/Play,
+                // and Left/Right Vertical Swipes for Brightness & Volume (fullscreen landscape only,
+                // so vertical drag in portrait smoothly shrinks into the miniplayer!)
+                if (!isMini && canToggleChrome) {
+                    val edgeMarginPx = with(density) { 26.dp.toPx() }
+                    val topBottomMarginPx = with(density) { 42.dp.toPx() }
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(34.dp)
+                            .fillMaxSize()
+                            .pointerInput(isScreenLocked, isSeekable) {
+                                detectTapGestures(
+                                    onTap = {
+                                        showControls = !showControls
+                                        if (showControls) controlsInteraction++
+                                    },
+                                    onDoubleTap = { offset ->
+                                        if (isScreenLocked) {
+                                            showControls = true
+                                            return@detectTapGestures
+                                        }
+                                        val width = size.width.coerceAtLeast(1)
+                                        when {
+                                            offset.x < width * 0.35f && isSeekable -> {
+                                                jumpBy(-10_000L)
+                                                doubleTapLeftSide = true
+                                                doubleTapDeltaSec = if (doubleTapVisible && doubleTapDeltaSec < 0) doubleTapDeltaSec - 10 else -10
+                                                doubleTapVisible = true
+                                                doubleTapTick++
+                                            }
+                                            offset.x > width * 0.65f && isSeekable -> {
+                                                jumpBy(10_000L)
+                                                doubleTapLeftSide = false
+                                                doubleTapDeltaSec = if (doubleTapVisible && doubleTapDeltaSec > 0) doubleTapDeltaSec + 10 else 10
+                                                doubleTapVisible = true
+                                                doubleTapTick++
+                                            }
+                                            else -> togglePlayPause()
+                                        }
+                                    }
+                                )
+                            }
+                            .then(
+                                if (!isCompactPortrait) {
+                                    Modifier.pointerInput(isScreenLocked, swipeGesturesEnabled, isTv) {
+                                        if (isScreenLocked || !latestSwipeEnabled || isTv) return@pointerInput
+                                        var dragIsBrightness = true
+                                        var dragFraction = 0.5f
+                                        var validGestureZone = false
+
+                                        detectVerticalDragGestures(
+                                            onDragStart = { start ->
+                                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                                validGestureZone = start.x in edgeMarginPx..(w - edgeMarginPx) &&
+                                                    start.y in topBottomMarginPx..(h - topBottomMarginPx)
+                                                if (!validGestureZone) return@detectVerticalDragGestures
+                                                dragIsBrightness = start.x < (w * 0.5f)
+                                                dragFraction = if (dragIsBrightness) readInitialBrightness() else readInitialVolumeFraction()
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                if (!validGestureZone) return@detectVerticalDragGestures
+                                                change.consume()
+                                                val gestureRangePx = (size.height * 0.68f).coerceAtLeast(180f)
+                                                val delta = -dragAmount / gestureRangePx
+                                                dragFraction = (dragFraction + delta).coerceIn(if (dragIsBrightness) 0.02f else 0f, 1f)
+                                                if (dragIsBrightness) applyBrightness(dragFraction) else applyVolumeFraction(dragFraction)
+                                            },
+                                            onDragEnd = {
+                                                if (validGestureZone) gestureHideTick++
+                                                validGestureZone = false
+                                            },
+                                            onDragCancel = {
+                                                if (validGestureZone) gestureHideTick++
+                                                validGestureZone = false
+                                            }
+                                        )
+                                    }
+                                } else Modifier
+                            )
+                    )
+                }
+
+                val next = autoPlayCountdown
+                val jumpToNext: () -> Unit = {
+                    autoPlayCountdown = null
+                    onSwitchEpisode(episodeNum + 1)
+                }
+
+                val headerBackAction: () -> Unit = when {
+                    isCompactPortrait -> { { onMinimizedChange(true) } }
+                    !isTv && isFullscreen -> { { onRequestFullscreen(false) } }
+                    else -> onBack
+                }
+
+                // Loading & Error States
+                AnimatedVisibility(
+                    visible = !isMini && !isInPipMode && !showFullSettingsPage && resolveError != null,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(150))
+                ) {
+                    PlayerProblem(
+                        title = media.title,
+                        episode = episodeLabel,
+                        message = resolveError.orEmpty(),
+                        retryLabel = if (isOfflinePlayback && !offlineOnly) "Try Streaming Instead" else "Retry",
+                        onBack = headerBackAction,
+                        onRetry = {
+                            skipOffline = isOfflinePlayback && !offlineOnly
+                            streamReload++
+                        },
+                        onSettings = if (!isOfflinePlayback && rankedStreams.isNotEmpty()) {
+                            { openPlaybackSettings(videoSourcesFirst = true) }
+                        } else null,
+                        isMinimizeChevron = isCompactPortrait,
+                        compact = isCompactPortrait
                     )
                 }
 
                 AnimatedVisibility(
-                    visible = isScreenLocked && showControls,
-                    enter = fadeIn(tween(150)) + scaleIn(tween(150)),
-                    exit = fadeOut(tween(150)),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(16.dp)
+                    visible = !isMini && !isInPipMode && !showFullSettingsPage && resolveError == null && !hasRenderedFrame,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(220))
                 ) {
-                    Surface(
-                        onClick = {
-                            isScreenLocked = false
-                            showControls = true
-                            controlsInteraction++
-                        },
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color(0xE014151A),
-                        border = BorderStroke(1.dp, CrunchyOrange)
+                    PlayerLoading(
+                        title = media.title,
+                        episode = episodeLabel,
+                        lookingForSource = waitingForAlternative != null || (selectedStream == null && isResolvingStreams),
+                        torrentRequest = expectedTorrentRequest,
+                        serviceStatus = serviceStatus,
+                        onBack = headerBackAction,
+                        onSettings = { openPlaybackSettings(videoSourcesFirst = !offlineOnly && !isOfflinePlayback) },
+                        isMinimizeChevron = isCompactPortrait,
+                        compact = isCompactPortrait
+                    )
+                }
+
+                // Smooth Animated Main Transport & Seekbar Chrome (never unmounts abruptly mid-scrub!)
+                AnimatedVisibility(
+                    visible = !isMini && controlsShowing,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180))
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xD8000000), Color(0x28000000), Color(0xEB000000))
+                                )
+                            )
+                            .then(if (isCompactPortrait) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        PlayerHeader(
+                            title = media.title,
+                            episode = episodeLabel,
+                            onBack = headerBackAction,
+                            isMinimizeChevron = isCompactPortrait,
+                            compact = isCompactPortrait,
+                            onClipClick = if (!isTv && isSeekable && currentLoadedUri != null && totalDuration.longValue > SNIPPET_MIN_DURATION_MS) {
+                                {
+                                    exoPlayer.pause()
+                                    showControls = false
+                                    snippetPreviewPlaying = false
+                                    snippetExportState = SnippetExportState.Idle
+                                    val saved = savedSnippetConfig
+                                    if (saved != null) {
+                                        snippetRange = normalizeSnippetRange(saved.startMs, saved.endMs, totalDuration.longValue)
+                                        snippetBurnSubtitles = saved.burnSubtitles
+                                        snippetControlsCollapsed = saved.controlsCollapsed
+                                    } else {
+                                        snippetRange = defaultSnippetRange(currentPosition.longValue, totalDuration.longValue)
+                                        snippetBurnSubtitles = subtitlesEnabled != false && sourceAudio != "DUB"
+                                        snippetControlsCollapsed = false
+                                    }
+                                    if (!isFullscreen) onRequestFullscreen(true)
+                                    showSnippetEditor = true
+                                }
+                            } else null,
+                            onLockClick = if (!isTv && !isCompactPortrait) {
+                                {
+                                    isScreenLocked = true
+                                    showControls = false
+                                }
+                            } else null,
+                            onPipClick = if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                { enterPip() }
+                            } else null,
+                            onSettings = { openPlaybackSettings() }
+                        )
+
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Lock, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(18.dp))
-                            Text("Tap to Unlock", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            if (next != null) {
+                                PlayerUpNext(episodeNum + 1, next, jumpToNext, { autoPlayCountdown = null })
+                            } else {
+                                val spacing = if (isCompactPortrait || maxWidth < 380.dp) 12.dp else 24.dp
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (hasPrevEpisode) {
+                                        PlayerTransportButton(
+                                            icon = Icons.Default.SkipPrevious,
+                                            label = "Previous episode",
+                                            onClick = { onSwitchEpisode(episodeNum - 1) },
+                                            compact = isCompactPortrait
+                                        )
+                                    }
+                                    PlayerTransportButton(
+                                        icon = Icons.Default.Replay10,
+                                        label = "Rewind 10 seconds",
+                                        onClick = { jumpBy(-10_000L) },
+                                        enabled = isSeekable,
+                                        compact = isCompactPortrait
+                                    )
+                                    val canPause = wantsPlayback && exoPlayer.playbackState != Player.STATE_ENDED
+                                    PlayerTransportButton(
+                                        icon = if (canPause) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        label = if (canPause) "Pause" else "Play",
+                                        onClick = ::togglePlayPause,
+                                        primary = true,
+                                        compact = isCompactPortrait
+                                    )
+                                    PlayerTransportButton(
+                                        icon = Icons.Default.Forward10,
+                                        label = "Forward 10 seconds",
+                                        onClick = { jumpBy(10_000L) },
+                                        enabled = isSeekable,
+                                        compact = isCompactPortrait
+                                    )
+                                    if (hasNextEpisode) {
+                                        PlayerTransportButton(
+                                            icon = Icons.Default.SkipNext,
+                                            label = "Next episode",
+                                            onClick = { onSwitchEpisode(episodeNum + 1) },
+                                            compact = isCompactPortrait
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (next == null && !isCompactPortrait) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (englishSubtitle != null && !showRebuffering) {
+                                        Surface(
+                                            onClick = { useOpenSubtitle(englishSubtitle) },
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xCC16181D),
+                                            border = BorderStroke(1.dp, CrunchyOrange)
+                                        ) {
+                                            Text(
+                                                text = "Load English Subtitles",
+                                                color = CrunchyOrange,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.5.sp,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    } else if (showRebuffering || isOfflinePlayback) {
+                                        Text(
+                                            text = if (showRebuffering) "Buffering…" else "Offline Vault",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (showRebuffering) CrunchyOrange else CrunchyTeal
+                                        )
+                                    }
+                                }
+
+                                val interval = activeSkipInterval
+                                if (interval != null && isSeekable) {
+                                    CrunchySkipButton(
+                                        label = interval.skipLabel,
+                                        onClick = { performSeekTo((interval.endTimeSeconds * 1000).toLong()) }
+                                    )
+                                } else if (isSeekable) {
+                                    Surface(
+                                        onClick = { jumpBy(85_000L) },
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = Color(0x9916181D),
+                                        border = BorderStroke(1.dp, CrunchyBorder)
+                                    ) {
+                                        Text(
+                                            text = "+85s OP",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        PlayerTimeline(
+                            position = currentPosition,
+                            buffered = bufferedPosition,
+                            duration = totalDuration,
+                            isSeekable = isSeekable,
+                            label = qualityBadgeLabel,
+                            skipIntervals = skipIntervals,
+                            onScrub = { scrubbing ->
+                                isScrubbing = scrubbing
+                                if (!scrubbing) controlsInteraction++
+                            },
+                            onSeek = ::performSeekTo,
+                            onOpenSettings = { openPlaybackSettings() },
+                            isFullscreen = isFullscreen,
+                            onToggleFullscreen = if (!isTv) { { onRequestFullscreen(!isFullscreen) } } else null,
+                            compact = isCompactPortrait
+                        )
+                    }
+                }
+
+                // Ambient Overlays when Main Controls are Hidden (Rebuffering, Screen Unlock, Autoplay, Skip Intro)
+                if (!isMini && !isInPipMode && !showFullSettingsPage && hasRenderedFrame && resolveError == null) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(if (isCompactPortrait) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+                    ) {
+                        if (showRebuffering && !controlsShowing) {
+                            CircularProgressIndicator(
+                                color = CrunchyOrange,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(if (isCompactPortrait) 28.dp else 34.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = isScreenLocked && showControls,
+                            enter = fadeIn(tween(150)) + scaleIn(tween(150)),
+                            exit = fadeOut(tween(150)),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(16.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    isScreenLocked = false
+                                    showControls = true
+                                    controlsInteraction++
+                                },
+                                shape = RoundedCornerShape(24.dp),
+                                color = Color(0xE014151A),
+                                border = BorderStroke(1.dp, CrunchyOrange)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.Lock, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(18.dp))
+                                    Text("Tap to Unlock", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = !controlsShowing && !isScreenLocked && next != null,
+                            enter = slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(180)),
+                            exit = slideOutHorizontally(tween(180)) { it / 2 } + fadeOut(tween(150)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(if (isCompactPortrait) 10.dp else 18.dp)
+                        ) {
+                            if (next != null) {
+                                PlayerUpNext(episodeNum + 1, next, jumpToNext, { autoPlayCountdown = null })
+                            }
+                        }
+
+                        val floatingSkip = activeSkipInterval
+                        AnimatedVisibility(
+                            visible = !controlsShowing && !isScreenLocked && next == null && isSeekable && !isPlayerBuffering && floatingSkip != null,
+                            enter = slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(180)),
+                            exit = slideOutHorizontally(tween(180)) { it / 2 } + fadeOut(tween(150)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = if (isCompactPortrait) 12.dp else 22.dp, bottom = if (isCompactPortrait) 12.dp else 24.dp)
+                        ) {
+                            if (floatingSkip != null) {
+                                CrunchySkipButton(
+                                    label = floatingSkip.skipLabel,
+                                    onClick = { performSeekTo((floatingSkip.endTimeSeconds * 1000).toLong()) }
+                                )
+                            }
                         }
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = !controlsShowing && !isScreenLocked && next != null,
-                    enter = slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(180)),
-                    exit = slideOutHorizontally(tween(180)) { it / 2 } + fadeOut(tween(150)),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(18.dp)
-                ) {
-                    if (next != null) {
-                        PlayerUpNext(episodeNum + 1, next, jumpToNext, { autoPlayCountdown = null })
+                // Netflix / Crunchyroll Opening Content Warning Toast (first ~4 seconds of video playback!)
+                val advisoryTopPad by animateDpAsState(
+                    targetValue = if (controlsShowing) (if (isCompactPortrait) 44.dp else 64.dp) else (if (isCompactPortrait) 10.dp else 20.dp),
+                    animationSpec = tween(200),
+                    label = "advisory_top_pad"
+                )
+                if (!isMini) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (isCompactPortrait) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)),
+                        contentAlignment = Alignment.TopStart
+                    ) {
+                        PlayerOpeningAdvisory(
+                            advisory = openingAdvisory,
+                            visible = showOpeningAdvisory && !isInPipMode && !showFullSettingsPage && resolveError == null,
+                            modifier = Modifier.padding(start = if (isCompactPortrait) 10.dp else 20.dp, top = advisoryTopPad)
+                        )
                     }
-                }
 
-                val floatingSkip = activeSkipInterval
-                AnimatedVisibility(
-                    visible = !controlsShowing && !isScreenLocked && next == null && isSeekable && !isPlayerBuffering && floatingSkip != null,
-                    enter = slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(180)),
-                    exit = slideOutHorizontally(tween(180)) { it / 2 } + fadeOut(tween(150)),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 22.dp, bottom = 24.dp)
-                ) {
-                    if (floatingSkip != null) {
-                        CrunchySkipButton(
-                            label = floatingSkip.skipLabel,
-                            onClick = { performSeekTo((floatingSkip.endTimeSeconds * 1000).toLong()) }
+                    // Brightness / Volume Swipe HUD Pill at Top Center
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (isCompactPortrait) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        PlayerGestureHud(
+                            isBrightness = activeGestureIsBrightness,
+                            fraction = gestureHudFraction,
+                            visible = gestureHudVisible && !isInPipMode,
+                            modifier = Modifier.padding(top = 18.dp)
+                        )
+                    }
+
+                    // Double-Tap -10s / +10s Seek Feedback Pill on Left / Right
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = if (isCompactPortrait) 24.dp else 48.dp),
+                        contentAlignment = if (doubleTapLeftSide) Alignment.CenterStart else Alignment.CenterEnd
+                    ) {
+                        DoubleTapSeekBadge(
+                            deltaSeconds = doubleTapDeltaSec,
+                            visible = doubleTapVisible && !isInPipMode
+                        )
+                    }
+
+                    // YouTube-style Persistent Bottom Progress Bar (slim elapsed ratio line when controls are hidden)
+                    if ((persistentDurationLine || isCompactPortrait) && !isInPipMode && !showFullSettingsPage && !showSnippetEditor && hasRenderedFrame && resolveError == null) {
+                        PersistentMiniProgressBar(
+                            position = currentPosition.longValue,
+                            bufferedPosition = bufferedPosition.longValue,
+                            duration = totalDuration.longValue,
+                            visible = !controlsShowing,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
                         )
                     }
                 }
             }
-        }
-
-        // Netflix / Crunchyroll Opening Content Warning Toast (first ~4 seconds of video playback!)
-        val advisoryTopPad by animateDpAsState(
-            targetValue = if (controlsShowing) 64.dp else 20.dp,
-            animationSpec = tween(200),
-            label = "advisory_top_pad"
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
-            contentAlignment = Alignment.TopStart
-        ) {
-            PlayerOpeningAdvisory(
-                advisory = openingAdvisory,
-                visible = showOpeningAdvisory && !isInPipMode && !showFullSettingsPage && resolveError == null,
-                modifier = Modifier.padding(start = 20.dp, top = advisoryTopPad)
+        },
+        portraitInfoContent = {
+            AnimeWatchInfoSheet(
+                media = media,
+                episodeNum = episodeNum,
+                episodeTitle = episodeTitle,
+                episodes = episodes,
+                qualityBadge = qualityBadgeLabel,
+                isOffline = isOfflinePlayback || offlineOnly,
+                hasNextEpisode = hasNextEpisode,
+                onSwitchEpisode = onSwitchEpisode,
+                onOpenSettings = { openPlaybackSettings(videoSourcesFirst = !hasRenderedFrame || resolveError != null) },
+                onMinimize = { onMinimizedChange(true) },
+                onEnterPip = if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    { enterPip() }
+                } else null,
+                onEnterFullscreen = { onRequestFullscreen(true) },
+                onOpenSeriesDetail = onOpenSeriesDetail?.let { openDetail ->
+                    {
+                        onMinimizedChange(true)
+                        openDetail(media)
+                    }
+                }
             )
-        }
-
-        // Brightness / Volume Swipe HUD Pill at Top Center
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            PlayerGestureHud(
-                isBrightness = activeGestureIsBrightness,
-                fraction = gestureHudFraction,
-                visible = gestureHudVisible && !isInPipMode,
-                modifier = Modifier.padding(top = 18.dp)
-            )
-        }
-
-        // Double-Tap -10s / +10s Seek Feedback Pill on Left / Right
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 48.dp),
-            contentAlignment = if (doubleTapLeftSide) Alignment.CenterStart else Alignment.CenterEnd
-        ) {
-            DoubleTapSeekBadge(
-                deltaSeconds = doubleTapDeltaSec,
-                visible = doubleTapVisible && !isInPipMode
-            )
-        }
-
-        // YouTube-style Persistent Bottom Progress Bar (slim elapsed ratio line when controls are hidden)
-        if (persistentDurationLine && !isInPipMode && !showFullSettingsPage && !showSnippetEditor && hasRenderedFrame && resolveError == null) {
-            PersistentMiniProgressBar(
-                position = currentPosition.longValue,
-                bufferedPosition = bufferedPosition.longValue,
-                duration = totalDuration.longValue,
-                visible = !controlsShowing,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-            )
-        }
-
-        // Gallery MP4 Snippet Clipper Overlay
-        AnimatedVisibility(
-            visible = showSnippetEditor && !isInPipMode && !showFullSettingsPage,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(160))
-        ) {
+        },
+        fullOverlayContent = {
+            // Gallery MP4 Snippet Clipper Overlay
+            AnimatedVisibility(
+                visible = showSnippetEditor && !isInPipMode && !showFullSettingsPage,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(160))
+            ) {
             val (extSubUrl, _) = resolveActiveExternalSubtitle()
             val hasEmbeddedTextTrack = playbackTracks.groups.any { it.type == C.TRACK_TYPE_TEXT }
             val hasCapturedInRange = remember(cueCaptureVersion, snippetRange) {
@@ -2375,6 +2542,7 @@ private fun EpisodePlayerScreen(
             }
         }
     }
+    )
 }
 
 private fun LazyListScope.videoSourceItems(
