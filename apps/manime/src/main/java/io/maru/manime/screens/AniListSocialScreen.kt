@@ -1346,6 +1346,8 @@ fun AniListSocialScreen(
     user: AniListUser?,
     anilistToken: String,
     hideNsfwContent: Boolean = true,
+    isTabMode: Boolean = false,
+    onLoginClick: (() -> Unit)? = null,
     onBack: () -> Unit,
     onAnimeClick: (AnimeMedia) -> Unit,
     onUserClick: (String) -> Unit,
@@ -1356,7 +1358,9 @@ fun AniListSocialScreen(
     val scope = rememberCoroutineScope()
     val knownDubIds by KnownDubRegistry.dubbedIds.collectAsState()
 
-    var selectedScope by rememberSaveable { mutableStateOf(SocialFeedScope.FOLLOWING) }
+    var selectedScope by rememberSaveable(anilistToken.isNotBlank()) {
+        mutableStateOf(if (anilistToken.isNotBlank()) SocialFeedScope.FOLLOWING else SocialFeedScope.GLOBAL)
+    }
     var selectedType by rememberSaveable { mutableStateOf(SocialActivityTypeFilter.ALL) }
     var page by remember { mutableIntStateOf(1) }
     var reloadNonce by remember { mutableIntStateOf(0) }
@@ -1380,7 +1384,7 @@ fun AniListSocialScreen(
     var repliesLoadFailed by remember { mutableStateOf(false) }
     var replyReload by remember { mutableIntStateOf(0) }
 
-    androidx.activity.compose.BackHandler { onBack() }
+    androidx.activity.compose.BackHandler(enabled = !isTabMode) { onBack() }
 
     LaunchedEffect(selectedScope, selectedType, anilistToken, reloadNonce) {
         isLoading = true
@@ -1433,65 +1437,122 @@ fun AniListSocialScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CrunchyBgBlack)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .then(if (isTabMode) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
     ) {
-        // Top Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CrunchySurface)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        // Top Header (compact action strip in tab mode; full header with back button when pushed)
+        if (!isTabMode) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CrunchySurface)
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                    Column {
+                        Text(
+                            text = "AniList Social",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (selectedScope == SocialFeedScope.FOLLOWING) "Friends & following feed" else "Global AniList feed",
+                            fontSize = 11.sp,
+                            color = MaruTextMuted
+                        )
+                    }
                 }
-                Column {
-                    Text(
-                        text = "AniList Social",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = if (selectedScope == SocialFeedScope.FOLLOWING) "Friends & following feed" else "Global AniList feed",
-                        fontSize = 11.sp,
-                        color = MaruTextMuted
-                    )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = { reloadNonce++ },
+                        enabled = !isLoading
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh social feed", tint = Color.White)
+                    }
+                    if (anilistToken.isNotBlank()) {
+                        Button(
+                            onClick = { showPostComposer = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("POST", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
 
+            HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
+        } else {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(
-                    onClick = { reloadNonce++ },
-                    enabled = !isLoading
+                Text(
+                    text = if (selectedScope == SocialFeedScope.FOLLOWING) "Friends & following feed" else "Global AniList feed",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaruTextMuted
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh social feed", tint = Color.White)
-                }
-                if (anilistToken.isNotBlank()) {
-                    Button(
-                        onClick = { showPostComposer = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
-                        shape = RoundedCornerShape(6.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    IconButton(
+                        onClick = { reloadNonce++ },
+                        enabled = !isLoading,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("POST", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Refresh social feed",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (anilistToken.isNotBlank()) {
+                        Button(
+                            onClick = { showPostComposer = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("POST", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                        }
+                    } else if (onLoginClick != null) {
+                        OutlinedButton(
+                            onClick = onLoginClick,
+                            border = BorderStroke(1.dp, CrunchyOrange),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("Sign In", color = CrunchyOrange, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
                     }
                 }
             }
         }
-
-        HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
 
         // Scope & Type Filters
         Row(

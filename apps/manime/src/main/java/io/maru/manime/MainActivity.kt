@@ -79,6 +79,7 @@ enum class NavigationScreen(
     DASHBOARD("Home", "Featured & Simulcasts", Icons.Default.Home),
     PROFILE("My Lists", "Downloads & Watchlists", Icons.Default.BookmarkBorder),
     SEARCH("Search", "Search & Browse Categories", Icons.Default.Search),
+    SOCIAL("Social", "AniList Community & Feed", Icons.Default.Forum),
     SETTINGS("Account", "Accounts, Sync & Preferences", Icons.Default.PersonOutline)
 }
 
@@ -315,8 +316,8 @@ fun AppNavigation(
     }
 
     fun openSocial() {
-        if (detailStack.lastOrNull() is ScreenRoute.Social) return
-        detailStack = detailStack + ScreenRoute.Social(nextRouteId++)
+        detailStack = emptyList()
+        selectedScreen = NavigationScreen.SOCIAL
     }
 
     fun closeRoute(route: ScreenRoute) {
@@ -1094,6 +1095,22 @@ fun AppNavigation(
                                     onLoginClick = { openAuthDialog(clearCookies = false) },
                                     onAnimeClick = ::openAnime,
                                     onUserClick = ::openUser
+                                )
+                                NavigationScreen.SOCIAL -> AniListSocialScreen(
+                                    user = effectiveUser,
+                                    anilistToken = anilistToken,
+                                    hideNsfwContent = hideNsfwContent,
+                                    isTabMode = true,
+                                    onLoginClick = { openAuthDialog(clearCookies = false) },
+                                    onBack = { selectedScreen = NavigationScreen.DASHBOARD },
+                                    onAnimeClick = ::openAnime,
+                                    onUserClick = ::openUser,
+                                    onActivityPosted = { posted ->
+                                        activitiesList = listOf(posted) + activitiesList.filterNot { it.id == posted.id }
+                                    },
+                                    onActivityDeleted = { deletedId ->
+                                        activitiesList = activitiesList.filterNot { it.id == deletedId }
+                                    }
                                 )
                                 NavigationScreen.SETTINGS -> SettingsScreen(
                                     user = effectiveUser,
