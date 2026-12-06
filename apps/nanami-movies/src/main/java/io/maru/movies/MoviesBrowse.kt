@@ -1214,9 +1214,11 @@ private fun MoviesDownloadsVaultTab(
     onOpenTitle: (MovieTitle) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val formFactor = rememberDeviceFormFactor()
     val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 124.dp else 156.dp
     val vault = MoviesDownloadVault
+    var bulkDeleteGroup by remember { mutableStateOf<List<MovieDownload>?>(null) }
 
     fun isDownloadWatched(item: MovieDownload): Boolean {
         return if (item.episode == null) {
@@ -1266,6 +1268,70 @@ private fun MoviesDownloadsVaultTab(
         downloads.filter { it.state == MovieDownloadState.COMPLETE }.sumOf { it.progress?.total ?: 0L }
     }
 
+    bulkDeleteGroup?.let { targetGroup ->
+        val first = targetGroup.first()
+        val isSingleMovie = targetGroup.size == 1 && first.title.kind == MovieKind.MOVIE
+        val activeInGroup = targetGroup.count { it.isActive }
+        val groupBytes = targetGroup.filter { it.state == MovieDownloadState.COMPLETE }.sumOf { it.progress?.total ?: 0L }
+        val sizeSuffix = groupBytes.takeIf { it > 0L }?.let { " (${Formatter.formatFileSize(context, it)})" }.orEmpty()
+        val bodyText = buildString {
+            if (isSingleMovie) {
+                append("Remove the saved download for ${first.title.title}$sizeSuffix?")
+            } else {
+                val noun = if (targetGroup.size == 1) "download" else "downloads"
+                append("Remove all ${targetGroup.size} $noun for ${first.title.title}$sizeSuffix?")
+            }
+            if (activeInGroup > 0) {
+                append("\n\nActive or queued downloads for this title will also be canceled.")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { bulkDeleteGroup = null },
+            containerColor = NetflixSurface,
+            title = {
+                Text(
+                    text = if (isSingleMovie) "Delete Download?" else "Delete Series Downloads?",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(text = bodyText, color = NetflixTextMuted)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val imdbId = first.title.imdbId
+                        val titleName = first.title.title
+                        bulkDeleteGroup = null
+                        scope.launch {
+                            val removed = runCatching { vault.deleteAllForTitle(context, imdbId) }.getOrDefault(0)
+                            if (removed > 0) {
+                                Toast.makeText(
+                                    context,
+                                    if (removed == 1) "Removed download for $titleName"
+                                    else "Removed $removed downloads for $titleName",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (targetGroup.size > 1) "Delete All (${targetGroup.size})" else "Delete",
+                        color = NetflixRed,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { bulkDeleteGroup = null }) {
+                    Text("Cancel", color = Color.White)
+                }
+            },
+        )
+    }
+
     LazyVerticalGrid(
         columns = GridCells.Adaptive(posterMinSize),
         modifier = Modifier.fillMaxSize(),
@@ -1276,13 +1342,14 @@ private fun MoviesDownloadsVaultTab(
         item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 MoviesCastInfoNoticeCard()
-                if (totalBytes > 0L) {
-                    Text(
-                        text = "${downloads.count { it.state == MovieDownloadState.COMPLETE }} downloaded • ${Formatter.formatFileSize(context, totalBytes)}",
-                        fontSize = 12.sp,
-                        color = NetflixTextMuted,
-                    )
-                }
+                val summaryPrefix = if (totalBytes > 0L) {
+                    "${downloads.count { it.state == MovieDownloadState.COMPLETE }} downloaded • ${Formatter.formatFileSize(context, totalBytes)} • "
+                } else ""
+                Text(
+                    text = "${summaryPrefix}Hold a cover to delete",
+                    fontSize = 12.sp,
+                    color = NetflixTextMuted,
+                )
             }
         }
         items(grouped, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
@@ -1307,6 +1374,7 @@ private fun MoviesDownloadsVaultTab(
                     watched = allWatched,
                     subtitleOverride = subLabel,
                     onClick = { onOpenTitle(vault.cachedTitle(first.title.imdbId) ?: first.title) },
+                    onLongClick = { bulkDeleteGroup = group },
                 )
             }
         }

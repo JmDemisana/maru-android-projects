@@ -70,6 +70,7 @@ internal suspend fun findMovieSources(
             .distinctBy { Triple(it.url, it.infoHash, it.fileIdx) },
         preferredQuality = preferredQuality,
         isEpisode = episode != null,
+        requestedEpisode = episode,
     )
 }
 
@@ -89,6 +90,7 @@ internal fun rankMovieSources(
     sources: List<StremioStreamResult>,
     preferredQuality: String = "1080p",
     isEpisode: Boolean = false,
+    requestedEpisode: MovieEpisode? = null,
 ): List<StremioStreamResult> {
     val normalizedPref = if (preferredQuality.equals("2160p", true) || preferredQuality.equals("4K", true)) "4K" else preferredQuality.lowercase(Locale.ROOT)
     val comfortableMaxMb = if (isEpisode) 4_200.0 else 12_500.0
@@ -100,8 +102,10 @@ internal fun rankMovieSources(
         val balancedHd = quality in setOf("1080p", "720p")
         val sizeMb = stream.reportedSizeMb()
         val rawText = "${stream.name} ${stream.title} ${stream.filename}"
+        val isBonusExtra = isBonusExtraStream(stream, requestedEpisode)
         val isOversizedOrRemux = heavyRemux.containsMatchIn(rawText) || (sizeMb != null && sizeMb > comfortableMaxMb && normalizedPref != "4K")
         val group = when {
+            isBonusExtra -> 9
             direct && matchesPref -> 0
             direct -> 1
             seeds != null && seeds > 0 && matchesPref && !isOversizedOrRemux -> 2
@@ -190,10 +194,16 @@ internal fun languageName(language: String?): String {
 internal fun StremioStreamResult.movieQuality(): String? = resolution.find("$name $title $filename")
     ?.value?.lowercase()?.let { if (it == "2160p" || it == "4k") "4K" else it }
 
-internal fun StremioStreamResult.friendlyCinemaDetail(index: Int): String {
+internal fun StremioStreamResult.friendlyCinemaDetail(
+    index: Int,
+    episode: MovieEpisode? = null,
+    seasonEpisodes: List<MovieEpisode> = emptyList(),
+): String {
     val raw = "$name $title $filename"
+    val coverage = detectMultiEpisodeCoverage(this, episode, seasonEpisodes)
     val tags = buildList {
         if (index == 0) add("Recommended")
+        if (coverage != null && coverage.isMultiEpisode) add(coverage.badgeLabel())
         if (httpUri() != null) add("Direct stream")
         formattedSizeLabel()?.let(::add)
         when {

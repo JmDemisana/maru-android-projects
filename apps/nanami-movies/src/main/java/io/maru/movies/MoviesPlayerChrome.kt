@@ -97,6 +97,8 @@ internal fun MoviePlayerChrome(
     compact: Boolean = false,
     isFullscreen: Boolean = true,
     onToggleFullscreen: (() -> Unit)? = null,
+    multiEpisodeCoverage: MultiEpisodeCoverage? = null,
+    nextEpisodeLabel: String? = null,
     tools: @Composable (Boolean) -> Unit,
 ) {
     val state by rememberUpdatedState(ui)
@@ -129,9 +131,14 @@ internal fun MoviePlayerChrome(
 
     val isStatusOverlay = !hideChrome && (loading != null || problem != null)
     val showButtons = !compact && !hideChrome && !locked && !isStatusOverlay && (controls || nextCountdown != null)
-    val subtitleLine = remember(episode, title) {
-        if (episode != null) "Episode ${episode.episode}" + (episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }?.let { " • $it" } ?: "")
-        else title.year?.takeIf(String::isNotBlank) ?: "Movie"
+    val subtitleLine = remember(episode, title, multiEpisodeCoverage) {
+        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
+            multiEpisodeCoverage.badgeLabel() + (multiEpisodeCoverage.segmentLabel?.let { " • $it" } ?: "")
+        } else if (episode != null) {
+            "Episode ${episode.episode}" + (episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }?.let { " • $it" } ?: "")
+        } else {
+            title.year?.takeIf(String::isNotBlank) ?: "Movie"
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -569,7 +576,7 @@ internal fun MoviePlayerChrome(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Column {
-                        Text("Next Episode", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                        Text(nextEpisodeLabel ?: "Next Episode", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                         Text("Starting in ${nextCountdown}s", color = NetflixTextMuted, style = MaterialTheme.typography.labelSmall)
                     }
                     Button(

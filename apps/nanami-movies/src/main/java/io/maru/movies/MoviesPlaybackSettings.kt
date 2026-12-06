@@ -84,6 +84,8 @@ internal fun MoviePlaybackSettingsSheet(
     onSelectExternal: (SubtitleTrack) -> Unit,
     onSelectTrack: (Int, MovieTrack?) -> Unit,
     onDismiss: () -> Unit,
+    episode: MovieEpisode? = null,
+    seasonEpisodes: List<MovieEpisode> = emptyList(),
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -160,6 +162,8 @@ internal fun MoviePlaybackSettingsSheet(
                                 selectedSource = selectedSource,
                                 isOffline = isOffline,
                                 offlineAvailable = offlineAvailable,
+                                episode = episode,
+                                seasonEpisodes = seasonEpisodes,
                                 onSelectSource = onSelectSource,
                                 onUseOffline = onUseOffline,
                                 onRetrySources = onRetrySources,
@@ -392,6 +396,8 @@ internal fun MoviePlaybackSettingsSheet(
                                 selectedSource = selectedSource,
                                 isOffline = isOffline,
                                 offlineAvailable = offlineAvailable,
+                                episode = episode,
+                                seasonEpisodes = seasonEpisodes,
                                 onSelectSource = onSelectSource,
                                 onUseOffline = onUseOffline,
                                 onRetrySources = onRetrySources,
@@ -409,6 +415,8 @@ private fun LazyListScope.movieSourceItems(
     selectedSource: StremioStreamResult?,
     isOffline: Boolean,
     offlineAvailable: Boolean,
+    episode: MovieEpisode?,
+    seasonEpisodes: List<MovieEpisode>,
     onSelectSource: (StremioStreamResult) -> Unit,
     onUseOffline: () -> Unit,
     onRetrySources: () -> Unit,
@@ -466,7 +474,7 @@ private fun LazyListScope.movieSourceItems(
         val label = if (qual != null) "Source ${index + 1} • $qual" else "Source ${index + 1}"
         SheetSourceRow(
             title = label,
-            detail = source.friendlyCinemaDetail(index),
+            detail = source.friendlyCinemaDetail(index, episode, seasonEpisodes),
             selected = !isOffline && source == selectedSource,
             onClick = { onSelectSource(source) },
         )

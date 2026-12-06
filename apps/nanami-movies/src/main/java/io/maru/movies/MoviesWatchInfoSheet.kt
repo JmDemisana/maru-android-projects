@@ -57,7 +57,9 @@ internal fun MoviesWatchInfoSheet(
     onMinimize: () -> Unit,
     onEnterPip: (() -> Unit)?,
     onEnterFullscreen: () -> Unit,
-    onOpenTitleDetail: ((MovieTitle) -> Unit)?
+    onOpenTitleDetail: ((MovieTitle) -> Unit)?,
+    multiEpisodeCoverage: MultiEpisodeCoverage? = null,
+    nextEpisodeLabel: String? = null,
 ) {
     var hydratedTitle by remember(title.ref) { mutableStateOf(title) }
     var expandOverview by remember(title.ref) { mutableStateOf(false) }
@@ -84,8 +86,12 @@ internal fun MoviesWatchInfoSheet(
         availableEpisodes.filter { it.season == selectedSeason }.sortedBy { it.episode }
     }
 
-    val episodeSubtitle = remember(episode, hydratedTitle) {
-        if (episode != null) {
+    val episodeSubtitle = remember(episode, hydratedTitle, multiEpisodeCoverage) {
+        if (multiEpisodeCoverage != null && multiEpisodeCoverage.isMultiEpisode) {
+            val seg = multiEpisodeCoverage.segmentLabel?.takeIf(String::isNotBlank)
+            if (seg != null) "${multiEpisodeCoverage.badgeLabel()} · $seg"
+            else multiEpisodeCoverage.badgeLabel()
+        } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
             if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
             else "Season ${episode.season} · Episode ${episode.episode}"
@@ -96,6 +102,22 @@ internal fun MoviesWatchInfoSheet(
             ).joinToString(" · ").ifBlank { "Movie" }
         }
     }
+    var dismissedPartPrompt by remember(episode?.id, multiEpisodeCoverage?.episodes) { mutableStateOf(false) }
+    val requestedPartIndex = remember(episode?.episode, multiEpisodeCoverage) {
+        if (episode == null || multiEpisodeCoverage == null || !multiEpisodeCoverage.isMultiEpisode) 0
+        else multiEpisodeCoverage.partIndexOf(episode.episode) ?: 0
+    }
+    val canShowParts = multiEpisodeCoverage != null &&
+        multiEpisodeCoverage.isMultiEpisode &&
+        ui.seekable &&
+        ui.duration >= 10 * 60_000L
+    val targetPartStartMs = if (canShowParts && requestedPartIndex > 0) {
+        partStartPositionMs(ui.duration, requestedPartIndex, multiEpisodeCoverage!!.episodes.size)
+    } else 0L
+    val showJumpToPartBanner = canShowParts &&
+        requestedPartIndex > 0 &&
+        !dismissedPartPrompt &&
+        ui.position + 15_000L < targetPartStartMs
 
     val metaSummary = remember(hydratedTitle, sourceBadgeLabel) {
         buildList {
@@ -233,7 +255,7 @@ internal fun MoviesWatchInfoSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Next Episode", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                                Text(nextEpisodeLabel ?: "Next Episode", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("Starting in ${nextCountdown}s", color = NetflixTextMuted, style = MaterialTheme.typography.labelSmall)
                             }
                             Button(
@@ -274,6 +296,54 @@ internal fun MoviesWatchInfoSheet(
                                     fontSize = 12.sp,
                                     letterSpacing = 0.5.sp
                                 )
+                            }
+                        }
+                    }
+                } else if (showJumpToPartBanner && multiEpisodeCoverage != null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        color = Color(0xFF15161D),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, NetflixBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${multiEpisodeCoverage.episodes.size}-in-1 Episode (${multiEpisodeCoverage.rangeLabel()})",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "S${episode?.season}:E${episode?.episode} starts around ${formatPartTime(targetPartStartMs)}",
+                                    color = NetflixTextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    dismissedPartPrompt = true
+                                    onSeek(targetPartStartMs)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
+                                shape = RoundedCornerShape(4.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("Part ${requestedPartIndex + 1}", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                            }
+                            IconButton(
+                                onClick = { dismissedPartPrompt = true },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = NetflixTextMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -318,6 +388,39 @@ internal fun MoviesWatchInfoSheet(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    if (canShowParts && multiEpisodeCoverage != null) {
+                        val totalParts = multiEpisodeCoverage.episodes.size
+                        val currentPart = ((ui.position.toDouble() / ui.duration.coerceAtLeast(1L)) * totalParts)
+                            .toInt()
+                            .coerceIn(0, totalParts - 1)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            multiEpisodeCoverage.episodes.forEachIndexed { idx, epNum ->
+                                val isActivePart = idx == currentPart
+                                val partStart = partStartPositionMs(ui.duration, idx, totalParts)
+                                Surface(
+                                    onClick = { onSeek(partStart) },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isActivePart) NetflixRed.copy(alpha = 0.18f) else NetflixSurface,
+                                    border = BorderStroke(1.dp, if (isActivePart) NetflixRed else NetflixBorder)
+                                ) {
+                                    Text(
+                                        text = "Part ${idx + 1} · E$epNum · ${formatPartTime(partStart)}",
+                                        color = if (isActivePart) Color.White else NetflixTextMuted,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isActivePart) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -609,4 +712,13 @@ private fun MovieWatchQuietAction(
             )
         }
     }
+}
+
+private fun formatPartTime(ms: Long): String {
+    val totalSec = (ms / 1_000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+    else String.format(Locale.US, "%d:%02d", mins, secs)
 }

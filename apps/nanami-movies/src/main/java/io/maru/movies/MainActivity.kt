@@ -1156,7 +1156,7 @@ private fun MoviesApp(
                     openDetail(targetTitle)
                 },
                 onSelectEpisode = { episode -> startPlayback(request.title, episode) },
-                onProgress = { position, duration ->
+                onProgress = { position, duration, extraCoveredEpisodes ->
                     if (doNotTrackMature && request.title.isMature) return@MoviesPlayback
                     if (!reportProgress && !rememberPosition) return@MoviesPlayback
                     val progress = library.record(
@@ -1168,11 +1168,29 @@ private fun MoviesApp(
                         allowCompletion = reportProgress,
                     )
                     if (reportProgress && progress?.completed == true) {
+                        var shouldSync = false
                         accountKey?.let { key ->
                             if (library.queueWatch(key, progress, true)) {
-                                pendingSyncCount = computePendingCount(key)
-                                syncSignal.trySend(Unit)
+                                shouldSync = true
                             }
+                        }
+                        if (extraCoveredEpisodes.isNotEmpty()) {
+                            for (coveredEp in extraCoveredEpisodes) {
+                                if (library.progress(request.title.ref, coveredEp)?.completed != true) {
+                                    val extraProg = library.markWatched(request.title.ref, coveredEp, true)
+                                    accountKey?.let { key ->
+                                        if (library.queueWatch(key, extraProg, true)) {
+                                            shouldSync = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (shouldSync) {
+                            accountKey?.let { key ->
+                                pendingSyncCount = computePendingCount(key)
+                            }
+                            syncSignal.trySend(Unit)
                         }
                     }
                 },

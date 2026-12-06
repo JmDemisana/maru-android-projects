@@ -124,7 +124,7 @@ internal fun MoviesPlayback(
     title: MovieTitle,
     episode: MovieEpisode?,
     startPosition: Long,
-    onProgress: (position: Long, duration: Long) -> Unit,
+    onProgress: (position: Long, duration: Long, extraCoveredEpisodes: List<MovieEpisode>) -> Unit,
     onBack: () -> Unit,
     offlineFile: File? = null,
     preferredQuality: String = "1080p",
@@ -230,7 +230,7 @@ private fun MoviePlaybackSession(
     title: MovieTitle,
     episode: MovieEpisode?,
     startPosition: Long,
-    onProgress: (Long, Long) -> Unit,
+    onProgress: (Long, Long, List<MovieEpisode>) -> Unit,
     onBack: () -> Unit,
     offlineFile: File?,
     preferredQuality: String,
@@ -259,7 +259,6 @@ private fun MoviePlaybackSession(
     val progressState = remember(streamId) { mutableStateOf(onProgress) }
     val progressCallback by progressState
     SideEffect { progressState.value = onProgress }
-    val nextCallback by rememberUpdatedState(onNextEpisode)
     val preferences = remember(context) { context.getSharedPreferences("movies_player", Context.MODE_PRIVATE) }
     val sourceMemory = remember(context) { MovieSourceMemory(context) }
     val deviceAudio = remember(context) { context.getSystemService(AudioManager::class.java) }
@@ -330,6 +329,56 @@ private fun MoviePlaybackSession(
     var isBufferingMidPlay by remember(streamId) { mutableStateOf(false) }
     var showRebuffering by remember(streamId) { mutableStateOf(false) }
 
+    val seasonEpisodes = remember(title.episodes, episode?.season) {
+        if (episode == null) emptyList() else title.episodes.filter { it.season == episode.season }
+    }
+    val activeCoverage = remember(useOffline, selected, title.imdbId, episode, seasonEpisodes) {
+        if (episode == null) null
+        else if (useOffline) MoviesDownloadVault.downloadCoverage(title, episode)
+        else detectMultiEpisodeCoverage(selected, episode, seasonEpisodes)
+    }
+    val extraCoveredEpisodes = remember(activeCoverage, seasonEpisodes, episode, title.imdbId) {
+        if (activeCoverage == null || !activeCoverage.isMultiEpisode || episode == null) emptyList()
+        else {
+            val byNum = seasonEpisodes.associateBy { it.episode }
+            activeCoverage.episodes
+                .filter { it != episode.episode }
+                .map { num ->
+                    byNum[num] ?: MovieEpisode(
+                        id = "${title.imdbId}:${activeCoverage.season}:$num",
+                        title = "Episode $num",
+                        season = activeCoverage.season,
+                        episode = num,
+                    )
+                }
+        }
+    }
+    val latestExtraCovered by rememberUpdatedState(extraCoveredEpisodes)
+
+    val smartNextEpisode = remember(title.episodes, episode, activeCoverage) {
+        resolveNextEpisodeSkippingCoverage(title.episodes, episode, activeCoverage)
+    }
+    val smartPreviousEpisode = remember(title.episodes, episode, activeCoverage) {
+        resolvePreviousEpisodeSkippingCoverage(title.episodes, episode, activeCoverage)
+    }
+    val effectiveNextEpisodeAction: (() -> Unit)? = when {
+        smartNextEpisode != null && onSelectEpisode != null -> { { onSelectEpisode(smartNextEpisode) } }
+        activeCoverage != null && activeCoverage.isMultiEpisode && title.episodes.isNotEmpty() -> null
+        else -> onNextEpisode
+    }
+    val effectivePrevEpisodeAction: (() -> Unit)? = when {
+        smartPreviousEpisode != null && onSelectEpisode != null -> { { onSelectEpisode(smartPreviousEpisode) } }
+        activeCoverage != null && activeCoverage.isMultiEpisode && title.episodes.isNotEmpty() -> null
+        else -> onPreviousEpisode
+    }
+    val nextEpisodeLabel = remember(smartNextEpisode) {
+        smartNextEpisode?.let { ep ->
+            val name = ep.title.takeIf { it.isNotBlank() && !it.equals("Episode ${ep.episode}", true) }
+            if (name != null) "Next: S${ep.season}:E${ep.episode} · $name" else "Next: S${ep.season}:E${ep.episode}"
+        }
+    }
+    val nextCallback by rememberUpdatedState(effectiveNextEpisodeAction)
+
     fun resetControls() {
         controls = true
         controlPulse++
@@ -355,7 +404,7 @@ private fun MoviePlaybackSession(
         val duration = player.duration
         if (stateReady && duration > 0 && (player.currentPosition > 0 || resumePosition == 0L)) {
             resumePosition = player.currentPosition.coerceIn(0, duration)
-            progressCallback(resumePosition, duration)
+            progressCallback(resumePosition, duration, latestExtraCovered)
         }
     }
 
@@ -698,13 +747,14 @@ private fun MoviePlaybackSession(
         }
     }
 
-    LaunchedEffect(ended, options.autoplay, onNextEpisode != null) {
+    LaunchedEffect(ended, options.autoplay, effectiveNextEpisodeAction != null) {
         if (!ended || !options.autoplay || nextCallback == null) return@LaunchedEffect
         for (seconds in 8 downTo 1) {
             nextCountdown = seconds
             delay(1_000)
             if (nextCountdown == null) return@LaunchedEffect
         }
+        captureProgress()
         nextCallback?.invoke()
     }
 
@@ -792,8 +842,10 @@ private fun MoviePlaybackSession(
         }
     } else null
 
-    val miniSubtitle = remember(episode, title) {
-        if (episode != null) {
+    val miniSubtitle = remember(episode, title, activeCoverage) {
+        if (activeCoverage != null && activeCoverage.isMultiEpisode) {
+            activeCoverage.badgeLabel() + (activeCoverage.segmentLabel?.let { " · $it" } ?: "")
+        } else if (episode != null) {
             val epName = episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }
             if (epName != null) "S${episode.season}:E${episode.episode} · $epName"
             else "S${episode.season}:E${episode.episode}"
@@ -976,8 +1028,8 @@ private fun MoviePlaybackSession(
                     onPip = if (ui.ready) enterPipNow else null,
                     onTogglePlayback = { togglePlayPause() },
                     onSeek = ::seekTo,
-                    onPreviousEpisode = onPreviousEpisode?.let { { captureProgress(); it() } },
-                    onNextEpisode = onNextEpisode?.let { { captureProgress(); it() } },
+                    onPreviousEpisode = effectivePrevEpisodeAction?.let { { captureProgress(); it() } },
+                    onNextEpisode = effectiveNextEpisodeAction?.let { { captureProgress(); it() } },
                     readBrightness = { currentBrightness(activity) },
                     setBrightness = { value ->
                         activity?.window?.let { window ->
@@ -1017,6 +1069,8 @@ private fun MoviePlaybackSession(
                     compact = isCompactPortrait,
                     isFullscreen = isFullscreen,
                     onToggleFullscreen = if (!isTv) { { onRequestFullscreen(!isFullscreen) } } else null,
+                    multiEpisodeCoverage = activeCoverage,
+                    nextEpisodeLabel = nextEpisodeLabel,
                     tools = { visible ->
                         val clipSubSizeKey = when {
                             options.subtitleSize <= 0.85f -> "SMALL"
@@ -1069,15 +1123,15 @@ private fun MoviePlaybackSession(
                 nextCountdown = nextCountdown.takeUnless { showSettingsSheet || isMinimized },
                 isSaved = saved,
                 onToggleSaved = onToggleSaved,
-                hasPrevEpisode = onPreviousEpisode != null,
-                hasNextEpisode = onNextEpisode != null,
+                hasPrevEpisode = effectivePrevEpisodeAction != null,
+                hasNextEpisode = effectiveNextEpisodeAction != null,
                 onScrub = { active -> isScrubbing = active },
                 onSeek = ::seekTo,
                 onTogglePlayback = { togglePlayPause() },
                 onSkipSegment = { segment -> seekTo(segment.end) },
                 onCancelNext = { nextCountdown = null },
-                onPreviousEpisode = onPreviousEpisode?.let { { captureProgress(); it() } },
-                onNextEpisode = onNextEpisode?.let { { captureProgress(); it() } },
+                onPreviousEpisode = effectivePrevEpisodeAction?.let { { captureProgress(); it() } },
+                onNextEpisode = effectiveNextEpisodeAction?.let { { captureProgress(); it() } },
                 onSelectEpisode = onSelectEpisode?.let { select -> { ep -> captureProgress(); select(ep) } },
                 onOpenSettings = {
                     showVideoSourcesFirst = !hasRenderedFrame || loading != null || problem != null
@@ -1092,6 +1146,8 @@ private fun MoviePlaybackSession(
                         openDetail(targetTitle)
                     }
                 },
+                multiEpisodeCoverage = activeCoverage,
+                nextEpisodeLabel = nextEpisodeLabel,
             )
         },
         fullOverlayContent = {
@@ -1126,6 +1182,8 @@ private fun MoviePlaybackSession(
                     showSettingsSheet = false
                     resetControls()
                 },
+                episode = episode,
+                seasonEpisodes = seasonEpisodes,
             )
         },
     )

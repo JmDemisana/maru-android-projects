@@ -240,6 +240,31 @@ private suspend fun fetchDownload(
         .sortedWith(compareBy(::resolutionPreference).thenByDescending(::seederCount))
         .take(4)
     if (candidates.isEmpty()) throw MovieDownloadException("No source offers an offline video file for this title.")
+    // Deduplicate 2-in-1 / 3-in-1 episode packs: if the top source file is already downloaded for an earlier
+    // episode in the same season (same infoHash + fileIdx or URL), reuse it instead of downloading twice!
+    if (item.episode != null) {
+        val primaryDedupKey = candidates.firstOrNull()?.let(::streamDedupKey)
+        if (primaryDedupKey != null) {
+            val existing = MoviesDownloadVault.findCompletedBySourceKey(
+                item.title.imdbId,
+                item.episode.season,
+                primaryDedupKey,
+            )
+            if (existing != null && MoviesDownloadVault.completedFile(context, existing) != null) {
+                val cov = detectMultiEpisodeCoverage(candidates.first(), item.episode, item.title.episodes)
+                if (MoviesDownloadVault.linkCoveredEpisode(
+                        context = context,
+                        existingKey = existing.key,
+                        redundantItem = item,
+                        extraEpisode = item.episode.episode,
+                        segmentLabel = cov?.segmentLabel,
+                    )
+                ) {
+                    return
+                }
+            }
+        }
+    }
     var failure = "Couldn't connect to the available download sources."
     for ((index, candidate) in candidates.withIndex()) {
         currentCoroutineContext().ensureActive()
@@ -271,7 +296,16 @@ private suspend fun fetchDownload(
                 torrent?.stop()
                 torrent = null
             }
-            val savedFile = MoviesDownloadVault.finish(context, item, file, preserveForSeed = seeding != null)
+            val coverage = detectMultiEpisodeCoverage(candidate, item.episode, item.title.episodes)
+            val dedupKey = streamDedupKey(candidate)
+            val savedFile = MoviesDownloadVault.finish(
+                context = context,
+                item = item,
+                source = file,
+                preserveForSeed = seeding != null,
+                coverage = coverage,
+                sourceKey = dedupKey,
+            )
             runCatching {
                 val tracks = candidate.subtitles.ifEmpty { findMovieSubtitles(item.title, item.episode) }
                 NanamiCastSubtitleHelper.saveDownloadedSubtitles(savedFile, tracks)

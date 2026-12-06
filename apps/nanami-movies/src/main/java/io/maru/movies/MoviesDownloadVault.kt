@@ -35,9 +35,18 @@ internal data class MovieDownload(
     val fileExtension: String? = null,
     val progress: MovieDownloadProgress? = null,
     val attempt: String? = null,
+    val coveredEpisodes: List<Int> = emptyList(),
+    val segmentLabel: String? = null,
+    val sourceKey: String? = null,
 ) {
     val key: String get() = downloadKey(title.imdbId, episode)
-    val label: String get() = episode?.let { "S${it.season} E${it.episode} · ${it.title}" } ?: "Movie"
+    val label: String get() = episode?.let { ep ->
+        if (coveredEpisodes.size >= 2) {
+            "S${ep.season} E${coveredEpisodes.min()}-E${coveredEpisodes.max()} · ${segmentLabel ?: ep.title}"
+        } else {
+            "S${ep.season} E${ep.episode} · ${ep.title}"
+        }
+    } ?: "Movie"
     val isActive: Boolean get() = state == MovieDownloadState.DOWNLOADING || state == MovieDownloadState.QUEUED
 }
 
@@ -120,8 +129,68 @@ internal object MoviesDownloadVault {
         }
     }
 
-    fun completedFile(context: Context, title: MovieTitle, episode: MovieEpisode?): File? =
-        items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }?.let { completedFile(context, it) }
+    fun completedFile(context: Context, title: MovieTitle, episode: MovieEpisode?): File? {
+        val direct = items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
+            ?.let { completedFile(context, it) }
+        if (direct != null || episode == null) return direct
+        return items.value.firstOrNull { row ->
+            row.state == MovieDownloadState.COMPLETE &&
+                row.title.imdbId == title.imdbId &&
+                row.episode?.season == episode.season &&
+                episode.episode in row.coveredEpisodes
+        }?.let { completedFile(context, it) }
+    }
+
+    fun downloadCoverage(title: MovieTitle, episode: MovieEpisode?): MultiEpisodeCoverage? {
+        if (episode == null) return null
+        val row = items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
+            ?: items.value.firstOrNull { candidate ->
+                candidate.state == MovieDownloadState.COMPLETE &&
+                    candidate.title.imdbId == title.imdbId &&
+                    candidate.episode?.season == episode.season &&
+                    episode.episode in candidate.coveredEpisodes
+            }
+            ?: return null
+        val covered = row.coveredEpisodes.distinct().sorted()
+        return if (covered.size >= 2) MultiEpisodeCoverage(episode.season, covered, row.segmentLabel) else null
+    }
+
+    fun findCompletedBySourceKey(imdbId: String, season: Int, sourceKey: String): MovieDownload? =
+        items.value.firstOrNull { row ->
+            row.state == MovieDownloadState.COMPLETE &&
+                row.title.imdbId == imdbId &&
+                row.episode?.season == season &&
+                row.sourceKey == sourceKey
+        }
+
+    suspend fun linkCoveredEpisode(
+        context: Context,
+        existingKey: String,
+        redundantItem: MovieDownload,
+        extraEpisode: Int,
+        segmentLabel: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            loadLocked(context)
+            if (!isCurrent(redundantItem)) return@synchronized false
+            val existing = entries.value.firstOrNull { it.key == existingKey && it.state == MovieDownloadState.COMPLETE }
+                ?: return@synchronized false
+            val mergedEpisodes = buildSet {
+                existing.episode?.episode?.let(::add)
+                addAll(existing.coveredEpisodes)
+                add(extraEpisode)
+            }.sorted()
+            val updatedExisting = existing.copy(
+                coveredEpisodes = mergedEpisodes,
+                segmentLabel = existing.segmentLabel ?: segmentLabel,
+            )
+            val updated = entries.value
+                .filterNot { it.key == redundantItem.key }
+                .map { if (it.key == existingKey) updatedExisting else it }
+            publishLocked(context, updated)
+            true
+        }
+    }
 
     fun completedFile(context: Context, item: MovieDownload): File? {
         if (item.state != MovieDownloadState.COMPLETE) return null
@@ -168,6 +237,23 @@ internal object MoviesDownloadVault {
             file?.let { NanamiCastSubtitleHelper.deleteSidecarForVideo(it) }
             if (file != null && file.exists() && !file.delete()) throw MovieDownloadException("Couldn't delete the saved file.")
             publishLocked(context, entries.value.filterNot { it.key == item.key })
+        }
+    }
+
+    suspend fun deleteAllForTitle(context: Context, imdbId: String): Int = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            loadLocked(context)
+            val matching = entries.value.filter { it.title.imdbId == imdbId }
+            if (matching.isEmpty()) return@synchronized 0
+            for (entry in matching) {
+                val file = destination(context, entry)
+                file?.let { NanamiCastSubtitleHelper.deleteSidecarForVideo(it) }
+                if (file != null && file.exists()) {
+                    file.delete()
+                }
+            }
+            publishLocked(context, entries.value.filterNot { it.title.imdbId == imdbId })
+            matching.size
         }
     }
 
@@ -218,15 +304,31 @@ internal object MoviesDownloadVault {
         }
     }
 
-    fun finish(context: Context, item: MovieDownload, source: File, preserveForSeed: Boolean = false): File =
+    fun finish(
+        context: Context,
+        item: MovieDownload,
+        source: File,
+        preserveForSeed: Boolean = false,
+        coverage: MultiEpisodeCoverage? = null,
+        sourceKey: String? = null,
+    ): File =
         synchronized(lock) {
             if (!isCurrent(item)) throw kotlinx.coroutines.CancellationException("Download was stopped.")
             val extension = source.extension.lowercase().takeIf { it in extensions }
                 ?: throw MovieDownloadException("This download uses an unsupported video format.")
             val size = source.length()
             if (!source.isFile || size <= 0) throw MovieDownloadException("The downloaded file is incomplete.")
-            val complete = item.copy(state = MovieDownloadState.COMPLETE, message = null, fileExtension = extension,
-                progress = MovieDownloadProgress(size, size), attempt = null)
+            val coveredList = coverage?.takeIf { it.isMultiEpisode }?.episodes?.distinct()?.sorted().orEmpty()
+            val complete = item.copy(
+                state = MovieDownloadState.COMPLETE,
+                message = null,
+                fileExtension = extension,
+                progress = MovieDownloadProgress(size, size),
+                attempt = null,
+                coveredEpisodes = coveredList,
+                segmentLabel = coverage?.segmentLabel,
+                sourceKey = sourceKey,
+            )
             val destination = requireNotNull(destination(context, complete))
             val linked = preserveForSeed && runCatching {
                 Files.deleteIfExists(destination.toPath())
@@ -235,7 +337,19 @@ internal object MoviesDownloadVault {
             if (!linked) Files.move(source.toPath(), destination.toPath(),
                 StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             try {
-                replaceLocked(context, complete)
+                val redundantQueuedKeys = if (coveredList.size >= 2 && item.episode != null) {
+                    entries.value.filter { sibling ->
+                        sibling.key != item.key &&
+                            sibling.state == MovieDownloadState.QUEUED &&
+                            sibling.title.imdbId == item.title.imdbId &&
+                            sibling.episode?.season == item.episode.season &&
+                            sibling.episode.episode in coveredList
+                    }.mapTo(mutableSetOf()) { it.key }
+                } else emptySet()
+                val updated = entries.value
+                    .filterNot { it.key in redundantQueuedKeys }
+                    .map { if (it.key == complete.key) complete else it }
+                publishLocked(context, updated)
             } catch (failure: Exception) {
                 destination.delete()
                 throw failure
@@ -349,6 +463,9 @@ private fun encode(item: MovieDownload): JSONObject = JSONObject().apply {
     put("requested", item.requestedAt)
     put("message", item.message)
     put("extension", item.fileExtension)
+    if (item.coveredEpisodes.size >= 2) put("covered_episodes", JSONArray(item.coveredEpisodes))
+    item.segmentLabel?.let { put("segment_label", it) }
+    item.sourceKey?.let { put("source_key", it) }
     if (item.state == MovieDownloadState.COMPLETE) put("size", item.progress?.total)
     item.episode?.let { episode ->
         put("episode", JSONObject().apply {
@@ -385,6 +502,9 @@ private fun readIndex(raw: String): List<MovieDownload> {
         if ((kind == MovieKind.SERIES) != (episode != null)) return@mapNotNull null
         val state = MovieDownloadState.entries.firstOrNull { it.name == row.optString("state") } ?: return@mapNotNull null
         val size = row.optLong("size")
+        val coveredEpisodes = row.optJSONArray("covered_episodes")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optInt(i, -1).takeIf { it > 0 } }.distinct().sorted()
+        }.orEmpty()
         MovieDownload(
             MovieTitle(
                 kind = kind,
@@ -407,6 +527,9 @@ private fun readIndex(raw: String): List<MovieDownload> {
             ),
             episode, state, row.optLong("requested"), row.text("message"), row.text("extension"),
             size.takeIf { it > 0 }?.let { MovieDownloadProgress(it, it) },
+            coveredEpisodes = coveredEpisodes,
+            segmentLabel = row.text("segment_label"),
+            sourceKey = row.text("source_key"),
         )
     }.distinctBy(MovieDownload::key)
 }

@@ -247,8 +247,8 @@ private fun chooseMovieFile(info: TorrentInfo, source: StremioStreamResult, epis
         videos.firstOrNull { files.fileName(it).equals(filename, ignoreCase = true) }?.let { return it }
     }
     if (episode == null) return videos.maxBy(files::fileSize)
-    val episodePattern = Regex("(?i)(?:^|[^a-z0-9])(?:s0*${episode.season}[ ._-]*e0*${episode.episode}|0*${episode.season}x0*${episode.episode})(?!\\d)")
-    videos.filter { episodePattern.containsMatchIn(files.fileName(it)) }.maxByOrNull(files::fileSize)?.let { return it }
+    videos.filter { matchesTorrentFileForEpisode(files.fileName(it), episode.season, episode.episode) }
+        .maxByOrNull(files::fileSize)?.let { return it }
     if (videos.size == 1) return videos.single()
     throw IOException("This torrent does not identify the requested episode.")
 }
