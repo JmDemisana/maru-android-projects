@@ -260,6 +260,7 @@ fun AppNavigation(
     var isOfflinePlaybackVisible by remember { mutableStateOf(false) }
     var activePlayback by remember { mutableStateOf<ActiveAnimePlayback?>(null) }
     var isPlayerMinimized by remember { mutableStateOf(false) }
+    val composerHost = remember { AniListComposerHost() }
 
     fun startPlayback(request: ActiveAnimePlayback) {
         val current = activePlayback
@@ -624,6 +625,7 @@ fun AppNavigation(
         else selectedScreen = NavigationScreen.DASHBOARD
     }
 
+    CompositionLocalProvider(LocalAniListComposerHost provides composerHost) {
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = CrunchyBgBlack
@@ -1284,7 +1286,23 @@ fun AppNavigation(
                 }
             )
         }
+        composerHost.activeRequest?.let { req ->
+            AniListPostComposerOverlay(
+                title = req.title,
+                submitLabel = req.submitLabel,
+                placeholder = req.placeholder,
+                initialText = req.initialText,
+                viewerName = req.viewerName,
+                viewerAvatar = req.viewerAvatar,
+                onDismiss = {
+                    composerHost.activeRequest = null
+                    req.onDismiss()
+                },
+                onSubmit = req.onSubmit
+            )
         }
+        }
+    }
     }
 }
 

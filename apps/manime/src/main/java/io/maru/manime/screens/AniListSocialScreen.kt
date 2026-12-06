@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.net.Uri
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,10 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -52,10 +53,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import io.maru.manime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -214,8 +211,74 @@ private object AniListPhotoUploader {
     }
 }
 
+data class AniListComposerRequest(
+    val title: String,
+    val submitLabel: String,
+    val placeholder: String,
+    val initialText: String,
+    val viewerName: String?,
+    val viewerAvatar: String?,
+    val onDismiss: () -> Unit,
+    val onSubmit: suspend (String) -> Unit
+)
+
+class AniListComposerHost {
+    var activeRequest by mutableStateOf<AniListComposerRequest?>(null)
+}
+
+val LocalAniListComposerHost = staticCompositionLocalOf<AniListComposerHost?> { null }
+
 @Composable
 fun AniListPostComposerDialog(
+    title: String = "Create Post",
+    submitLabel: String = "POST",
+    placeholder: String = "What's on your mind?",
+    initialText: String = "",
+    viewerName: String? = null,
+    viewerAvatar: String? = null,
+    onDismiss: () -> Unit,
+    onSubmit: suspend (String) -> Unit
+) {
+    val host = LocalAniListComposerHost.current
+    if (host != null) {
+        val latestOnSubmit by rememberUpdatedState(onSubmit)
+        val latestOnDismiss by rememberUpdatedState(onDismiss)
+        val req = remember(title, submitLabel, placeholder, initialText, viewerName, viewerAvatar) {
+            AniListComposerRequest(
+                title = title,
+                submitLabel = submitLabel,
+                placeholder = placeholder,
+                initialText = initialText,
+                viewerName = viewerName,
+                viewerAvatar = viewerAvatar,
+                onDismiss = { latestOnDismiss() },
+                onSubmit = { body -> latestOnSubmit(body) }
+            )
+        }
+        DisposableEffect(host, req) {
+            host.activeRequest = req
+            onDispose {
+                if (host.activeRequest === req) {
+                    host.activeRequest = null
+                }
+            }
+        }
+    } else {
+        AniListPostComposerOverlay(
+            title = title,
+            submitLabel = submitLabel,
+            placeholder = placeholder,
+            initialText = initialText,
+            viewerName = viewerName,
+            viewerAvatar = viewerAvatar,
+            onDismiss = onDismiss,
+            onSubmit = onSubmit
+        )
+    }
+}
+
+@Composable
+fun AniListPostComposerOverlay(
     title: String = "Create Post",
     submitLabel: String = "POST",
     placeholder: String = "What's on your mind?",
@@ -285,51 +348,34 @@ fun AniListPostComposerDialog(
     }
     val canSubmit = combinedBody.isNotBlank() && !anyUploading && !isSubmitting
 
-    Dialog(
-        onDismissRequest = { if (!isSubmitting) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val dialogView = LocalView.current
-        val density = LocalDensity.current
-        SideEffect {
-            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
-            if (dialogWindow != null) {
-                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
-                @Suppress("DEPRECATION")
-                dialogWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-                ViewCompat.requestApplyInsets(dialogWindow.decorView)
-            }
-        }
-        val hostActivity = remember(context) {
-            var cur: Context? = context
-            while (cur is ContextWrapper && cur !is Activity) cur = cur.baseContext
-            cur as? Activity
-        }
-        val fallbackInsets = remember(hostActivity) {
-            hostActivity?.window?.decorView?.let { ViewCompat.getRootWindowInsets(it) }
-                ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        }
-        val composeTopPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
-        val composeBottomPx = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
-        val safeTopDp = with(density) { maxOf(composeTopPx, fallbackInsets?.top ?: 0).toDp() }
-        val safeBottomDp = with(density) { maxOf(composeBottomPx, fallbackInsets?.bottom ?: 0).toDp() }
+    BackHandler {
+        if (!isSubmitting) onDismiss()
+    }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CrunchyBgBlack)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+    ) {
         Surface(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(CrunchyBgBlack),
+            modifier = Modifier.fillMaxSize(),
             color = CrunchyBgBlack
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Facebook-style Create Post Top Bar (padded below status bar)
+                // Facebook-style Create Post Top Bar (native Activity edge-to-edge status bar inset!)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(CrunchySurface)
-                        .padding(top = safeTopDp)
+                        .statusBarsPadding()
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -641,7 +687,7 @@ fun AniListPostComposerDialog(
                 }
 
                 // Classic Facebook-Style Bottom "Add to your post" Action Dock
-                // Always padded cleanly above the system navigation bar and IME keyboard!
+                // Native Activity WindowInsets: sits cleanly above gesture/3-button nav bar and lifts with keyboard!
                 Surface(
                     color = CrunchySurface,
                     border = BorderStroke(1.dp, CrunchyBorder),
@@ -651,7 +697,7 @@ fun AniListPostComposerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = safeBottomDp)
+                            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
