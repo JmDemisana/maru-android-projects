@@ -27,9 +27,9 @@ import coil.compose.AsyncImage
 import java.util.Locale
 
 /**
- * YouTube-style Portrait Watch Info Sheet for Nanami Movies.
- * Displays movie/series info, quick controls, expandable synopsis & cast,
- * and a season/episode switcher directly underneath the 16:9 video player.
+ * Clean Portrait Watch Layout for Nanami Movies.
+ * Pinned deck directly beneath the 16:9 video holds the interactive seekbar and playback controls
+ * (so zero controls ever cover the portrait video frame), followed by a calm scrollable info & episodes sheet.
  */
 @Composable
 internal fun MoviesWatchInfoSheet(
@@ -37,9 +37,20 @@ internal fun MoviesWatchInfoSheet(
     episode: MovieEpisode?,
     catalog: MoviesCatalog?,
     sourceBadgeLabel: String,
+    ui: MoviePlaybackUi,
+    segments: List<MovieSegment>,
+    skipSegment: MovieSegment?,
+    nextCountdown: Int?,
     isSaved: Boolean,
     onToggleSaved: (() -> Unit)?,
+    hasPrevEpisode: Boolean,
     hasNextEpisode: Boolean,
+    onScrub: (Boolean) -> Unit,
+    onSeek: (Long) -> Unit,
+    onTogglePlayback: () -> Unit,
+    onSkipSegment: (MovieSegment) -> Unit,
+    onCancelNext: () -> Unit,
+    onPreviousEpisode: (() -> Unit)?,
     onNextEpisode: (() -> Unit)?,
     onSelectEpisode: ((MovieEpisode) -> Unit)?,
     onOpenSettings: () -> Unit,
@@ -86,370 +97,480 @@ internal fun MoviesWatchInfoSheet(
         }
     }
 
-    LazyColumn(
+    val metaSummary = remember(hydratedTitle, sourceBadgeLabel) {
+        buildList {
+            hydratedTitle.rating?.takeIf { it > 0.0 }?.let { score ->
+                add("★ ${String.format(Locale.US, "%.1f", score)}")
+            }
+            hydratedTitle.year?.takeIf(String::isNotBlank)?.let { add(it) }
+            hydratedTitle.runtime?.takeIf(String::isNotBlank)?.let { add(it) }
+            hydratedTitle.certification?.takeIf(String::isNotBlank)?.let { add(it) }
+            if (sourceBadgeLabel.isNotBlank()) add(sourceBadgeLabel)
+        }.joinToString("  ·  ")
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(NetflixBlack)
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Title, Episode & Metadata Badges
-        item(key = "header") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = hydratedTitle.title,
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = episodeSubtitle,
-                    color = NetflixRed,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+        // 1. Pinned Portrait Playback Control Deck (directly beneath the 16:9 video, zero overlay clutter!)
+        Surface(
+            color = NetflixSurface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                MoviePlayerTimeline(
+                    positionMs = ui.position,
+                    bufferedMs = ui.buffered,
+                    durationMs = ui.duration,
+                    isSeekable = ui.seekable,
+                    sourceLabel = sourceBadgeLabel,
+                    segments = segments,
+                    onScrub = onScrub,
+                    onSeek = onSeek,
+                    onOpenSources = onOpenSettings,
+                    compact = true,
+                    isFullscreen = false,
+                    onToggleFullscreen = onEnterFullscreen,
+                    showSourceBadge = false
                 )
 
+                // Clean, Spacious Transport Row: Minimize | [Prev] -10s Play/Pause +10s [Next] | Settings
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    hydratedTitle.rating?.takeIf { it > 0.0 }?.let { score ->
-                        MovieWatchMetaChip(
-                            text = "★ ${String.format(Locale.US, "%.1f", score)}",
-                            accent = NetflixGold
+                    IconButton(
+                        onClick = onMinimize,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Minimize to miniplayer",
+                            tint = Color(0xFFD0D3DC),
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                    hydratedTitle.year?.takeIf(String::isNotBlank)?.let { yr ->
-                        MovieWatchMetaChip(text = yr)
-                    }
-                    hydratedTitle.runtime?.takeIf(String::isNotBlank)?.let { rt ->
-                        MovieWatchMetaChip(text = rt)
-                    }
-                    hydratedTitle.certification?.takeIf(String::isNotBlank)?.let { cert ->
-                        MovieWatchMetaChip(text = cert)
-                    }
-                    MovieWatchMetaChip(text = sourceBadgeLabel, accent = Color.White)
-                }
-            }
-        }
 
-        // 2. Quick Action Pills
-        item(key = "actions") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MovieWatchActionPill(
-                    icon = Icons.Default.Fullscreen,
-                    label = "Fullscreen",
-                    highlighted = true,
-                    onClick = onEnterFullscreen
-                )
-                if (onToggleSaved != null) {
-                    MovieWatchActionPill(
-                        icon = if (isSaved) Icons.Default.Check else Icons.Default.Add,
-                        label = if (isSaved) "In My List" else "My List",
-                        onClick = onToggleSaved
-                    )
-                }
-                if (hasNextEpisode && onNextEpisode != null) {
-                    MovieWatchActionPill(
-                        icon = Icons.Default.SkipNext,
-                        label = "Next Ep",
-                        onClick = onNextEpisode
-                    )
-                }
-                MovieWatchActionPill(
-                    icon = Icons.Default.Tune,
-                    label = "Sources",
-                    onClick = onOpenSettings
-                )
-                MovieWatchActionPill(
-                    icon = Icons.Default.KeyboardArrowDown,
-                    label = "Miniplayer",
-                    onClick = onMinimize
-                )
-                if (onEnterPip != null) {
-                    MovieWatchActionPill(
-                        icon = Icons.Default.PictureInPictureAlt,
-                        label = "PiP",
-                        onClick = onEnterPip
-                    )
-                }
-                if (onOpenTitleDetail != null) {
-                    MovieWatchActionPill(
-                        icon = Icons.Default.Info,
-                        label = "Title Page",
-                        onClick = { onOpenTitleDetail(hydratedTitle) }
-                    )
-                }
-            }
-        }
-
-        // 3. Overview, Genres & Cast Card
-        val overview = episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty()
-        if (overview.isNotBlank() || hydratedTitle.genres.isNotEmpty() || hydratedTitle.cast.isNotEmpty()) {
-            item(key = "overview") {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = NetflixSurface,
-                    border = BorderStroke(1.dp, NetflixBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { expandOverview = !expandOverview }
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (hydratedTitle.genres.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        if (hasPrevEpisode && onPreviousEpisode != null) {
+                            MovieTransportButton(
+                                icon = Icons.Default.SkipPrevious,
+                                label = "Previous episode",
+                                onClick = onPreviousEpisode,
+                                compact = true
+                            )
+                        }
+                        MovieTransportButton(
+                            icon = Icons.Default.Replay10,
+                            label = "Back 10 seconds",
+                            onClick = { onSeek(ui.position - 10_000L) },
+                            enabled = ui.seekable,
+                            compact = true
+                        )
+                        MovieTransportButton(
+                            icon = if (ui.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            label = if (ui.playing) "Pause" else "Play",
+                            onClick = onTogglePlayback,
+                            primary = true,
+                            compact = true
+                        )
+                        MovieTransportButton(
+                            icon = Icons.Default.Forward10,
+                            label = "Forward 10 seconds",
+                            onClick = { onSeek(ui.position + 10_000L) },
+                            enabled = ui.seekable,
+                            compact = true
+                        )
+                        if (hasNextEpisode && onNextEpisode != null) {
+                            MovieTransportButton(
+                                icon = Icons.Default.SkipNext,
+                                label = "Next episode",
+                                onClick = onNextEpisode,
+                                compact = true
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Playback settings",
+                            tint = Color(0xFFD0D3DC),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                // Contextual banner ONLY when Next Episode or Skip Segment is active
+                if (nextCountdown != null && onNextEpisode != null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        color = Color(0xF2121217),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, NetflixRed)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Next Episode", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                                Text("Starting in ${nextCountdown}s", color = NetflixTextMuted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Button(
+                                onClick = onNextEpisode,
+                                colors = ButtonDefaults.buttonColors(containerColor = NetflixWhite, contentColor = Color.Black),
+                                shape = RoundedCornerShape(4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                hydratedTitle.genres.take(6).forEach { genre ->
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = NetflixCardBg,
-                                        border = BorderStroke(1.dp, NetflixBorder)
-                                    ) {
-                                        Text(
-                                            text = genre,
-                                            color = Color(0xFFD9DCE6),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
+                                Text("Play Now", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                            }
+                            IconButton(onClick = onCancelNext) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancel autoplay", tint = Color.White)
+                            }
+                        }
+                    }
+                } else if (skipSegment != null && ui.seekable) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Surface(
+                            onClick = { onSkipSegment(skipSegment) },
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color(0xF2FFFFFF)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = skipSegment.type.action.uppercase(Locale.ROOT),
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp,
+                                    letterSpacing = 0.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
+
+        // 2. Calm, Uncrowded Scrollable Info & Episodes Area
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = hydratedTitle.title,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = episodeSubtitle,
+                        color = NetflixRed,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (metaSummary.isNotBlank()) {
+                        Text(
+                            text = metaSummary,
+                            color = NetflixTextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Quiet secondary tools row (only non-duplicate utilities: My List, PiP, Title Page)
+            if (onToggleSaved != null || onEnterPip != null || onOpenTitleDetail != null) {
+                item(key = "secondary_tools") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onToggleSaved != null) {
+                            MovieWatchQuietAction(
+                                icon = if (isSaved) Icons.Default.Check else Icons.Default.Add,
+                                label = if (isSaved) "In My List" else "My List",
+                                onClick = onToggleSaved
+                            )
+                        }
+                        if (onEnterPip != null) {
+                            MovieWatchQuietAction(
+                                icon = Icons.Default.PictureInPictureAlt,
+                                label = "PiP",
+                                onClick = onEnterPip
+                            )
+                        }
+                        if (onOpenTitleDetail != null) {
+                            MovieWatchQuietAction(
+                                icon = Icons.Default.Info,
+                                label = "Details",
+                                onClick = { onOpenTitleDetail(hydratedTitle) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Overview, Genres & Cast Card
+            val overview = episode?.overview?.takeIf(String::isNotBlank) ?: hydratedTitle.overview.orEmpty()
+            if (overview.isNotBlank() || hydratedTitle.genres.isNotEmpty() || hydratedTitle.cast.isNotEmpty()) {
+                item(key = "overview") {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = NetflixSurface,
+                        border = BorderStroke(1.dp, NetflixBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandOverview = !expandOverview }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (hydratedTitle.genres.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    hydratedTitle.genres.take(6).forEach { genre ->
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = NetflixCardBg,
+                                            border = BorderStroke(1.dp, NetflixBorder)
+                                        ) {
+                                            Text(
+                                                text = genre,
+                                                color = Color(0xFFD9DCE6),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if (overview.isNotBlank()) {
-                            Text(
-                                text = overview,
-                                color = Color(0xFFD4D7E2),
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp,
-                                maxLines = if (expandOverview) Int.MAX_VALUE else 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (expandOverview && hydratedTitle.cast.isNotEmpty()) {
-                            Text(
-                                text = "Starring: ${hydratedTitle.cast.take(6).joinToString(", ")}",
-                                color = NetflixTextMuted,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                        if (expandOverview && hydratedTitle.directors.isNotEmpty()) {
-                            Text(
-                                text = "Directed by: ${hydratedTitle.directors.take(3).joinToString(", ")}",
-                                color = NetflixTextMuted,
-                                fontSize = 11.5.sp
-                            )
-                        }
-                        if (overview.isNotBlank() || hydratedTitle.cast.isNotEmpty()) {
-                            Text(
-                                text = if (expandOverview) "Show less" else "Show more",
-                                color = NetflixRed,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (overview.isNotBlank()) {
+                                Text(
+                                    text = overview,
+                                    color = Color(0xFFD4D7E2),
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = if (expandOverview) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (expandOverview && hydratedTitle.cast.isNotEmpty()) {
+                                Text(
+                                    text = "Starring: ${hydratedTitle.cast.take(6).joinToString(", ")}",
+                                    color = NetflixTextMuted,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            if (expandOverview && hydratedTitle.directors.isNotEmpty()) {
+                                Text(
+                                    text = "Directed by: ${hydratedTitle.directors.take(3).joinToString(", ")}",
+                                    color = NetflixTextMuted,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            if (overview.isNotBlank() || hydratedTitle.cast.isNotEmpty()) {
+                                Text(
+                                    text = if (expandOverview) "Show less" else "Show more",
+                                    color = NetflixRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // 4. TV Series Episodes List with Season Switcher
-        if (hydratedTitle.kind == MovieKind.SERIES && availableEpisodes.isNotEmpty() && onSelectEpisode != null) {
-            item(key = "episodes_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+            // TV Series Episodes List with Season Switcher
+            if (hydratedTitle.kind == MovieKind.SERIES && availableEpisodes.isNotEmpty() && onSelectEpisode != null) {
+                item(key = "episodes_header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Episodes (${seasonEpisodes.size})",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
-                        Text(
-                            text = "Drag video down to browse",
-                            color = NetflixTextMuted,
-                            fontSize = 11.5.sp
-                        )
+                        if (seasons.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                seasons.forEach { seasonNum ->
+                                    val isSelected = seasonNum == selectedSeason
+                                    Surface(
+                                        onClick = { selectedSeason = seasonNum },
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (isSelected) NetflixRed else NetflixCardBg,
+                                        border = BorderStroke(1.dp, if (isSelected) NetflixRed else NetflixBorder)
+                                    ) {
+                                        Text(
+                                            text = if (seasonNum == 0) "Specials" else "Season $seasonNum",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if (seasons.size > 1) {
+                }
+
+                items(seasonEpisodes, key = { "movie_watch_ep_${it.id}" }) { ep ->
+                    val isCurrent = episode?.id == ep.id
+                    Surface(
+                        onClick = { if (!isCurrent) onSelectEpisode(ep) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isCurrent) NetflixRed.copy(alpha = 0.16f) else NetflixSurface,
+                        border = BorderStroke(1.dp, if (isCurrent) NetflixRed else NetflixBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            seasons.forEach { seasonNum ->
-                                val isSelected = seasonNum == selectedSeason
-                                Surface(
-                                    onClick = { selectedSeason = seasonNum },
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = if (isSelected) NetflixRed else NetflixCardBg,
-                                    border = BorderStroke(1.dp, if (isSelected) NetflixRed else NetflixBorder)
-                                ) {
-                                    Text(
-                                        text = if (seasonNum == 0) "Specials" else "Season $seasonNum",
-                                        color = Color.White,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            items(seasonEpisodes, key = { "movie_watch_ep_${it.id}" }) { ep ->
-                val isCurrent = episode?.id == ep.id
-                Surface(
-                    onClick = { if (!isCurrent) onSelectEpisode(ep) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isCurrent) NetflixRed.copy(alpha = 0.16f) else NetflixSurface,
-                    border = BorderStroke(1.dp, if (isCurrent) NetflixRed else NetflixBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(106.dp)
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(NetflixCardBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AsyncImage(
-                                model = ep.thumbnail ?: hydratedTitle.backdrop ?: hydratedTitle.poster,
-                                contentDescription = ep.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(4.dp)
-                                    .background(Color(0xCC0A0A0D), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    .width(106.dp)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(NetflixCardBg),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "E${ep.episode}",
-                                    color = if (isCurrent) NetflixRed else Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                AsyncImage(
+                                    model = ep.thumbnail ?: hydratedTitle.backdrop ?: hydratedTitle.poster,
+                                    contentDescription = ep.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-                            }
-                            if (isCurrent) {
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = NetflixRed,
+                                Box(
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
+                                        .align(Alignment.BottomStart)
                                         .padding(4.dp)
+                                        .background(Color(0xCC0A0A0D), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        text = "NOW",
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Black,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        text = "E${ep.episode}",
+                                        color = if (isCurrent) NetflixRed else Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
                                 }
+                                if (isCurrent) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = NetflixRed,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "NOW",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Black,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                             }
-                        }
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = if (ep.title.isBlank() || ep.title.equals("Episode ${ep.episode}", true)) {
-                                    "Episode ${ep.episode}"
-                                } else {
-                                    "${ep.episode}. ${ep.title}"
-                                },
-                                color = if (isCurrent) NetflixRed else Color.White,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            ep.overview?.takeIf(String::isNotBlank)?.let { desc ->
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
                                 Text(
-                                    text = desc,
-                                    color = NetflixTextMuted,
-                                    fontSize = 11.5.sp,
+                                    text = if (ep.title.isBlank() || ep.title.equals("Episode ${ep.episode}", true)) {
+                                        "Episode ${ep.episode}"
+                                    } else {
+                                        "${ep.episode}. ${ep.title}"
+                                    },
+                                    color = if (isCurrent) NetflixRed else Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                ep.overview?.takeIf(String::isNotBlank)?.let { desc ->
+                                    Text(
+                                        text = desc,
+                                        color = NetflixTextMuted,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (isCurrent) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = "Now playing",
+                                    tint = NetflixRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
-
-                        if (isCurrent) {
-                            Icon(
-                                imageVector = Icons.Default.GraphicEq,
-                                contentDescription = "Now playing",
-                                tint = NetflixRed,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            item(key = "browse_hint") {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = NetflixSurface,
-                    border = BorderStroke(1.dp, NetflixBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = NetflixRed,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Drag the video down to switch to a floating miniplayer while browsing Nanami Movies.",
-                            color = NetflixTextMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
                     }
                 }
             }
@@ -458,51 +579,33 @@ internal fun MoviesWatchInfoSheet(
 }
 
 @Composable
-private fun MovieWatchMetaChip(text: String, accent: Color = Color(0xFFD0D3DC)) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = NetflixCardBg,
-        border = BorderStroke(1.dp, NetflixBorder)
-    ) {
-        Text(
-            text = text,
-            color = accent,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-        )
-    }
-}
-
-@Composable
-private fun MovieWatchActionPill(
+private fun MovieWatchQuietAction(
     icon: ImageVector,
     label: String,
-    highlighted: Boolean = false,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = if (highlighted) NetflixRed else NetflixCardBg,
-        border = BorderStroke(1.dp, if (highlighted) NetflixRed else NetflixBorder)
+        shape = RoundedCornerShape(18.dp),
+        color = NetflixSurface,
+        border = BorderStroke(1.dp, NetflixBorder)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp)
+                tint = Color(0xFFD6DAE6),
+                modifier = Modifier.size(15.dp)
             )
             Text(
                 text = label,
-                color = Color.White,
+                color = Color(0xFFE6E9F2),
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.SemiBold
             )
         }
     }

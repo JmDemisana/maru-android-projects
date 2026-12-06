@@ -128,7 +128,7 @@ internal fun MoviePlayerChrome(
     }
 
     val isStatusOverlay = !hideChrome && (loading != null || problem != null)
-    val showButtons = !hideChrome && !locked && !isStatusOverlay && (controls || nextCountdown != null)
+    val showButtons = !compact && !hideChrome && !locked && !isStatusOverlay && (controls || nextCountdown != null)
     val subtitleLine = remember(episode, title) {
         if (episode != null) "Episode ${episode.episode}" + (episode.title.takeIf { it.isNotBlank() && !it.equals("Episode ${episode.episode}", true) }?.let { " • $it" } ?: "")
         else title.year?.takeIf(String::isNotBlank) ?: "Movie"
@@ -140,9 +140,11 @@ internal fun MoviePlayerChrome(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(locked) {
+                    .pointerInput(locked, compact) {
                         detectTapGestures(
-                            onTap = { toggleControls() },
+                            onTap = {
+                                if (compact) onTogglePlayback() else toggleControls()
+                            },
                             onDoubleTap = { touch ->
                                 if (!locked && state.seekable) {
                                     val forward = touch.x >= size.width / 2f
@@ -503,7 +505,7 @@ internal fun MoviePlayerChrome(
                     onToggleFullscreen = onToggleFullscreen,
                 )
             }
-        } else if (!isStatusOverlay && !hideChrome && (persistentProgress || compact) && ui.duration > 0L) {
+        } else if (!compact && !isStatusOverlay && !hideChrome && persistentProgress && ui.duration > 0L) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -520,8 +522,8 @@ internal fun MoviePlayerChrome(
             }
         }
 
-        // Netflix Skip Intro / Recap / Credits Button
-        if (!hideChrome && !locked && skipSegment != null && loading == null && problem == null) {
+        // Netflix Skip Intro / Recap / Credits Button (Fullscreen landscape only; Portrait shows cleanly below video!)
+        if (!compact && !hideChrome && !locked && skipSegment != null && loading == null && problem == null) {
             Surface(
                 onClick = { onSkipSegment(skipSegment) },
                 shape = RoundedCornerShape(4.dp),
@@ -550,8 +552,8 @@ internal fun MoviePlayerChrome(
             }
         }
 
-        // Up Next Episode Countdown Card
-        if (!hideChrome && nextCountdown != null && onNextEpisode != null) {
+        // Up Next Episode Countdown Card (Fullscreen landscape only; Portrait shows cleanly below video!)
+        if (!compact && !hideChrome && nextCountdown != null && onNextEpisode != null) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -611,7 +613,7 @@ internal fun MoviePlayerChrome(
 }
 
 @Composable
-private fun MovieTransportButton(
+internal fun MovieTransportButton(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
@@ -653,7 +655,7 @@ private fun MovieTransportButton(
 }
 
 @Composable
-private fun MoviePlayerTimeline(
+internal fun MoviePlayerTimeline(
     positionMs: Long,
     bufferedMs: Long,
     durationMs: Long,
@@ -666,6 +668,7 @@ private fun MoviePlayerTimeline(
     compact: Boolean = false,
     isFullscreen: Boolean = true,
     onToggleFullscreen: (() -> Unit)? = null,
+    showSourceBadge: Boolean = true,
 ) {
     var scrubFraction by remember { mutableFloatStateOf(-1f) }
     var settledTargetMs by remember { mutableLongStateOf(-1L) }
@@ -901,21 +904,18 @@ private fun MoviePlayerTimeline(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    onClick = onOpenSources,
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color(0x8816161C),
-                    border = BorderStroke(1.dp, NetflixBorder),
-                ) {
+                if (showSourceBadge && sourceLabel.isNotBlank()) {
                     Text(
                         text = sourceLabel,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
+                        color = Color(0xFFD5D8E2),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onOpenSources)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
                 if (onToggleFullscreen != null) {

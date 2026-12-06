@@ -1063,9 +1063,20 @@ private fun MoviePlaybackSession(
                 episode = episode,
                 catalog = catalog,
                 sourceBadgeLabel = sourceBadgeLabel,
+                ui = ui,
+                segments = segmentOptions,
+                skipSegment = activeSegment.takeUnless { showSettingsSheet || isMinimized || loading != null || problem != null },
+                nextCountdown = nextCountdown.takeUnless { showSettingsSheet || isMinimized },
                 isSaved = saved,
                 onToggleSaved = onToggleSaved,
+                hasPrevEpisode = onPreviousEpisode != null,
                 hasNextEpisode = onNextEpisode != null,
+                onScrub = { active -> isScrubbing = active },
+                onSeek = ::seekTo,
+                onTogglePlayback = { togglePlayPause() },
+                onSkipSegment = { segment -> seekTo(segment.end) },
+                onCancelNext = { nextCountdown = null },
+                onPreviousEpisode = onPreviousEpisode?.let { { captureProgress(); it() } },
                 onNextEpisode = onNextEpisode?.let { { captureProgress(); it() } },
                 onSelectEpisode = onSelectEpisode?.let { select -> { ep -> captureProgress(); select(ep) } },
                 onOpenSettings = {
@@ -1073,7 +1084,7 @@ private fun MoviePlaybackSession(
                     showSettingsSheet = true
                 },
                 onMinimize = { onMinimizedChange(true) },
-                onEnterPip = enterPipNow,
+                onEnterPip = if (ui.ready) enterPipNow else null,
                 onEnterFullscreen = { onRequestFullscreen(true) },
                 onOpenTitleDetail = onOpenTitleDetail?.let { openDetail ->
                     { targetTitle ->
