@@ -518,24 +518,6 @@ internal fun NetflixContinueCard(
                     ),
             )
 
-            Surface(
-                shape = CircleShape,
-                color = Color(0xCC000000),
-                border = BorderStroke(1.5.dp, Color.White),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(40.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Resume",
-                        tint = Color.White,
-                        modifier = Modifier.size(23.dp),
-                    )
-                }
-            }
-
             if (progress.season != null && progress.episode != null) {
                 Surface(
                     shape = RoundedCornerShape(3.dp),

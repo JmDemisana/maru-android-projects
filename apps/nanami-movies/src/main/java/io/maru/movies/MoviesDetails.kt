@@ -1080,20 +1080,6 @@ private fun MovieEpisodeCard(
                                             fontWeight = FontWeight.Black,
                                         )
                                     }
-                                    if (canPlay) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color(0xB8000000),
-                                            border = BorderStroke(1.dp, Color.White),
-                                            modifier = Modifier
-                                                .align(Alignment.Center)
-                                                .size(30.dp),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
                                     if (watched) {
                                         Surface(
                                             shape = CircleShape,
@@ -1143,20 +1129,6 @@ private fun MovieEpisodeCard(
                             contentDescription = episode.title,
                             modifier = Modifier.fillMaxSize(),
                         )
-                        if (canPlay) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xB8000000),
-                                border = BorderStroke(1.dp, Color.White),
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .size(32.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(19.dp))
-                                }
-                            }
-                        }
                         if (watched) {
                             Surface(
                                 shape = CircleShape,

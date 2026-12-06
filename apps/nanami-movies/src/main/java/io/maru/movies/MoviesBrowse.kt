@@ -1427,18 +1427,6 @@ private fun VaultDownloadCard(
                         contentDescription = item.title.title,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    if (isComplete) {
-                        Surface(
-                            color = Color(0xCC000000),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, Color.White),
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(21.dp))
-                            }
-                        }
-                    }
                     if (isWatched) {
                         Surface(
                             shape = CircleShape,
