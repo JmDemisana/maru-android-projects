@@ -4,8 +4,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -28,8 +30,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -78,12 +82,15 @@ val MaruCardShape = RoundedCornerShape(6.dp)
 /**
  * Smooth tactile spring press animation for cards, posters, and interactive surfaces.
  */
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.pressableClick(
     enabled: Boolean = true,
     pressedScale: Float = 0.965f,
     role: Role? = Role.Button,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
+    val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -104,12 +111,28 @@ fun Modifier.pressableClick(
             scaleX = scale
             scaleY = scale
         }
-        .clickable(
-            enabled = enabled,
-            interactionSource = interactionSource,
-            indication = null,
-            role = role,
-            onClick = onClick
+        .then(
+            if (onLongClick != null) {
+                Modifier.combinedClickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = role,
+                    onClick = onClick,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    }
+                )
+            } else {
+                Modifier.clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = role,
+                    onClick = onClick
+                )
+            }
         )
 }
 
@@ -431,7 +454,8 @@ fun PosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     subtitleOverride: String? = null,
-    watched: Boolean = false
+    watched: Boolean = false,
+    onLongClick: (() -> Unit)? = null
 ) {
     val knownDubs by KnownDubRegistry.dubbedIds.collectAsState()
     val isDubbed = media.hasEnglishDub || media.mediaId in knownDubs
@@ -468,7 +492,7 @@ fun PosterCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .pressableClick(onClick = onClick)
+            .pressableClick(onClick = onClick, onLongClick = onLongClick)
     ) {
         Box(
             modifier = Modifier

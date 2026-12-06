@@ -564,6 +564,68 @@ fun ProfileScreen(
                     val totalDownloadedBytes = remember(offlineEpisodes) {
                         offlineEpisodes.filter { it.isCompleted }.sumOf { it.sizeBytes }
                     }
+                    var bulkDeleteSeriesEps by remember { mutableStateOf<List<OfflineEpisodeEntry>?>(null) }
+
+                    bulkDeleteSeriesEps?.let { targetEps ->
+                        val firstEp = targetEps.first()
+                        val seriesTitle = firstEp.animeTitle
+                        val seriesBytes = targetEps.filter { it.isCompleted }.sumOf { it.sizeBytes }
+                        val activeInSeries = targetEps.count { !it.isCompleted && it.failure == null }
+                        val sizeSuffix = seriesBytes.takeIf { it > 0L }?.let {
+                            " (${android.text.format.Formatter.formatFileSize(context, it)})"
+                        }.orEmpty()
+                        val bodyText = buildString {
+                            val noun = if (targetEps.size == 1) "episode" else "episodes"
+                            append("Remove all ${targetEps.size} saved $noun for $seriesTitle$sizeSuffix?")
+                            if (activeInSeries > 0) {
+                                append("\n\nActive or queued downloads for this series will also be canceled.")
+                            }
+                        }
+                        AlertDialog(
+                            onDismissRequest = { bulkDeleteSeriesEps = null },
+                            containerColor = CrunchySurface,
+                            title = {
+                                Text(
+                                    text = "Delete Series Downloads?",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                Text(text = bodyText, color = MaruTextMuted)
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        val mediaId = firstEp.mediaId
+                                        bulkDeleteSeriesEps = null
+                                        scope.launch {
+                                            val removed = TorrentStreamService.deleteOfflineSeries(context, mediaId)
+                                            if (removed > 0) {
+                                                Toast.makeText(
+                                                    context,
+                                                    if (removed == 1) "Removed download for $seriesTitle"
+                                                    else "Removed $removed downloads for $seriesTitle",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (targetEps.size > 1) "Delete All (${targetEps.size})" else "Delete",
+                                        color = Color(0xFFFF5252),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { bulkDeleteSeriesEps = null }) {
+                                    Text("Cancel", color = Color.White)
+                                }
+                            }
+                        )
+                    }
 
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(posterMinSize),
@@ -577,14 +639,15 @@ fun ProfileScreen(
                         item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 NanamiAnimeCastInfoNoticeCard()
-                                if (totalDownloadedBytes > 0L) {
-                                    val doneCount = offlineEpisodes.count { it.isCompleted }
-                                    Text(
-                                        text = "$doneCount downloaded · ${android.text.format.Formatter.formatFileSize(context, totalDownloadedBytes)}",
-                                        fontSize = 12.sp,
-                                        color = MaruTextMuted
-                                    )
-                                }
+                                val doneCount = offlineEpisodes.count { it.isCompleted }
+                                val summaryPrefix = if (totalDownloadedBytes > 0L) {
+                                    "$doneCount downloaded · ${android.text.format.Formatter.formatFileSize(context, totalDownloadedBytes)} · "
+                                } else ""
+                                Text(
+                                    text = "${summaryPrefix}Hold a cover to delete",
+                                    fontSize = 12.sp,
+                                    color = MaruTextMuted
+                                )
                             }
                         }
                         items(groupedSeries, key = { "dl_series_${it.first().mediaId}" }) { eps ->
@@ -603,6 +666,7 @@ fun ProfileScreen(
                                 media = seriesMedia,
                                 subtitleOverride = epCountLabel,
                                 watched = allEpsWatched,
+                                onLongClick = { bulkDeleteSeriesEps = eps },
                                 onClick = {
                                     val cached = OfflineVault.getSeriesMetadata(context, seriesMedia.mediaId)?.media
                                     val fromLists = allLists.values.asSequence().flatten().firstOrNull { it.mediaId == seriesMedia.mediaId }

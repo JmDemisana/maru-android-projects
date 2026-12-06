@@ -246,6 +246,30 @@ internal object OfflineVault {
         true
     }
 
+    fun deleteSeries(context: Context, mediaId: Int): Int = synchronized(lock) {
+        val current = load(context)
+        val matching = current.filter { it.mediaId == mediaId }
+        if (matching.isEmpty()) return@synchronized 0
+        var hadCompleted = false
+        for (entry in matching) {
+            if (entry.isCompleted) hadCompleted = true
+            val file = episodeFile(context, mediaId, entry.episodeNumber)
+            if (file.exists()) file.delete()
+            NanamiCastSubtitleHelper.deleteSidecarForVideo(file)
+        }
+        val next = current.filterNot { it.mediaId == mediaId }
+        entries.value = next
+        ensureMetadataLoadedLocked(context)
+        if (metadataCache.remove(mediaId) != null) {
+            runCatching { persistMetadataLocked(context) }
+        }
+        if (hadCompleted) {
+            runCatching { persist(context, next) }
+                .onFailure { Log.w("OfflineVault", "Could not refresh the index after deleting a series", it) }
+        }
+        matching.size
+    }
+
     private fun persist(context: Context, allEntries: List<OfflineEpisodeEntry>) {
         val data = JSONArray()
         for (entry in allEntries) {

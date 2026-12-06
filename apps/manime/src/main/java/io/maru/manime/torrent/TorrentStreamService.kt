@@ -376,6 +376,20 @@ class TorrentStreamService : Service() {
                 }
             }
 
+        suspend fun deleteOfflineSeries(context: Context, mediaId: Int): Int =
+            withContext(Dispatchers.IO) {
+                synchronized(OfflineVault.lock) {
+                    pendingBatchQueue.removeIf { it.anime.mediaId == mediaId }
+                    offlineJobs.keys.filter { it.first == mediaId }.forEach { key ->
+                        offlineJobs[key]?.cancel()
+                    }
+                    seedingJobs.keys.filter { it.first == mediaId }.forEach { key ->
+                        seedingJobs.remove(key)?.cancel()
+                    }
+                    OfflineVault.deleteSeries(context, mediaId)
+                }
+            }
+
         fun startStream(
             context: Context,
             magnetUri: String,
