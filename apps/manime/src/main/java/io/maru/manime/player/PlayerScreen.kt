@@ -1800,7 +1800,7 @@ private fun EpisodePlayerScreen(
 
                         val interval = activeSkipInterval
                         val hasSubtitlePrompt = englishSubtitle != null && !showRebuffering
-                        if (next == null && !isCompactPortrait && (hasSubtitlePrompt || showRebuffering || (interval != null && isSeekable))) {
+                        if (next == null && !isCompactPortrait && (hasSubtitlePrompt || showRebuffering || isSeekable)) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -1843,6 +1843,21 @@ private fun EpisodePlayerScreen(
                                         label = interval.skipLabel,
                                         onClick = { performSeekTo((interval.endTimeSeconds * 1000).toLong()) }
                                     )
+                                } else if (isSeekable) {
+                                    Surface(
+                                        onClick = { jumpBy(85_000L) },
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = Color(0x9916181D),
+                                        border = BorderStroke(1.dp, CrunchyBorder)
+                                    ) {
+                                        Text(
+                                            text = "+85s OP",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -337,14 +337,23 @@ internal fun AnimeWatchInfoSheet(
                 }
             }
 
-            // Quiet secondary tools row (only non-duplicate utilities: Clip, PiP, Series Page)
-            if (onClipClick != null || onEnterPip != null || onOpenSeriesDetail != null) {
+            // Quiet secondary tools row (+85s OP skip + Clip, PiP, Series Page)
+            if (isSeekable || onClipClick != null || onEnterPip != null || onOpenSeriesDetail != null) {
                 item(key = "secondary_tools") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isSeekable) {
+                            WatchQuietAction(
+                                icon = Icons.Default.FastForward,
+                                label = "+85s",
+                                onClick = { onJumpBy(85_000L) }
+                            )
+                        }
                         if (onClipClick != null) {
                             WatchQuietAction(
                                 icon = Icons.Default.ContentCut,
