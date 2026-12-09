@@ -2,10 +2,14 @@ package io.maru.cam.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,35 +18,29 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,9 +51,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,9 +71,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class CamTab(val label: String) {
-    FEED("Feed"),
-    RECORDINGS("Recordings")
+private enum class CamTab(val label: String, val icon: ImageVector) {
+    FEED("Feed", Icons.Outlined.Videocam),
+    RECORDINGS("Recordings", Icons.Outlined.VideoLibrary)
 }
 
 @Composable
@@ -108,105 +107,71 @@ fun MaruCamAppUi(controller: CameraController) {
         )
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CamColors.Bg)
+            .background(
+                Brush.verticalGradient(
+                    0f to CamColors.PageTop,
+                    0.55f to CamColors.PageMid,
+                    1f to CamColors.PageBottom
+                )
+            )
     ) {
-        val isWideScreen = maxWidth >= 700.dp
-
-        if (isWideScreen) {
-            Scaffold(
-                containerColor = CamColors.Bg,
-                snackbarHost = { SnackbarHost(snackbarHost) }
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbarHost) }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+            ) {
+                // 3dp Maru Study top sapphire accent bar
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(CamColors.PanelDeep)
+                        .statusBarsPadding()
                 ) {
-                    NavigationRail(
-                        containerColor = CamColors.Surface,
-                        header = {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(vertical = 14.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(CamColors.AccentSoft),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.Videocam,
-                                        contentDescription = null,
-                                        tint = CamColors.Accent
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "MaruCam",
-                                    color = CamColors.TextPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    ) {
-                        CamTab.entries.forEach { tab ->
-                            NavigationRailItem(
-                                selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
-                                icon = { TabIcon(tab) },
-                                label = { Text(tab.label) }
-                            )
-                        }
-                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(CamColors.Accent)
+                    )
+                }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        MainTabBody(
-                            tab = selectedTab,
-                            isWideScreen = true,
+                // MaruTopBar (matches Maru Study MainActivity.kt)
+                MaruCamTopBar(uiState = uiState)
+
+                // Maru Study RibbonBar (Feed & Recordings only, zero sidebar, zero mobile controls)
+                MaruCamRibbonBar(
+                    selected = selectedTab,
+                    clipCount = uiState.clips.size,
+                    onSelect = { selectedTab = it }
+                )
+
+                // Responsive body for both phones & Huawei MatePad tablets
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    val isWideScreen = maxWidth >= 680.dp
+                    when (selectedTab) {
+                        CamTab.FEED -> FeedTabScreen(
+                            uiState = uiState,
+                            latestBitmap = latestBitmap
+                        )
+                        CamTab.RECORDINGS -> RecordingsTabScreen(
+                            isWideScreen = isWideScreen,
                             uiState = uiState,
                             settings = settings,
-                            latestBitmap = latestBitmap,
                             onOpenClip = { playingClipId = it.id }
                         )
                     }
-                }
-            }
-        } else {
-            Scaffold(
-                containerColor = CamColors.Bg,
-                snackbarHost = { SnackbarHost(snackbarHost) },
-                bottomBar = {
-                    NavigationBar(containerColor = CamColors.Surface) {
-                        CamTab.entries.forEach { tab ->
-                            NavigationBarItem(
-                                selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
-                                icon = { TabIcon(tab) },
-                                label = { Text(tab.label) }
-                            )
-                        }
-                    }
-                }
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    MainTabBody(
-                        tab = selectedTab,
-                        isWideScreen = false,
-                        uiState = uiState,
-                        settings = settings,
-                        latestBitmap = latestBitmap,
-                        onOpenClip = { playingClipId = it.id }
-                    )
                 }
             }
         }
@@ -214,32 +179,143 @@ fun MaruCamAppUi(controller: CameraController) {
 }
 
 @Composable
-private fun TabIcon(tab: CamTab) {
-    when (tab) {
-        CamTab.FEED -> Icon(Icons.Default.Videocam, contentDescription = tab.label)
-        CamTab.RECORDINGS -> Icon(Icons.Default.VideoLibrary, contentDescription = tab.label)
+private fun MaruCamTopBar(uiState: MonitorUiState) {
+    val subtitle = when {
+        uiState.privacyMode -> "Privacy Mode active · paused by PC"
+        uiState.connectionState == ConnectionState.STREAMING -> {
+            val fpsText = "${String.format(Locale.US, "%.0f", uiState.fps)} FPS"
+            val batText = uiState.batteryPercent?.let { " · $it%" } ?: ""
+            "${uiState.cameraIp} · $fpsText$batText"
+        }
+        else -> uiState.statusMessage
+    }
+
+    val (tagText, tagColor, tagBorder) = when {
+        uiState.privacyMode -> Triple("PRIVACY OFF", CamColors.TextFaint, CamColors.BorderSoft)
+        uiState.isRecording -> Triple(
+            "REC ${formatDuration(uiState.recordingDurationSec * 1000L)}",
+            CamColors.Danger,
+            CamColors.DangerBorder
+        )
+        uiState.connectionState == ConnectionState.STREAMING -> Triple(
+            "LIVE",
+            CamColors.Success,
+            CamColors.Success.copy(alpha = 0.55f)
+        )
+        else -> Triple(uiState.connectionState.name, CamColors.Amber, CamColors.Amber.copy(alpha = 0.5f))
+    }
+
+    Column(Modifier.fillMaxWidth().background(CamColors.PanelDeep)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Maru Cam",
+                    color = CamColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    color = CamColors.TextFaint,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            MaruTag(text = tagText, color = tagColor, borderColor = tagBorder)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(CamColors.BorderSoft))
     }
 }
 
 @Composable
-private fun MainTabBody(
-    tab: CamTab,
-    isWideScreen: Boolean,
-    uiState: MonitorUiState,
-    settings: CameraSettings,
-    latestBitmap: Bitmap?,
-    onOpenClip: (RecordedClip) -> Unit
+private fun MaruCamRibbonBar(
+    selected: CamTab,
+    clipCount: Int,
+    onSelect: (CamTab) -> Unit
 ) {
-    when (tab) {
-        CamTab.FEED -> FeedOnlyScreen(uiState, settings, latestBitmap)
-        CamTab.RECORDINGS -> RecordingsOnlyScreen(isWideScreen, uiState, settings, onOpenClip)
+    Column(Modifier.fillMaxWidth().background(CamColors.PanelDeep)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            MaruRibbonButton(
+                icon = CamTab.FEED.icon,
+                label = CamTab.FEED.label,
+                active = selected == CamTab.FEED,
+                onClick = { onSelect(CamTab.FEED) }
+            )
+            Box(
+                Modifier
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(CamColors.BorderSoft)
+            )
+            MaruRibbonButton(
+                icon = CamTab.RECORDINGS.icon,
+                label = if (clipCount > 0) "Recordings ($clipCount)" else "Recordings",
+                active = selected == CamTab.RECORDINGS,
+                onClick = { onSelect(CamTab.RECORDINGS) }
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(CamColors.BorderSoft))
     }
 }
 
 @Composable
-private fun FeedOnlyScreen(
+private fun MaruRibbonButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val bg by animateColorAsState(
+        targetValue = if (active) CamColors.AccentSoft else Color.Transparent,
+        animationSpec = tween(160),
+        label = "ribbon-bg"
+    )
+    val tint by animateColorAsState(
+        targetValue = if (active) CamColors.Accent else CamColors.TextSecondary,
+        animationSpec = tween(160),
+        label = "ribbon-tint"
+    )
+    Row(
+        modifier = Modifier
+            .height(36.dp)
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun FeedTabScreen(
     uiState: MonitorUiState,
-    settings: CameraSettings,
     latestBitmap: Bitmap?
 ) {
     Column(
@@ -248,136 +324,112 @@ private fun FeedOnlyScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Pure live feed frame (fills available space cleanly on both phones and tablets)
-        Box(
+        // Sharp 0dp Maru Study GlassCard holding the live viewport
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.Black),
-            contentAlignment = Alignment.Center
+                .weight(1f),
+            shape = CamColors.SquareShape,
+            color = Color.Black,
+            border = BorderStroke(
+                1.dp,
+                if (uiState.isRecording) CamColors.DangerBorder else CamColors.BorderSoft
+            )
         ) {
-            when {
-                uiState.privacyMode -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(24.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(CamColors.SurfaceElevated),
-                            contentAlignment = Alignment.Center
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    uiState.privacyMode -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(24.dp)
                         ) {
-                            Icon(
-                                Icons.Default.VideocamOff,
-                                contentDescription = null,
-                                tint = CamColors.TextSecondary,
-                                modifier = Modifier.size(32.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .background(CamColors.PanelDeep)
+                                    .border(1.dp, CamColors.BorderSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Outlined.VideocamOff,
+                                    contentDescription = null,
+                                    tint = CamColors.TextFaint,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = "PRIVACY MODE ACTIVE",
+                                color = CamColors.Accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Camera feed and motion recording are paused from PC",
+                                color = CamColors.TextSecondary,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
                             )
                         }
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            text = "Privacy Mode Active",
-                            color = CamColors.TextPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Camera feed and motion recording are paused from PC",
-                            color = CamColors.TextSecondary,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
+                    }
+
+                    latestBitmap != null -> {
+                        Image(
+                            bitmap = latestBitmap.asImageBitmap(),
+                            contentDescription = "Live surveillance feed",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
-                }
 
-                latestBitmap != null -> {
-                    Image(
-                        bitmap = latestBitmap.asImageBitmap(),
-                        contentDescription = "Live surveillance feed",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                else -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(24.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Videocam,
-                            contentDescription = null,
-                            tint = CamColors.TextSecondary,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = uiState.statusMessage,
-                            color = CamColors.TextSecondary,
-                            fontSize = 14.sp,
-                            textAlign = TextAlign.Center
-                        )
+                    else -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .background(CamColors.PanelDeep)
+                                    .border(1.dp, CamColors.BorderSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Videocam,
+                                    contentDescription = null,
+                                    tint = CamColors.Accent,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = uiState.statusMessage,
+                                color = CamColors.TextSecondary,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
-                }
-            }
-
-            // Minimal top-left live/rec pill
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val pillColor = when {
-                    uiState.privacyMode -> CamColors.TextSecondary
-                    uiState.connectionState == ConnectionState.STREAMING -> CamColors.Accent
-                    uiState.connectionState == ConnectionState.ERROR -> CamColors.RecRed
-                    else -> CamColors.Amber
-                }
-                val label = when {
-                    uiState.privacyMode -> "PRIVACY OFF"
-                    uiState.connectionState == ConnectionState.STREAMING ->
-                        "LIVE · ${String.format(Locale.US, "%.0f", uiState.fps)} FPS"
-                    else -> uiState.connectionState.name
-                }
-                StatusBadge(text = label, dotColor = pillColor)
-
-                if (uiState.isRecording) {
-                    StatusBadge(
-                        text = "REC ${formatDuration(uiState.recordingDurationSec * 1000L)}",
-                        dotColor = CamColors.RecRed,
-                        bg = CamColors.RecRedSoft
-                    )
-                }
-            }
-
-            // Minimal top-right telemetry pill
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (uiState.cameraIp.isNotBlank() && !uiState.privacyMode) {
-                    StatusBadge(text = uiState.cameraIp, dotColor = null)
-                }
-                uiState.batteryPercent?.let { bat ->
-                    StatusBadge(text = "$bat%", dotColor = null, showBatteryIcon = true)
                 }
             }
         }
 
-        // Read-only motion meter & clip counter strip (zero controls)
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CamColors.Surface),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, CamColors.Border)
+        // Sharp 0dp Maru Study telemetry GlassCard (read-only)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CamColors.SquareShape,
+            color = CamColors.Panel,
+            border = BorderStroke(1.dp, CamColors.BorderSoft)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -385,43 +437,51 @@ private fun FeedOnlyScreen(
                 ) {
                     Text(
                         text = when {
-                            uiState.privacyMode -> "Paused by PC"
-                            uiState.isMotionActive -> "Motion detected · recording"
-                            else -> "Motion sensor"
+                            uiState.privacyMode -> "PAUSED BY PC"
+                            uiState.isMotionActive -> "MOTION DETECTED · RECORDING"
+                            else -> "MOTION SENSOR"
                         },
-                        color = if (uiState.isMotionActive) CamColors.RecRed else CamColors.TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (uiState.isMotionActive) FontWeight.Bold else FontWeight.Medium
+                        color = if (uiState.isMotionActive) CamColors.Danger else CamColors.Accent,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp
                     )
                     Text(
                         text = if (uiState.encodingCount > 0) {
-                            "Saving clip..."
+                            "SAVING CLIP..."
                         } else {
-                            "${uiState.clipsToday} today · ${formatSize(uiState.totalStorageBytes)}"
+                            "${uiState.clipsToday} TODAY · ${formatSize(uiState.totalStorageBytes)}"
                         },
-                        color = CamColors.TextSecondary,
-                        fontSize = 12.sp
+                        color = CamColors.TextFaint,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = {
-                        if (uiState.privacyMode) 0f else (uiState.motionPercent / 20f).coerceIn(0f, 1f)
-                    },
+
+                // Crisp 0dp linear meter
+                val frac = if (uiState.privacyMode) 0f else (uiState.motionPercent / 20f).coerceIn(0f, 1f)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = if (uiState.isMotionActive) CamColors.RecRed else CamColors.Accent,
-                    trackColor = CamColors.SurfaceElevated
-                )
+                        .height(5.dp)
+                        .background(CamColors.PanelDeep)
+                        .border(1.dp, CamColors.BorderSoft)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(frac)
+                            .height(5.dp)
+                            .background(if (uiState.isMotionActive) CamColors.Danger else CamColors.Accent)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun RecordingsOnlyScreen(
+private fun RecordingsTabScreen(
     isWideScreen: Boolean,
     uiState: MonitorUiState,
     settings: CameraSettings,
@@ -430,72 +490,88 @@ private fun RecordingsOnlyScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CamColors.Surface),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, CamColors.Border)
+        // Maru Study StatTiles row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Recordings",
-                        color = CamColors.TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp
-                    )
-                    val capText = if (settings.storageCapMb > 0L) {
-                        "${formatSize(uiState.totalStorageBytes)} / ${formatSize(settings.storageCapMb * 1024L * 1024L)}"
-                    } else {
-                        formatSize(uiState.totalStorageBytes)
-                    }
-                    Text(
-                        text = "${uiState.clips.size} clip(s) · $capText",
-                        color = CamColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                if (settings.storageCapMb > 0L) {
-                    Spacer(Modifier.height(8.dp))
-                    val ratio = (uiState.totalStorageBytes.toFloat() / (settings.storageCapMb * 1024f * 1024f))
-                        .coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { ratio },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = if (ratio > 0.85f) CamColors.Amber else CamColors.Accent,
-                        trackColor = CamColors.SurfaceElevated
-                    )
-                }
+            MaruStatTile(
+                label = "Clips Saved",
+                value = uiState.clips.size.toString(),
+                accent = CamColors.Accent,
+                modifier = Modifier.weight(1f)
+            )
+            val usedLabel = if (settings.storageCapMb > 0L) {
+                "${formatSize(uiState.totalStorageBytes)} / ${formatSize(settings.storageCapMb * 1024L * 1024L)}"
+            } else {
+                formatSize(uiState.totalStorageBytes)
             }
+            MaruStatTile(
+                label = "Storage Vault",
+                value = usedLabel,
+                accent = CamColors.TextSecondary,
+                modifier = Modifier.weight(1.4f)
+            )
+        }
+
+        // SectionLabel
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "OFFLOADED RECORDINGS",
+                color = CamColors.Accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "${uiState.clipsToday} today",
+                color = CamColors.TextFaint,
+                fontSize = 11.sp
+            )
         }
 
         if (uiState.clips.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "No motion recordings saved yet.",
-                    color = CamColors.TextSecondary,
-                    fontSize = 14.sp
-                )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = CamColors.SquareShape,
+                color = CamColors.Panel,
+                border = BorderStroke(1.dp, CamColors.Accent.copy(alpha = 0.28f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "No recordings yet",
+                        color = CamColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "Motion triggered clips captured from your local camera will appear here automatically.",
+                        color = CamColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                }
             }
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(if (isWideScreen) 3 else 2),
-                contentPadding = PaddingValues(bottom = 16.dp),
+                contentPadding = PaddingValues(bottom = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(uiState.clips, key = { it.id }) { clip ->
-                    ClipCard(clip = clip, onClick = { onOpenClip(clip) })
+                    MaruClipCard(clip = clip, onClick = { onOpenClip(clip) })
                 }
             }
         }
@@ -503,47 +579,66 @@ private fun RecordingsOnlyScreen(
 }
 
 @Composable
-private fun StatusBadge(
-    text: String,
-    dotColor: Color?,
-    bg: Color = Color(0xCC0A0C10),
-    showBatteryIcon: Boolean = false
+private fun MaruStatTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    Surface(
+        modifier = modifier,
+        shape = CamColors.SquareShape,
+        color = CamColors.Panel,
+        border = BorderStroke(1.dp, CamColors.BorderSoft)
     ) {
-        if (dotColor != null) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
+        Column(
+            modifier = Modifier.padding(13.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = label.uppercase(),
+                color = accent,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.9.sp
+            )
+            Text(
+                text = value,
+                color = CamColors.TextPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        if (showBatteryIcon) {
-            Icon(
-                Icons.Default.BatteryStd,
-                contentDescription = null,
-                tint = CamColors.TextPrimary,
-                modifier = Modifier.size(13.dp)
-            )
-        }
+    }
+}
+
+@Composable
+private fun MaruTag(
+    text: String,
+    color: Color = CamColors.TextSecondary,
+    borderColor: Color = CamColors.BorderSoft
+) {
+    Box(
+        modifier = Modifier
+            .background(CamColors.PanelDeep)
+            .border(1.dp, borderColor)
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
         Text(
-            text = text,
-            color = CamColors.TextPrimary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
+            text = text.uppercase(),
+            color = color,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            maxLines = 1
         )
     }
 }
 
 @Composable
-private fun ClipCard(
+private fun MaruClipCard(
     clip: RecordedClip,
     onClick: () -> Unit
 ) {
@@ -554,13 +649,13 @@ private fun ClipCard(
         SimpleDateFormat("MMM d · hh:mm a", Locale.US).format(Date(clip.createdAtMs))
     }
 
-    Card(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = CamColors.Surface),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, CamColors.Border)
+        shape = CamColors.SquareShape,
+        color = CamColors.Panel,
+        border = BorderStroke(1.dp, CamColors.BorderSoft)
     ) {
         Column {
             Box(
@@ -578,70 +673,69 @@ private fun ClipCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = CamColors.TextSecondary)
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = CamColors.TextFaint)
                 }
 
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (clip.triggerType == "MOTION") CamColors.RecRedSoft else CamColors.AccentSoft)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    Text(
+                    MaruTag(
                         text = if (clip.triggerType == "MOTION") {
                             "MOTION ${String.format(Locale.US, "%.0f", clip.peakMotionPercent)}%"
                         } else {
                             "MANUAL"
                         },
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        color = if (clip.triggerType == "MOTION") CamColors.Danger else CamColors.Accent,
+                        borderColor = if (clip.triggerType == "MOTION") CamColors.DangerBorder else CamColors.AccentBorder
                     )
                 }
 
                 if (clip.protectedClip) {
-                    Icon(
-                        Icons.Default.Lock,
-                        contentDescription = "Protected",
-                        tint = CamColors.Amber,
+                    Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
-                            .size(16.dp)
-                    )
+                            .background(CamColors.PanelDeep)
+                            .border(1.dp, CamColors.Amber)
+                            .padding(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = "Locked",
+                            tint = CamColors.Amber,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
 
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xCC000000))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    Text(
-                        text = formatDuration(clip.durationMs),
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    MaruTag(text = formatDuration(clip.durationMs), color = CamColors.TextPrimary)
                 }
             }
 
-            Column(modifier = Modifier.padding(10.dp)) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(CamColors.BorderSoft))
+
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = timeLabel,
                     color = CamColors.TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = formatSize(clip.sizeBytes),
-                    color = CamColors.TextSecondary,
+                    color = CamColors.TextFaint,
                     fontSize = 11.sp
                 )
             }
