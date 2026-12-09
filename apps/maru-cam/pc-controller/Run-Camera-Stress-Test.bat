@@ -1,10 +1,10 @@
 @echo off
-title Surveillance Camera Battery Stress Test (All Cameras)
+title Feed Command Line
 cd /d "%~dp0"
-echo Starting continuous max-load stress test for EVERY Linklemo camera on WiFi...
-echo (Video + UHD + Audio + IR LEDs ON, auto-pausing mobile apps during test)
+echo Feed Command Line - Continuous Nonstop Camera Stress Stream
+echo Scanning for every Linklemo camera on WiFi and streaming nonstop until closed...
 echo.
-py "%~dp0camera_stress_test.py" --all --ir-on --audio --pause-mobile
+py "%~dp0camera_stress_test.py" --all --ir-on --audio --pause-mobile --dead-timeout 0
 echo.
-echo Stress test finished. Press any key to close this window...
+echo Stopped. Press any key to close...
 pause >nul

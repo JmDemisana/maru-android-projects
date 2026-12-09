@@ -157,7 +157,7 @@ class CameraStressWorker(threading.Thread):
                     if self.stop_evt.is_set():
                         break
                     offline_for = time.time() - self.last_alive_ts
-                    if offline_for >= self.args.dead_timeout:
+                    if self.args.dead_timeout > 0 and offline_for >= self.args.dead_timeout:
                         with self.lock:
                             self.dead = True
                             self.status = "DEAD"
@@ -181,7 +181,10 @@ class CameraStressWorker(threading.Thread):
                         self.reconnects += 1
                         self.fps = 0.0
                         self.kbps = 0.0
-                        self.status = f"RECONNECT ({int(offline_for)}s/{int(self.args.dead_timeout)}s: {e})"
+                        if self.args.dead_timeout > 0:
+                            self.status = f"RECONNECT ({int(offline_for)}s/{int(self.args.dead_timeout)}s: {e})"
+                        else:
+                            self.status = f"RECONNECTING (offline {int(offline_for)}s: {e})"
                     refreshed = P.discover_cameras(extra_ips=(self.cam["ip"],), timeout=1.5)
                     for c in refreshed:
                         if c["did"] == self.cam["did"]:
@@ -367,8 +370,8 @@ def main():
     ap.add_argument(
         "--dead-timeout",
         type=float,
-        default=90.0,
-        help="Seconds offline before declaring camera battery depleted (default: 90).",
+        default=0.0,
+        help="Seconds offline before stopping (0 = run nonstop until window is closed; default: 0).",
     )
     ap.add_argument(
         "--pause-mobile",
@@ -386,25 +389,29 @@ def main():
             time.sleep(1.0)
 
     extra = (args.ip,) if args.ip else ()
-    print("[Stress CLI] Scanning WiFi for all Linklemo cameras...", flush=True)
-    cams = P.discover_cameras(extra_ips=extra, timeout=2.8)
-    if not cams:
-        # One more pass in case a camera just woke up after mobile app disconnected
-        time.sleep(1.0)
-        cams = P.discover_cameras(extra_ips=extra, timeout=2.8)
-
-    if args.ip:
-        targets = [c for c in cams if c["ip"] == args.ip]
-    elif args.all:
-        targets = cams
-    else:
-        targets = cams[:1]
-
-    if not targets:
+    print("[Feed CLI] Scanning WiFi for Linklemo cameras...", flush=True)
+    targets = []
+    try:
+        while not targets:
+            cams = P.discover_cameras(extra_ips=extra, timeout=2.8)
+            if args.ip:
+                targets = [c for c in cams if c["ip"] == args.ip]
+            elif args.all:
+                targets = cams
+            else:
+                targets = cams[:1]
+            if not targets:
+                if args.dead_timeout > 0:
+                    if paused_rx:
+                        set_mobile_apps_paused(False, None)
+                    print("[Feed CLI] No cameras answered on WiFi. Make sure your camera(s) are powered on.", file=sys.stderr)
+                    sys.exit(1)
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] Waiting for any camera on WiFi... (retrying in 5s)", flush=True)
+                time.sleep(5.0)
+    except KeyboardInterrupt:
         if paused_rx:
             set_mobile_apps_paused(False, None)
-        print("[Stress CLI] No cameras answered on WiFi. Make sure your camera(s) are powered on.", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(0)
 
     log_dir = Path.home() / "Documents" / "SurveillanceStressLogs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -418,27 +425,44 @@ def main():
     if args.ir_on:
         load_profile.append("IR LEDs ON")
 
+    mode_str = "NONSTOP (runs until window is closed)" if args.dead_timeout <= 0 else f"Stop after {int(args.dead_timeout)}s offline"
     print("=" * 84)
-    print(f" Found {len(targets)} camera(s) to stress test:")
+    print(f" Found {len(targets)} camera(s):")
     for idx, c in enumerate(targets, 1):
         print(f"   Camera {idx}: {c['ip']} (DID: {c['did']}, FW: {c['fw']})")
     print(f" Load Profile : {' + '.join(load_profile)}")
-    print(f" Dead Timeout : {int(args.dead_timeout)}s unreachable")
+    print(f" Run Mode     : {mode_str}")
     print(f" Logs Folder  : {log_dir}")
-    print(" Press Ctrl+C anytime to stop early and print the final summary.")
+    print(" Close the window or press Ctrl+C anytime to stop and print the summary.")
     print("=" * 84, flush=True)
 
     stop_evt = threading.Event()
     workers = []
+    known_dids = set()
     for idx, c in enumerate(targets, 1):
         csv_path = log_dir / f"stress_cam{idx}_{c['did'][-6:]}_{stamp}.csv"
         w = CameraStressWorker(f"Camera {idx}", c, args, csv_path, stop_evt)
         w.start()
         workers.append(w)
+        known_dids.add(c["did"])
 
+    last_rescan = time.time()
     try:
         while not stop_evt.is_set():
             time.sleep(args.interval)
+            # Periodically detect newly powered-on cameras when running --all nonstop
+            if args.all and time.time() - last_rescan >= 30.0:
+                last_rescan = time.time()
+                for c in P.discover_cameras(extra_ips=extra, timeout=1.6):
+                    if c["did"] not in known_dids:
+                        idx = len(workers) + 1
+                        csv_path = log_dir / f"stress_cam{idx}_{c['did'][-6:]}_{stamp}.csv"
+                        w = CameraStressWorker(f"Camera {idx}", c, args, csv_path, stop_evt)
+                        w.start()
+                        workers.append(w)
+                        known_dids.add(c["did"])
+                        print(f"[{datetime.now().strftime('%H:%M:%S')}] New camera detected: Camera {idx} ({c['ip']} / {c['did']})", flush=True)
+
             now_str = datetime.now().strftime("%H:%M:%S")
             all_dead = True
             for w in workers:
@@ -454,7 +478,7 @@ def main():
                 )
             if len(workers) > 1:
                 print("-" * 84, flush=True)
-            if all_dead:
+            if args.dead_timeout > 0 and all_dead:
                 break
     except KeyboardInterrupt:
         print("\n[Stress CLI] Stopping stress test...", flush=True)
