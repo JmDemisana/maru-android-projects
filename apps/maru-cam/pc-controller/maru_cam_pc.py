@@ -327,7 +327,17 @@ HTML_PAGE = """<!doctype html>
 
 <script>
 let state = { cameras: [], receivers: [], allPrivacy: false };
-let activeStreams = new Set();
+let prevConnected = {};
+
+function scheduleImgReload(did) {
+  setTimeout(() => {
+    const img = document.getElementById('img_' + did);
+    const cam = state.cameras.find(c => c.did === did);
+    if (img && cam && !cam.privacyMode) {
+      img.src = `/cam/${did}/stream.mjpg?t=${Date.now()}`;
+    }
+  }, 1800);
+}
 
 function showToast(msg) {
   const t = document.getElementById('toast');
@@ -404,7 +414,7 @@ function renderGrid() {
             <div>Camera disconnected & paused</div>
           </div>
         ` : `
-          <img id="img_${c.did}" src="/cam/${c.did}/stream.mjpg?t=${Date.now()}" alt="${esc(c.name)}">
+          <img id="img_${c.did}" src="/cam/${c.did}/stream.mjpg?t=${Date.now()}" alt="${esc(c.name)}" onerror="scheduleImgReload('${c.did}')">
         `}
         <div class="overlay-tl">
           <span class="badge" id="fps_${c.did}">${c.privacyMode ? 'PRIVACY OFF' : (c.connected ? `LIVE · ${Math.round(c.fps)} FPS` : 'CONNECTING...')}</span>
@@ -442,6 +452,12 @@ function renderGrid() {
 
 function patchMetrics() {
   state.cameras.forEach(c => {
+    const wasConn = prevConnected[c.did];
+    prevConnected[c.did] = c.connected;
+    if (!wasConn && c.connected && !c.privacyMode) {
+      const img = document.getElementById('img_' + c.did);
+      if (img) img.src = `/cam/${c.did}/stream.mjpg?t=${Date.now()}`;
+    }
     const fpsEl = document.getElementById('fps_' + c.did);
     if (fpsEl) {
       fpsEl.textContent = c.privacyMode ? 'PRIVACY OFF' : (c.connected ? `LIVE · ${Math.round(c.fps)} FPS` : 'CONNECTING...');
