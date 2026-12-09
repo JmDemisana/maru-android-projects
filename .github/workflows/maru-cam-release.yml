@@ -1,0 +1,106 @@
+name: Maru Cam Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/maru-cam/**"
+      - ".github/workflows/maru-cam-release.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Prepare Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK" -name sdkmanager -type f | head -n 1)"
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.1.0" > /dev/null
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Resolve version
+        run: |
+          VERSION_NAME="${GITHUB_REF_NAME#maru-cam-v}"
+          if [ "$VERSION_NAME" = "main" ] || [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="1.0.0-${GITHUB_RUN_NUMBER}"
+          fi
+          echo "MARU_CAM_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "MARU_CAM_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          echo "Building Maru Cam $VERSION_NAME (code ${GITHUB_RUN_NUMBER})"
+
+      - name: Prepare signing key
+        env:
+          MARU_CAM_KEYSTORE_B64: ${{ secrets.MARU_CAM_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MARU_CAM_KEYSTORE_B64:-}" ]; then
+            echo "::error::Missing MARU_CAM_KEYSTORE_B64 repository secret."
+            exit 1
+          fi
+          mkdir -p apps/maru-cam/keystore
+          KEYSTORE=apps/maru-cam/keystore/maru-cam-release.jks
+          printf '%s' "$MARU_CAM_KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
+          cat > apps/maru-cam/keystore.properties <<'EOF'
+          storeFile=keystore/maru-cam-release.jks
+          storePassword=maru-cam-release
+          keyAlias=maru-cam
+          keyPassword=maru-cam-release
+          EOF
+
+      - name: Run unit tests and build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :apps:maru-cam:testDebugUnitTest :apps:maru-cam:assembleRelease --console=plain
+
+      - name: Verify signature
+        run: |
+          APK="apps/maru-cam/build/outputs/apk/release/maru-cam-release.apk"
+          test -f "$APK"
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f | sort | tail -n 1)
+          "$APKSIGNER" verify --print-certs "$APK"
+
+      - name: Stage APK
+        run: |
+          mkdir -p out
+          cp apps/maru-cam/build/outputs/apk/release/maru-cam-release.apk \
+             "out/maru-cam-${MARU_CAM_VERSION_NAME}.apk"
+          cp apps/maru-cam/build/outputs/apk/release/maru-cam-release.apk \
+             "out/maru-cam-latest.apk"
+          ls -lh out
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maru-cam-${{ env.MARU_CAM_VERSION_NAME }}
+          path: out/*.apk
+
+      - name: Update rolling maru-cam-latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: maru-cam-latest
+          name: Maru Cam Latest
+          make_latest: "false"
+          files: out/maru-cam-latest.apk
+          body: |
+            Rolling latest APK for Maru Cam (${{ env.MARU_CAM_VERSION_NAME }}).
+            Works on Huawei MatePad tablets (zero Google Play Services) and Android phones.
+            Includes Feed + Recordings receiver with automatic on-device motion MP4 offloading and PC-only Privacy Mode control.

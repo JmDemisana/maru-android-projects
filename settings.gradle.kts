@@ -30,9 +30,11 @@ include(":apps:nami-space")
 include(":apps:manime")
 include(":apps:nanami-movies")
 include(":apps:maru-study")
+include(":apps:maru-cam")
 
 
 // Shared libraries
 include(":libs:shared-ui")
 include(":libs:shared-utils")
 include(":libs:shared-network")
+
