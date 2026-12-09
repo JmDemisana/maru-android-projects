@@ -1,9 +1,13 @@
 package io.maru.cam
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -47,7 +51,41 @@ class MainActivity : ComponentActivity() {
             }
 
             MaruCamTheme {
-                MaruCamAppUi(controller = controller)
+                MaruCamAppUi(
+                    controller = controller,
+                    onRequestBatteryExemption = { requestBatteryOptimizationExemption() }
+                )
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as MaruCamApp).controller.setUiForeground(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as MaruCamApp).controller.refreshBatteryOptimizationState()
+    }
+
+    override fun onStop() {
+        (application as MaruCamApp).controller.setUiForeground(false)
+        super.onStop()
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
             }
         }
     }

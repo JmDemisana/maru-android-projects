@@ -20,7 +20,9 @@ data class RecordedClip(
     val peakMotionPercent: Float,
     val triggerType: String, // "MOTION" or "MANUAL"
     val sizeBytes: Long,
-    val protectedClip: Boolean
+    val protectedClip: Boolean,
+    val cameraDid: String = "",
+    val cameraName: String = ""
 )
 
 class ClipStore(private val context: Context) {
@@ -36,10 +38,19 @@ class ClipStore(private val context: Context) {
             return File(base, "MaruCam").apply { mkdirs() }
         }
 
-    fun allocateClipFiles(timestampMs: Long, triggerType: String): Triple<String, File, File> {
+    fun allocateClipFiles(
+        timestampMs: Long,
+        triggerType: String,
+        cameraDid: String = ""
+    ): Triple<String, File, File> {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMs))
         val tag = if (triggerType == "MANUAL") "manual" else "motion"
-        val id = "clip_${stamp}_${tag}_${timestampMs % 1000}"
+        val camSuffix = cameraDid.takeLast(4).lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+        val id = if (camSuffix.isNotEmpty()) {
+            "clip_${stamp}_${camSuffix}_${tag}_${timestampMs % 1000}"
+        } else {
+            "clip_${stamp}_${tag}_${timestampMs % 1000}"
+        }
         val dir = clipsDir
         return Triple(id, File(dir, "$id.mp4"), File(dir, "$id.jpg"))
     }
@@ -52,7 +63,9 @@ class ClipStore(private val context: Context) {
         durationMs: Long,
         peakMotionPercent: Float,
         triggerType: String,
-        protectedClip: Boolean = false
+        protectedClip: Boolean = false,
+        cameraDid: String = "",
+        cameraName: String = ""
     ): RecordedClip {
         val size = if (videoFile.exists()) videoFile.length() else 0L
         val meta = JSONObject().apply {
@@ -63,6 +76,8 @@ class ClipStore(private val context: Context) {
             put("triggerType", triggerType)
             put("sizeBytes", size)
             put("protected", protectedClip)
+            put("cameraDid", cameraDid)
+            put("cameraName", cameraName)
         }
         File(clipsDir, "$id.json").writeText(meta.toString())
         return RecordedClip(
@@ -74,7 +89,9 @@ class ClipStore(private val context: Context) {
             peakMotionPercent = peakMotionPercent,
             triggerType = triggerType,
             sizeBytes = size,
-            protectedClip = protectedClip
+            protectedClip = protectedClip,
+            cameraDid = cameraDid,
+            cameraName = cameraName
         )
     }
 
@@ -91,6 +108,8 @@ class ClipStore(private val context: Context) {
             var peakMotion = 0f
             var trigger = if (id.contains("_manual_")) "MANUAL" else "MOTION"
             var locked = false
+            var cameraDid = ""
+            var cameraName = ""
             if (metaFile.exists()) {
                 try {
                     val obj = JSONObject(metaFile.readText())
@@ -99,6 +118,8 @@ class ClipStore(private val context: Context) {
                     peakMotion = obj.optDouble("peakMotionPercent", 0.0).toFloat()
                     trigger = obj.optString("triggerType", trigger)
                     locked = obj.optBoolean("protected", false)
+                    cameraDid = obj.optString("cameraDid", "")
+                    cameraName = obj.optString("cameraName", "")
                 } catch (_: Exception) {
                 }
             }
@@ -111,15 +132,22 @@ class ClipStore(private val context: Context) {
                 peakMotionPercent = peakMotion,
                 triggerType = trigger,
                 sizeBytes = mp4.length(),
-                protectedClip = locked
+                protectedClip = locked,
+                cameraDid = cameraDid,
+                cameraName = cameraName
             )
         }.sortedByDescending { it.createdAtMs }
+    }
+
+    fun getClip(id: String): RecordedClip? {
+        if (!isSafeClipId(id)) return null
+        return listClips().firstOrNull { it.id == id }
     }
 
     fun totalBytes(): Long = listClips().sumOf { it.sizeBytes }
 
     fun toggleProtected(id: String): Boolean {
-        val clip = listClips().firstOrNull { it.id == id } ?: return false
+        val clip = getClip(id) ?: return false
         val next = !clip.protectedClip
         writeMetadata(
             id = clip.id,
@@ -129,28 +157,41 @@ class ClipStore(private val context: Context) {
             durationMs = clip.durationMs,
             peakMotionPercent = clip.peakMotionPercent,
             triggerType = clip.triggerType,
-            protectedClip = next
+            protectedClip = next,
+            cameraDid = clip.cameraDid,
+            cameraName = clip.cameraName
         )
         return next
     }
 
-    fun deleteClip(id: String) {
+    fun deleteClip(id: String): Boolean {
+        if (!isSafeClipId(id)) return false
         val dir = clipsDir
-        File(dir, "$id.mp4").delete()
+        val deletedMp4 = File(dir, "$id.mp4").delete()
         File(dir, "$id.jpg").delete()
         File(dir, "$id.json").delete()
+        return deletedMp4
     }
 
-    fun clearUnprotected(): Int {
+    fun deleteClips(ids: Collection<String>): Int {
+        var removed = 0
+        for (id in ids) {
+            if (deleteClip(id)) removed++
+        }
+        return removed
+    }
+
+    fun clearClips(includeProtected: Boolean = false): Int {
         var removed = 0
         for (clip in listClips()) {
-            if (!clip.protectedClip) {
-                deleteClip(clip.id)
-                removed++
+            if (includeProtected || !clip.protectedClip) {
+                if (deleteClip(clip.id)) removed++
             }
         }
         return removed
     }
+
+    fun clearUnprotected(): Int = clearClips(includeProtected = false)
 
     fun enforceStorageCap(maxBytes: Long): Int {
         if (maxBytes <= 0L) return 0
@@ -193,9 +234,10 @@ class ClipStore(private val context: Context) {
         }
     }
 
-    fun saveSnapshot(jpegBytes: ByteArray): File? {
+    fun saveSnapshot(jpegBytes: ByteArray, cameraTag: String = ""): File? {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val name = "snap_$stamp.jpg"
+        val suffix = cameraTag.replace(Regex("[^A-Za-z0-9_-]"), "").take(16)
+        val name = if (suffix.isNotEmpty()) "snap_${suffix}_$stamp.jpg" else "snap_$stamp.jpg"
         val localFile = File(snapshotsDir, name)
         return try {
             localFile.writeBytes(jpegBytes)
@@ -222,5 +264,9 @@ class ClipStore(private val context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun isSafeClipId(id: String): Boolean {
+        return id.isNotBlank() && id.length <= 96 && !id.contains('/') && !id.contains('\\') && !id.contains("..")
     }
 }

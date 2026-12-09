@@ -116,11 +116,12 @@ fun ClipPlayerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        val camPrefix = if (clip.cameraName.isNotBlank()) "${clip.cameraName.uppercase()} · " else ""
                         Text(
                             text = if (clip.triggerType == "MOTION") {
-                                "MOTION EVENT · ${String.format(Locale.US, "%.1f", clip.peakMotionPercent)}% PEAK"
+                                "${camPrefix}MOTION EVENT · ${String.format(Locale.US, "%.1f", clip.peakMotionPercent)}% PEAK"
                             } else {
-                                "MANUAL RECORDING"
+                                "${camPrefix}MANUAL RECORDING"
                             },
                             color = CamColors.Accent,
                             fontSize = 10.sp,

@@ -39,6 +39,9 @@ object PprpcProtocol {
     const val FLIP_VERTICAL = 3L
     const val FLIP_ROTATE_180 = 4L
 
+    const val RES_HD = 10L
+    const val RES_UHD = 15L
+
     const val MAX_FRAME_BYTES = 8 * 1024 * 1024
 
     data class VarintResult(val value: Long, val nextIndex: Int)
@@ -390,4 +393,5 @@ object PprpcProtocol {
 
     fun buildNightModePayload(mode: Long): ByteArray = pbFieldVarint(2, mode)
     fun buildFlipPayload(mode: Long): ByteArray = pbFieldVarint(2, mode)
+    fun buildResolutionPayload(code: Long): ByteArray = pbFieldVarint(2, code)
 }

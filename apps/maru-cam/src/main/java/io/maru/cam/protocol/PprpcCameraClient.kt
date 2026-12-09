@@ -52,6 +52,10 @@ class PprpcCameraClient(
         return sendCtrl(PprpcProtocol.CMD_FLIP_SET, PprpcProtocol.buildFlipPayload(mode))
     }
 
+    fun sendResolution(code: Long): Boolean {
+        return sendCtrl(PprpcProtocol.CMD_SETRES, PprpcProtocol.buildResolutionPayload(code))
+    }
+
     private fun sendCtrl(cmd: Long, payload: ByteArray, flag: Int = 0x0C): Boolean {
         synchronized(writeLock) {
             val out = activeOut ?: return false

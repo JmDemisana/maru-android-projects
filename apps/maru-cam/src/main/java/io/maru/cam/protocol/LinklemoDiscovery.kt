@@ -51,7 +51,7 @@ object LinklemoDiscovery {
         try {
             sock = DatagramSocket()
             sock.broadcast = true
-            sock.soTimeout = 300
+            sock.soTimeout = 250
             val rxBuf = ByteArray(65535)
 
             for (round in 0 until rounds) {
@@ -61,6 +61,9 @@ object LinklemoDiscovery {
                         sock.send(pkt)
                     } catch (_: Exception) {
                     }
+                }
+                if (round == 0) {
+                    sweepLocalSubnets(sock, ping)
                 }
                 val deadline = System.currentTimeMillis() + (timeoutMs / rounds.coerceAtLeast(1))
                 while (System.currentTimeMillis() < deadline) {
@@ -77,7 +80,6 @@ object LinklemoDiscovery {
                         // continue until deadline
                     }
                 }
-                if (found.isNotEmpty() && !directIp.isNullOrBlank()) break
             }
         } finally {
             try {
@@ -90,7 +92,7 @@ object LinklemoDiscovery {
             }
         }
 
-        return found.values.toList()
+        return found.values.sortedBy { it.ip }
     }
 
     internal fun parseDiscoveryReply(
@@ -193,5 +195,36 @@ object LinklemoDiscovery {
         } catch (_: Exception) {
         }
         return targets.toList()
+    }
+
+    private fun sweepLocalSubnets(sock: DatagramSocket, ping: ByteArray) {
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            val swept = HashSet<String>()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                for (ia in iface.interfaceAddresses) {
+                    val addr = ia.address
+                    if (addr !is Inet4Address) continue
+                    val raw = addr.address
+                    if (raw.size != 4) continue
+                    val prefix = "${raw[0].toInt() and 0xFF}.${raw[1].toInt() and 0xFF}.${raw[2].toInt() and 0xFF}"
+                    if (!swept.add(prefix)) continue
+                    val selfLast = raw[3].toInt() and 0xFF
+                    for (host in 1..254) {
+                        if (host == selfLast) continue
+                        try {
+                            val dst = InetAddress.getByAddress(
+                                byteArrayOf(raw[0], raw[1], raw[2], host.toByte())
+                            )
+                            sock.send(DatagramPacket(ping, ping.size, dst, PprpcProtocol.DEFAULT_PORT))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
     }
 }
