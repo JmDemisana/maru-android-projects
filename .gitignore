@@ -29,3 +29,7 @@ agents.md
 memory.md
 .artifacts/
 *.png
+
+# Local camera stress tools (keep local only)
+apps/maru-cam/pc-controller/camera_stress_test.py
+apps/maru-cam/pc-controller/Run-Camera-Stress-Test.bat
