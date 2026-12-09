@@ -1,40 +1,227 @@
 #!/usr/bin/env python3
 """
-Maru Cam PC Control Hub (PC-only controls for Huawei MatePad / Android Maru Cam).
+Maru Cam PC Control Hub — Multi-Camera Edition (PC-only controls).
+
 Run on Windows PC:
     py maru_cam_pc.py
 Then open http://127.0.0.1:8089/
 
-Discovers all running Maru Cam Android devices on WiFi (UDP 20191) and lets you:
-  - Toggle Privacy Mode ON/OFF on all connected tablets/phones in one click
-  - Adjust Night Vision (IR), Flip, Motion Sensitivity, Buffer, and Storage Cap
-  - Trigger Manual Recording or Snapshots
-  - View the live stream relayed from the tablet (when Privacy Mode is OFF)
+Handles ALL Linklemo cameras on WiFi simultaneously (e.g. 192.168.8.150 & 192.168.8.178):
+  - Side-by-side live view for every discovered Linklemo camera
+  - Global "ALL PRIVACY OFF / RESUME ALL" + per-camera Privacy Mode toggles
+  - Per-camera Night Vision (IR), Flip/Rotate, Custom Nicknames, and 1-Click Snapshots
+  - Auto-discovers & coordinates with Maru Cam Android tablets/phones (UDP/TCP 20191)
+    so PC and Android never fight over a camera's single TCP stream slot!
 """
 import json
+import os
 import socket
+import sys
 import threading
 import time
 import urllib.request
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-CONTROL_PORT = 20191
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import pprpc_client as P
+
+ANDROID_PORT = 20191
 DISCOVERY_MAGIC = b"MARUCAM_WHOIS"
 HTTP_HOST = "127.0.0.1"
-HTTP_PORT = 8089
+HTTP_PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8089
+
+CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "MaruCam"
+CONFIG_FILE = CONFIG_DIR / "pc_hub_config.json"
+SNAPSHOT_DIR = Path.home() / "Pictures" / "MaruCam"
 
 
-def discover_receivers(timeout=1.6):
+class HubState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cameras = {}       # did -> CameraStreamWorker
+        self.receivers = {}     # android_ip -> dict
+        self.config = self._load_config()
+
+    def _load_config(self):
+        try:
+            if CONFIG_FILE.exists():
+                return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        return {"names": {}, "privacy": {}}
+
+    def _save_config(self):
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            CONFIG_FILE.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def friendly_name(self, did: str, index: int) -> str:
+        return self.config.setdefault("names", {}).get(did) or f"Camera {index}"
+
+    def set_name(self, did: str, name: str):
+        with self.lock:
+            self.config.setdefault("names", {})[did] = name.strip()
+            self._save_config()
+
+    def scan_all(self):
+        cams = P.discover_cameras(timeout=2.4)
+        rx = discover_android_receivers(timeout=1.4)
+        with self.lock:
+            for c in cams:
+                did = c["did"]
+                if did in self.cameras:
+                    self.cameras[did].update_info(c["ip"], c["secret"], c["fw"])
+                else:
+                    w = P.CameraStreamWorker(
+                        did=did, ip=c["ip"], secret=c["secret"], fw=c["fw"], port=c["port"]
+                    )
+                    saved_priv = bool(self.config.setdefault("privacy", {}).get(did, False))
+                    if saved_priv:
+                        w.set_privacy(True)
+                    self.cameras[did] = w
+            self.receivers = {r["ip"]: r for r in rx}
+        return self.snapshot_status()
+
+    def receiver_for_camera(self, did: str, ip: str):
+        """Return an online Android receiver IP if it is already streaming this camera."""
+        for r_ip, info in list(self.receivers.items()):
+            if info.get("privacyMode"):
+                continue
+            if info.get("cameraDid") == did or info.get("cameraIp") == ip:
+                if info.get("connectionState") == "STREAMING":
+                    return r_ip
+        return None
+
+    def set_camera_privacy(self, did: str, enabled: bool):
+        with self.lock:
+            self.config.setdefault("privacy", {})[did] = bool(enabled)
+            self._save_config()
+            w = self.cameras.get(did)
+            cam_ip = w.ip if w else ""
+        if w:
+            w.set_privacy(bool(enabled))
+        # Forward privacy toggle to any Android receiver watching this camera
+        for r_ip, info in list(self.receivers.items()):
+            if info.get("cameraDid") == did or info.get("cameraIp") == cam_ip or not info.get("cameraDid"):
+                try:
+                    updated = proxy_android_json(r_ip, "POST", "/api/privacy", {"enabled": bool(enabled)})
+                    updated["ip"] = r_ip
+                    with self.lock:
+                        self.receivers[r_ip] = updated
+                except Exception:
+                    pass
+
+    def set_all_privacy(self, enabled: bool):
+        with self.lock:
+            dids = list(self.cameras.keys())
+            r_ips = list(self.receivers.keys())
+            for did in dids:
+                self.config.setdefault("privacy", {})[did] = bool(enabled)
+                self.cameras[did].set_privacy(bool(enabled))
+            self._save_config()
+        for r_ip in r_ips:
+            try:
+                updated = proxy_android_json(r_ip, "POST", "/api/privacy", {"enabled": bool(enabled)})
+                updated["ip"] = r_ip
+                with self.lock:
+                    self.receivers[r_ip] = updated
+            except Exception:
+                pass
+
+    def send_camera_control(self, did: str, payload: dict):
+        with self.lock:
+            w = self.cameras.get(did)
+            cam_ip = w.ip if w else ""
+        # Prefer sending via active Android receiver if one holds the camera slot
+        r_ip = self.receiver_for_camera(did, cam_ip)
+        if r_ip:
+            try:
+                updated = proxy_android_json(r_ip, "POST", "/api/control", payload)
+                updated["ip"] = r_ip
+                with self.lock:
+                    self.receivers[r_ip] = updated
+                if w:
+                    if "nightMode" in payload:
+                        w.night_mode = int(payload["nightMode"])
+                    if "flipMode" in payload:
+                        w.flip_mode = int(payload["flipMode"])
+                return True
+            except Exception:
+                pass
+        if w:
+            if "nightMode" in payload:
+                w.send_control(P.CMD_NIGHT_SET, int(payload["nightMode"]))
+            if "flipMode" in payload:
+                w.send_control(P.CMD_FLIP_SET, int(payload["flipMode"]))
+            return True
+        return False
+
+    def save_snapshot(self, did: str):
+        with self.lock:
+            w = self.cameras.get(did)
+        if not w or not w.jpeg:
+            return None
+        SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = SNAPSHOT_DIR / f"marucam_{did[-6:]}_{stamp}.jpg"
+        out.write_bytes(w.jpeg)
+        return str(out)
+
+    def refresh_android_receivers(self):
+        for r_ip in list(self.receivers.keys()):
+            try:
+                st = proxy_android_json(r_ip, "GET", "/api/status", timeout=2.0)
+                st["ip"] = r_ip
+                with self.lock:
+                    self.receivers[r_ip] = st
+            except Exception:
+                pass
+
+    def snapshot_status(self):
+        with self.lock:
+            ordered = sorted(self.cameras.values(), key=lambda c: c.ip)
+            cam_list = []
+            for idx, w in enumerate(ordered, start=1):
+                relay_ip = self.receiver_for_camera(w.did, w.ip)
+                cam_list.append({
+                    "did": w.did,
+                    "name": self.friendly_name(w.did, idx),
+                    "ip": w.ip,
+                    "fw": w.fw,
+                    "privacyMode": w.privacy_mode,
+                    "connected": bool(relay_ip) or w.connected,
+                    "viaAndroid": relay_ip,
+                    "fps": round(w.fps, 1),
+                    "battery": w.battery,
+                    "nightMode": w.night_mode,
+                    "flipMode": w.flip_mode,
+                    "error": w.error,
+                })
+            rx_list = list(self.receivers.values())
+        all_priv = bool(cam_list) and all(c["privacyMode"] for c in cam_list)
+        return {
+            "cameras": cam_list,
+            "receivers": rx_list,
+            "allPrivacy": all_priv,
+        }
+
+
+def discover_android_receivers(timeout: float = 1.4):
     found = {}
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.settimeout(0.35)
+    s.settimeout(0.3)
     try:
         for _ in range(2):
             for dst in ("255.255.255.255", "192.168.8.255"):
                 try:
-                    s.sendto(DISCOVERY_MAGIC, (dst, CONTROL_PORT))
+                    s.sendto(DISCOVERY_MAGIC, (dst, ANDROID_PORT))
                 except OSError:
                     pass
             end = time.time() + (timeout / 2.0)
@@ -43,8 +230,14 @@ def discover_receivers(timeout=1.6):
                     data, addr = s.recvfrom(4096)
                     info = json.loads(data.decode("utf-8", "ignore"))
                     if info.get("app") == "maru-cam":
-                        info["ip"] = addr[0]
-                        found[addr[0]] = info
+                        ip = addr[0]
+                        try:
+                            full = proxy_android_json(ip, "GET", "/api/status", timeout=1.5)
+                            full["ip"] = ip
+                            found[ip] = full
+                        except Exception:
+                            info["ip"] = ip
+                            found[ip] = info
                 except socket.timeout:
                     continue
                 except Exception:
@@ -54,14 +247,16 @@ def discover_receivers(timeout=1.6):
     return list(found.values())
 
 
-def proxy_json(ip, method, path, payload=None, timeout=3.0):
-    url = f"http://{ip}:{CONTROL_PORT}{path}"
+def proxy_android_json(ip: str, method: str, path: str, payload=None, timeout: float = 3.0):
+    url = f"http://{ip}:{ANDROID_PORT}{path}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "ignore"))
 
+
+HUB = HubState()
 
 HTML_PAGE = """<!doctype html>
 <html lang="en">
@@ -72,287 +267,287 @@ HTML_PAGE = """<!doctype html>
 <style>
   :root {
     --bg: #0a0c10; --card: #131720; --elev: #1c2331; --border: #283244;
-    --accent: #38bdf8; --red: #ef4444; --amber: #f59e0b; --text: #f1f5f9; --muted: #94a3b8;
+    --accent: #38bdf8; --accent-soft: #123045; --red: #ef4444; --red-soft: #3a1418;
+    --amber: #f59e0b; --text: #f1f5f9; --muted: #94a3b8;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; grid-template-columns: 1.35fr 1fr; }
-  @media (max-width: 860px) { .wrap { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
-  .header { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  .title { font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
-  .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--elev); color: var(--muted); }
-  .pill.live { background: #103247; color: var(--accent); }
-  .pill.priv { background: #3a1418; color: #fca5a5; }
-  .feed-box { width: 100%; aspect-ratio: 4/3; background: #000; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; position: relative; }
-  .feed-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .btn { border: 1px solid var(--border); background: var(--elev); color: var(--text); padding: 10px 14px; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 13px; }
-  .btn:hover { border-color: var(--accent); }
-  .btn.primary { background: var(--accent); color: #04131e; border-color: var(--accent); }
-  .btn.danger { background: var(--red); color: #fff; border-color: var(--red); }
-  .btn.active { background: #143146; border-color: var(--accent); color: #e0f2fe; }
+  .container { max-width: 1380px; margin: 0 auto; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+  .topbar { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 700; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--elev); color: var(--muted); font-weight: 600; }
+  .pill.live { background: var(--accent-soft); color: var(--accent); }
+  .pill.priv { background: var(--red-soft); color: #fca5a5; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); }
+  @media (max-width: 540px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .card.priv { border-color: #7f1d1d; }
+  .cam-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .cam-title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; }
+  .viewport { width: 100%; aspect-ratio: 4/3; background: #000; border-radius: 12px; overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center; }
+  .viewport img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .priv-cover { text-align: center; padding: 24px; color: var(--muted); }
+  .priv-cover h3 { margin: 0 0 6px; color: var(--text); font-size: 17px; }
+  .overlay-tl { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; }
+  .overlay-tr { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
+  .badge { background: rgba(10,12,16,0.82); color: var(--text); font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .col { display: flex; flex-direction: column; gap: 12px; }
-  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
-  input[type=range] { width: 100%; accent-color: var(--accent); }
-  input[type=text], select { width: 100%; background: var(--elev); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
-  .privacy-banner { padding: 16px; border-radius: 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .privacy-banner.on { background: #3a1418; border: 1px solid var(--red); }
-  .privacy-banner.off { background: #102a3b; border: 1px solid var(--accent); }
+  .btn { border: 1px solid var(--border); background: var(--elev); color: var(--text); padding: 8px 12px; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 12px; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.active { background: var(--accent-soft); border-color: var(--accent); color: #e0f2fe; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #04131e; }
+  .btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
+  .btn.sm { padding: 6px 10px; font-size: 11px; }
+  .ctrl-group { display: flex; flex-direction: column; gap: 6px; }
+  .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .toast { position: fixed; bottom: 18px; right: 18px; background: var(--elev); border: 1px solid var(--accent); color: var(--text); padding: 10px 16px; border-radius: 12px; font-size: 13px; display: none; z-index: 99; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="header card">
-    <div class="title">
+<div class="container">
+  <div class="topbar">
+    <div class="brand">
       <span>Maru Cam · PC Control Hub</span>
-      <span id="statusPill" class="pill">Searching tablet...</span>
+      <span id="camCountPill" class="pill">Scanning...</span>
     </div>
     <div class="row">
-      <select id="deviceSelect" style="width:auto;min-width:210px"></select>
-      <button class="btn" onclick="scanDevices()">Scan WiFi</button>
+      <button class="btn" onclick="rescan()">Scan WiFi</button>
+      <button id="allPrivBtn" class="btn danger" onclick="toggleAllPrivacy()">Turn OFF All (Privacy)</button>
     </div>
   </div>
 
-  <div class="col">
-    <div class="card">
-      <div class="feed-box" id="feedBox">
-        <div id="feedPlaceholder" style="color:#94a3b8;text-align:center;padding:24px">Waiting for Android receiver...</div>
-        <img id="feedImg" style="display:none" alt="Live Feed">
-      </div>
-      <div class="row" style="margin-top:12px;justify-content:space-between">
-        <span id="metaLine" style="font-size:12px;color:#94a3b8">No device connected</span>
-        <div class="row">
-          <button class="btn" onclick="postAction('/api/manual-record')">Record / Stop</button>
-          <button class="btn" onclick="postAction('/api/snapshot')">Snapshot</button>
-        </div>
-      </div>
-    </div>
-  </div>
+  <div id="camGrid" class="grid"></div>
 
-  <div class="col">
-    <div id="privacyCard" class="privacy-banner off">
-      <div>
-        <div id="privacyTitle" style="font-weight:700;font-size:16px">Camera Active</div>
-        <div id="privacySub" style="font-size:12px;color:#cbd5e1">Tablet is offloading motion recordings</div>
-      </div>
-      <button id="privacyBtn" class="btn danger" onclick="togglePrivacy()">Turn OFF (Privacy)</button>
-    </div>
-
-    <div class="card col">
-      <div style="font-weight:600">Camera Hardware</div>
-      <div>
-        <label>Night Vision (IR)</label>
-        <div class="row" id="nightRow">
-          <button class="btn" data-val="3" onclick="setControl({nightMode:3})">Auto</button>
-          <button class="btn" data-val="1" onclick="setControl({nightMode:1})">On</button>
-          <button class="btn" data-val="2" onclick="setControl({nightMode:2})">Off</button>
-        </div>
-      </div>
-      <div>
-        <label>Orientation / Flip</label>
-        <div class="row" id="flipRow">
-          <button class="btn" data-val="1" onclick="setControl({flipMode:1})">Normal</button>
-          <button class="btn" data-val="2" onclick="setControl({flipMode:2})">Mirror</button>
-          <button class="btn" data-val="3" onclick="setControl({flipMode:3})">Flip V</button>
-          <button class="btn" data-val="4" onclick="setControl({flipMode:4})">180°</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="card col">
-      <div style="font-weight:600">Motion Offload Tuning</div>
-      <div class="row">
-        <button class="btn" onclick="setControl({motionThresholdPercent:1.0,pixelDelta:20})">High</button>
-        <button class="btn" onclick="setControl({motionThresholdPercent:2.2,pixelDelta:26})">Medium</button>
-        <button class="btn" onclick="setControl({motionThresholdPercent:5.0,pixelDelta:34})">Low</button>
-      </div>
-      <div>
-        <label>Trigger Threshold: <span id="thrLbl">2.2%</span></label>
-        <input id="thrRange" type="range" min="0.5" max="15" step="0.1" value="2.2" onchange="setControl({motionThresholdPercent:parseFloat(this.value)})">
-      </div>
-      <div>
-        <label>Pre-Motion Buffer: <span id="preLbl">3s</span></label>
-        <input id="preRange" type="range" min="0" max="6" step="1" value="3" onchange="setControl({preBufferSeconds:parseInt(this.value)})">
-      </div>
-      <div>
-        <label>Post-Motion Tail: <span id="postLbl">8s</span></label>
-        <input id="postRange" type="range" min="3" max="30" step="1" value="8" onchange="setControl({postMotionSeconds:parseInt(this.value)})">
-      </div>
-      <div>
-        <label>Tablet Storage Cap</label>
-        <div class="row" id="capRow">
-          <button class="btn" data-val="2048" onclick="setControl({storageCapMb:2048})">2 GB</button>
-          <button class="btn" data-val="5120" onclick="setControl({storageCapMb:5120})">5 GB</button>
-          <button class="btn" data-val="10240" onclick="setControl({storageCapMb:10240})">10 GB</button>
-          <button class="btn" data-val="0" onclick="setControl({storageCapMb:0})">Unlimited</button>
-        </div>
-      </div>
-    </div>
+  <div id="rxSection" class="card" style="display:none">
+    <div style="font-weight:700;font-size:15px">Connected Android Offload Receivers (MatePad / Phones)</div>
+    <div id="rxList" class="row" style="gap:12px"></div>
   </div>
 </div>
+<div id="toast" class="toast"></div>
 
 <script>
-let devices = [];
-let currentIp = "";
-let currentStatus = null;
+let state = { cameras: [], receivers: [], allPrivacy: false };
+let activeStreams = new Set();
 
-async function scanDevices() {
-  const res = await fetch('/pc/devices');
-  devices = await res.json();
-  const sel = document.getElementById('deviceSelect');
-  sel.innerHTML = '';
-  if (!devices.length) {
-    sel.innerHTML = '<option value="">No Maru Cam Android device found</option>';
-    currentIp = '';
-    updateUi(null);
-    return;
-  }
-  devices.forEach(d => {
-    const opt = document.createElement('option');
-    opt.value = d.ip;
-    opt.textContent = `${d.device || 'Android'} (${d.ip})`;
-    sel.appendChild(opt);
-  });
-  if (!currentIp || !devices.some(d => d.ip === currentIp)) currentIp = devices[0].ip;
-  sel.value = currentIp;
-  sel.onchange = () => { currentIp = sel.value; refreshStatus(true); };
-  refreshStatus(true);
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { t.style.display = 'none'; }, 2800);
 }
 
-async function refreshStatus(resetStream = false) {
-  if (!currentIp) return;
-  try {
-    const r = await fetch(`/pc/status?ip=${encodeURIComponent(currentIp)}`);
-    if (!r.ok) return;
-    const st = await r.json();
-    currentStatus = st;
-    updateUi(st, resetStream);
-  } catch (e) {}
-}
-
-function updateUi(st, resetStream = false) {
-  const pill = document.getElementById('statusPill');
-  const feedImg = document.getElementById('feedImg');
-  const ph = document.getElementById('feedPlaceholder');
-  const pCard = document.getElementById('privacyCard');
-  const pTitle = document.getElementById('privacyTitle');
-  const pSub = document.getElementById('privacySub');
-  const pBtn = document.getElementById('privacyBtn');
-
-  if (!st) {
-    pill.textContent = 'No tablet online';
-    pill.className = 'pill';
-    feedImg.style.display = 'none';
-    feedImg.src = '';
-    ph.style.display = 'block';
-    ph.textContent = 'Open Maru Cam on your Huawei MatePad or phone on this WiFi, then click Scan WiFi.';
-    return;
-  }
-
-  if (st.privacyMode) {
-    pill.textContent = 'PRIVACY MODE ON';
-    pill.className = 'pill priv';
-    pCard.className = 'privacy-banner on';
-    pTitle.textContent = 'Privacy Mode ON (Camera Off)';
-    pSub.textContent = 'Feed disconnected & recording paused';
-    pBtn.textContent = 'Resume Camera';
-    pBtn.className = 'btn primary';
-    feedImg.style.display = 'none';
-    feedImg.src = '';
-    ph.style.display = 'block';
-    ph.textContent = 'Privacy Mode is ON. Click "Resume Camera" when you leave.';
+async function fetchStatus(forceRebuild = false) {
+  const r = await fetch('/api/status');
+  const next = await r.json();
+  const prevKeys = state.cameras.map(c => c.did + ':' + c.privacyMode).join('|');
+  const nextKeys = next.cameras.map(c => c.did + ':' + c.privacyMode).join('|');
+  state = next;
+  renderTopbar();
+  if (forceRebuild || prevKeys !== nextKeys) {
+    renderGrid();
   } else {
-    pill.textContent = `${st.connectionState} · ${Math.round(st.fps || 0)} FPS`;
-    pill.className = 'pill live';
-    pCard.className = 'privacy-banner off';
-    pTitle.textContent = 'Camera Active';
-    pSub.textContent = st.isRecording ? `Recording (${st.recordingDurationSec}s)...` : 'Monitoring & offloading motion clips';
-    pBtn.textContent = 'Turn OFF (Privacy)';
-    pBtn.className = 'btn danger';
-    ph.style.display = 'none';
-    feedImg.style.display = 'block';
-    const targetSrc = `/pc/stream?ip=${encodeURIComponent(currentIp)}`;
-    if (resetStream || !feedImg.src.includes(targetSrc)) {
-      feedImg.src = `${targetSrc}&t=${Date.now()}`;
+    patchMetrics();
+  }
+  renderReceivers();
+}
+
+async function rescan() {
+  showToast('Scanning WiFi for Linklemo cameras & Android receivers...');
+  const r = await fetch('/api/scan', { method: 'POST' });
+  state = await r.json();
+  renderTopbar();
+  renderGrid();
+  renderReceivers();
+  showToast(`Found ${state.cameras.length} camera(s), ${state.receivers.length} receiver(s)`);
+}
+
+function renderTopbar() {
+  const pill = document.getElementById('camCountPill');
+  const btn = document.getElementById('allPrivBtn');
+  pill.textContent = `${state.cameras.length} Camera(s) · ${state.receivers.length} Android`;
+  pill.className = state.allPrivacy ? 'pill priv' : 'pill live';
+  if (state.allPrivacy) {
+    btn.textContent = 'Resume All Cameras';
+    btn.className = 'btn primary';
+  } else {
+    btn.textContent = 'Turn OFF All (Privacy)';
+    btn.className = 'btn danger';
+  }
+}
+
+function renderGrid() {
+  const grid = document.getElementById('camGrid');
+  if (!state.cameras.length) {
+    grid.innerHTML = '<div class="card"><div class="priv-cover"><h3>No cameras found yet</h3>Click "Scan WiFi" to discover Linklemo cameras on your network.</div></div>';
+    return;
+  }
+  grid.innerHTML = state.cameras.map(c => `
+    <div class="card ${c.privacyMode ? 'priv' : ''}" id="card_${c.did}">
+      <div class="cam-head">
+        <div class="cam-title">
+          <span id="name_${c.did}">${esc(c.name)}</span>
+          <button class="btn sm" onclick="renameCam('${c.did}', '${esc(c.name)}')">Rename</button>
+        </div>
+        <div class="row">
+          <a class="btn sm" href="/cam/${c.did}/stream.mjpg" target="_blank">Raw Feed</a>
+          <button class="btn sm ${c.privacyMode ? 'primary' : 'danger'}" onclick="toggleCamPrivacy('${c.did}', ${!c.privacyMode})">
+            ${c.privacyMode ? 'Resume' : 'Privacy OFF'}
+          </button>
+        </div>
+      </div>
+
+      <div class="viewport">
+        ${c.privacyMode ? `
+          <div class="priv-cover">
+            <h3>Privacy Mode ON</h3>
+            <div>Camera disconnected & paused</div>
+          </div>
+        ` : `
+          <img id="img_${c.did}" src="/cam/${c.did}/stream.mjpg?t=${Date.now()}" alt="${esc(c.name)}">
+        `}
+        <div class="overlay-tl">
+          <span class="badge" id="fps_${c.did}">${c.privacyMode ? 'PRIVACY OFF' : (c.connected ? `LIVE · ${Math.round(c.fps)} FPS` : 'CONNECTING...')}</span>
+          ${c.viaAndroid ? `<span class="badge">Via Android (${c.viaAndroid})</span>` : ''}
+        </div>
+        <div class="overlay-tr">
+          <span class="badge">${c.ip}</span>
+          ${c.battery != null ? `<span class="badge" id="bat_${c.did}">BAT ${c.battery}%</span>` : `<span class="badge" id="bat_${c.did}" style="display:none"></span>`}
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:space-between">
+        <div class="ctrl-group">
+          <span class="lbl">Night Vision (IR)</span>
+          <div class="row">
+            ${[3,1,2].map((v,i) => `<button class="btn sm ${c.nightMode===v?'active':''}" onclick="camCtrl('${c.did}', {nightMode:${v}})">${['Auto','On','Off'][i]}</button>`).join('')}
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <span class="lbl">Flip / Rotate</span>
+          <div class="row">
+            ${[1,2,3,4].map((v,i) => `<button class="btn sm ${c.flipMode===v?'active':''}" onclick="camCtrl('${c.did}', {flipMode:${v}})">${['Normal','Mirror','Flip V','180°'][i]}</button>`).join('')}
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <span class="lbl">Capture</span>
+          <div class="row">
+            <button class="btn sm" onclick="snapCam('${c.did}')">Snapshot</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `).join('');
+}
+
+function patchMetrics() {
+  state.cameras.forEach(c => {
+    const fpsEl = document.getElementById('fps_' + c.did);
+    if (fpsEl) {
+      fpsEl.textContent = c.privacyMode ? 'PRIVACY OFF' : (c.connected ? `LIVE · ${Math.round(c.fps)} FPS` : 'CONNECTING...');
     }
-  }
-
-  const mb = ((st.totalStorageBytes || 0) / (1024 * 1024)).toFixed(1);
-  document.getElementById('metaLine').textContent =
-    `Camera ${st.cameraIp || '?'} · Clips today: ${st.clipsToday || 0} · Stored: ${mb} MB` +
-    (st.batteryPercent != null ? ` · Bat ${st.batteryPercent}%` : '');
-
-  const cfg = st.settings || {};
-  if (cfg.motionThresholdPercent != null) {
-    document.getElementById('thrRange').value = cfg.motionThresholdPercent;
-    document.getElementById('thrLbl').textContent = `${cfg.motionThresholdPercent.toFixed(1)}%`;
-  }
-  if (cfg.preBufferSeconds != null) {
-    document.getElementById('preRange').value = cfg.preBufferSeconds;
-    document.getElementById('preLbl').textContent = `${cfg.preBufferSeconds}s`;
-  }
-  if (cfg.postMotionSeconds != null) {
-    document.getElementById('postRange').value = cfg.postMotionSeconds;
-    document.getElementById('postLbl').textContent = `${cfg.postMotionSeconds}s`;
-  }
-  highlightRow('nightRow', cfg.nightMode);
-  highlightRow('flipRow', cfg.flipMode);
-  highlightRow('capRow', cfg.storageCapMb);
-}
-
-function highlightRow(id, val) {
-  document.querySelectorAll(`#${id} button`).forEach(b => {
-    b.classList.toggle('active', String(b.dataset.val) === String(val));
+    const batEl = document.getElementById('bat_' + c.did);
+    if (batEl && c.battery != null) {
+      batEl.style.display = 'inline-block';
+      batEl.textContent = `BAT ${c.battery}%`;
+    }
   });
 }
 
-async function togglePrivacy() {
-  if (!devices.length && !currentIp) return;
-  const next = !(currentStatus && currentStatus.privacyMode);
-  const targets = devices.length ? devices.map(d => d.ip) : [currentIp];
-  let latest = null;
-  for (const ip of targets) {
-    try {
-      const r = await fetch(`/pc/privacy?ip=${encodeURIComponent(ip)}`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({enabled: next})
-      });
-      if (r.ok && ip === currentIp) latest = await r.json();
-    } catch (e) {}
+function renderReceivers() {
+  const sec = document.getElementById('rxSection');
+  const list = document.getElementById('rxList');
+  if (!state.receivers.length) {
+    sec.style.display = 'none';
+    return;
   }
-  if (latest) {
-    currentStatus = latest;
-    updateUi(currentStatus, true);
-  } else {
-    refreshStatus(true);
-  }
+  sec.style.display = 'flex';
+  list.innerHTML = state.receivers.map(r => {
+    const mb = ((r.totalStorageBytes || 0) / (1024*1024)).toFixed(1);
+    return `
+      <div class="card" style="min-width:290px;flex:1;background:var(--elev)">
+        <div class="cam-head">
+          <strong>${esc(r.device || 'Android')} (${r.ip})</strong>
+          <span class="pill ${r.privacyMode ? 'priv' : 'live'}">${r.privacyMode ? 'PRIVACY OFF' : (r.connectionState || 'ONLINE')}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted)">
+          Watching: ${r.cameraIp || 'auto'} · Clips today: ${r.clipsToday || 0} · Vault: ${mb} MB
+        </div>
+        <div class="row">
+          <button class="btn sm ${r.privacyMode ? 'primary' : 'danger'}" onclick="rxPrivacy('${r.ip}', ${!r.privacyMode})">
+            ${r.privacyMode ? 'Resume Receiver' : 'Pause Receiver'}
+          </button>
+          <button class="btn sm" onclick="rxControl('${r.ip}', {motionThresholdPercent:1.0,pixelDelta:20})">Sens: High</button>
+          <button class="btn sm" onclick="rxControl('${r.ip}', {motionThresholdPercent:2.2,pixelDelta:26})">Med</button>
+          <button class="btn sm" onclick="rxControl('${r.ip}', {motionThresholdPercent:5.0,pixelDelta:34})">Low</button>
+        </div>
+      </div>
+    `;
+  }).join('');
 }
 
-async function setControl(body) {
-  if (!currentIp) return;
-  const r = await fetch(`/pc/control?ip=${encodeURIComponent(currentIp)}`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body)
+function esc(s) { return String(s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+async function toggleAllPrivacy() {
+  const next = !state.allPrivacy;
+  const r = await fetch('/api/privacy/all', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({enabled: next})
   });
-  if (r.ok) {
-    currentStatus = await r.json();
-    updateUi(currentStatus);
-  }
+  state = await r.json();
+  renderTopbar(); renderGrid(); renderReceivers();
+  showToast(next ? 'All cameras turned OFF (Privacy Mode)' : 'Resumed all cameras');
 }
 
-async function postAction(endpoint) {
-  if (!currentIp) return;
-  await fetch(`/pc/forward?ip=${encodeURIComponent(currentIp)}&path=${encodeURIComponent(endpoint)}`, {
-    method: 'POST'
+async function toggleCamPrivacy(did, enabled) {
+  const r = await fetch(`/api/camera/${did}/privacy`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({enabled})
   });
-  refreshStatus();
+  state = await r.json();
+  renderTopbar(); renderGrid(); renderReceivers();
 }
 
-scanDevices();
-setInterval(() => refreshStatus(false), 2500);
+async function camCtrl(did, payload) {
+  const r = await fetch(`/api/camera/${did}/control`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  state = await r.json();
+  renderGrid();
+  showToast('Applied camera setting');
+}
+
+async function snapCam(did) {
+  const r = await fetch(`/api/camera/${did}/snapshot`, { method: 'POST' });
+  const d = await r.json();
+  showToast(d.path ? `Saved snapshot: ${d.path}` : 'No frame available yet');
+}
+
+async function renameCam(did, current) {
+  const name = prompt('Camera name:', current);
+  if (!name || !name.trim()) return;
+  const r = await fetch(`/api/camera/${did}/rename`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({name: name.trim()})
+  });
+  state = await r.json();
+  renderGrid();
+}
+
+async function rxPrivacy(ip, enabled) {
+  await fetch(`/api/receiver/${ip}/privacy`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({enabled})
+  });
+  fetchStatus(true);
+}
+
+async function rxControl(ip, payload) {
+  await fetch(`/api/receiver/${ip}/control`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  showToast('Updated receiver sensitivity');
+  fetchStatus(false);
+}
+
+fetchStatus(true);
+setInterval(() => fetchStatus(false), 3000);
 </script>
 </body>
 </html>
@@ -363,17 +558,6 @@ class PcHubHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _query(self):
-        if "?" not in self.path:
-            return self.path, {}
-        p, q = self.path.split("?", 1)
-        params = {}
-        for item in q.split("&"):
-            if "=" in item:
-                k, v = item.split("=", 1)
-                params[k] = urllib.request.unquote(v)
-        return p, params
-
     def _send_json(self, code, obj):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
@@ -382,8 +566,13 @@ class PcHubHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_json(self):
+        ln = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(ln) if ln > 0 else b""
+        return json.loads(raw.decode("utf-8", "ignore")) if raw else {}
+
     def do_GET(self):
-        path, q = self._query()
+        path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             body = HTML_PAGE.encode("utf-8")
             self.send_response(200)
@@ -393,74 +582,143 @@ class PcHubHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        if path == "/pc/devices":
-            self._send_json(200, discover_receivers())
+        if path == "/api/status":
+            HUB.refresh_android_receivers()
+            self._send_json(200, HUB.snapshot_status())
             return
 
-        if path == "/pc/status":
-            ip = q.get("ip", "")
-            if not ip:
-                self._send_json(400, {"error": "missing ip"})
+        if path.startswith("/cam/") and path.endswith("/stream.mjpg"):
+            did = path[len("/cam/") : -len("/stream.mjpg")]
+            with HUB.lock:
+                w = HUB.cameras.get(did)
+            if not w:
+                self.send_error(404)
                 return
-            try:
-                self._send_json(200, proxy_json(ip, "GET", "/api/status"))
-            except Exception as e:
-                self._send_json(502, {"error": str(e)})
-            return
+            if w.privacy_mode:
+                self.send_error(423, "Privacy Mode Active")
+                return
 
-        if path == "/pc/stream":
-            ip = q.get("ip", "")
-            if not ip:
-                self.send_error(400)
-                return
+            # If an Android receiver is already streaming this camera, relay from it to share the socket
+            relay_ip = HUB.receiver_for_camera(w.did, w.ip)
+            if relay_ip:
+                try:
+                    req = urllib.request.Request(f"http://{relay_ip}:{ANDROID_PORT}/stream.mjpg")
+                    with urllib.request.urlopen(req, timeout=6) as up:
+                        self.send_response(200)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                        self.end_headers()
+                        while not w.privacy_mode:
+                            chunk = up.read(16384)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    return
+                except Exception:
+                    pass
+
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.end_headers()
+            w.acquire()
+            last_seq = 0
             try:
-                req = urllib.request.Request(f"http://{ip}:{CONTROL_PORT}/stream.mjpg")
-                with urllib.request.urlopen(req, timeout=8) as upstream:
-                    self.send_response(200)
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Type", upstream.headers.get("Content-Type", "multipart/x-mixed-replace; boundary=frame"))
-                    self.end_headers()
-                    while True:
-                        chunk = upstream.read(16384)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        self.wfile.flush()
-            except Exception:
+                while not w.privacy_mode and not w.stop_flag:
+                    jpg, last_seq = w.wait_next(last_seq, timeout=4.0)
+                    if not jpg:
+                        continue
+                    hdr = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpg)).encode() + b"\r\n\r\n"
+                    )
+                    self.wfile.write(hdr + jpg + b"\r\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
+            finally:
+                w.release()
             return
 
         self.send_error(404)
 
     def do_POST(self):
-        path, q = self._query()
-        ip = q.get("ip", "")
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        raw = self.rfile.read(length) if length > 0 else b""
-        payload = json.loads(raw.decode("utf-8", "ignore")) if raw else {}
+        path = self.path.split("?", 1)[0]
+        payload = self._read_json()
 
-        try:
-            if path == "/pc/privacy":
-                self._send_json(200, proxy_json(ip, "POST", "/api/privacy", payload))
-            elif path == "/pc/control":
-                self._send_json(200, proxy_json(ip, "POST", "/api/control", payload))
-            elif path == "/pc/forward":
-                target = q.get("path", "/api/status")
-                self._send_json(200, proxy_json(ip, "POST", target, payload))
-            else:
-                self._send_json(404, {"error": "not_found"})
-        except Exception as e:
-            self._send_json(502, {"error": str(e)})
+        if path == "/api/scan":
+            self._send_json(200, HUB.scan_all())
+            return
+
+        if path == "/api/privacy/all":
+            HUB.set_all_privacy(bool(payload.get("enabled", True)))
+            self._send_json(200, HUB.snapshot_status())
+            return
+
+        if path.startswith("/api/camera/"):
+            rest = path[len("/api/camera/") :].split("/")
+            if len(rest) == 2:
+                did, action = rest
+                if action == "privacy":
+                    HUB.set_camera_privacy(did, bool(payload.get("enabled", True)))
+                    self._send_json(200, HUB.snapshot_status())
+                    return
+                if action == "control":
+                    HUB.send_camera_control(did, payload)
+                    self._send_json(200, HUB.snapshot_status())
+                    return
+                if action == "rename":
+                    HUB.set_name(did, str(payload.get("name", "")))
+                    self._send_json(200, HUB.snapshot_status())
+                    return
+                if action == "snapshot":
+                    out = HUB.save_snapshot(did)
+                    self._send_json(200, {"path": out})
+                    return
+
+        if path.startswith("/api/receiver/"):
+            rest = path[len("/api/receiver/") :].split("/")
+            if len(rest) == 2:
+                r_ip, action = rest
+                try:
+                    if action == "privacy":
+                        res = proxy_android_json(r_ip, "POST", "/api/privacy", payload)
+                    elif action == "control":
+                        res = proxy_android_json(r_ip, "POST", "/api/control", payload)
+                    else:
+                        self._send_json(404, {"error": "unknown"})
+                        return
+                    res["ip"] = r_ip
+                    with HUB.lock:
+                        HUB.receivers[r_ip] = res
+                    self._send_json(200, HUB.snapshot_status())
+                except Exception as e:
+                    self._send_json(502, {"error": str(e)})
+                return
+
+        self._send_json(404, {"error": "not_found"})
 
 
 def main():
+    print("[Maru Cam PC Hub] Discovering Linklemo cameras & Android receivers on WiFi...", flush=True)
+    st = HUB.scan_all()
+    print(
+        f"[Maru Cam PC Hub] Found {len(st['cameras'])} camera(s): "
+        + ", ".join(f"{c['name']}@{c['ip']}" for c in st["cameras"]),
+        flush=True,
+    )
     srv = ThreadingHTTPServer((HTTP_HOST, HTTP_PORT), PcHubHandler)
-    print(f"[Maru Cam PC Hub] Open http://{HTTP_HOST}:{HTTP_PORT}/", flush=True)
+    print(f"[Maru Cam PC Hub] Listening on http://{HTTP_HOST}:{HTTP_PORT}/", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        for w in list(HUB.cameras.values()):
+            w.stop()
         srv.server_close()
 
 
