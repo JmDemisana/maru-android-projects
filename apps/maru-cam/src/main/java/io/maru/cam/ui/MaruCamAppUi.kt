@@ -215,7 +215,7 @@ private fun MaruCamTopBar(uiState: MonitorUiState) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = "Maru Cam",
+                    text = "Surveillance Camera",
                     color = CamColors.TextPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,

@@ -116,7 +116,7 @@ class CameraMonitorService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Maru Cam Offload",
+                "Surveillance Camera",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Passive motion clip receiver controlled from PC"
@@ -140,7 +140,7 @@ class CameraMonitorService : Service() {
             state.privacyMode -> "Privacy Mode · Paused by PC"
             state.isRecording -> "REC · Saving motion clip (${state.recordingDurationSec}s)"
             state.connectionState == ConnectionState.STREAMING -> "Monitoring ${state.cameraIp} (PC Controlled)"
-            else -> "Maru Cam · ${state.statusMessage}"
+            else -> "Surveillance Camera · ${state.statusMessage}"
         }
         val text = "Clips today: ${state.clipsToday} · ${formatMb(state.totalStorageBytes)} stored"
 
