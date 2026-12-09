@@ -33,7 +33,7 @@ data class CameraSettings(
     val postMotionSeconds: Int = 8,
     val maxClipSeconds: Int = 60,
     val storageCapMb: Long = 0L, // 0 = Unlimited
-    val autoExportGallery: Boolean = true,
+    val autoExportGallery: Boolean = false,
     val keepScreenOn: Boolean = false,
     val autoStartOnBoot: Boolean = true,
     val nightMode: Int = 3, // 1=On, 2=Off, 3=Auto
@@ -88,6 +88,16 @@ class SettingsRepository(context: Context) {
             rawCap
         }
 
+        val effectiveAutoExport = if (!prefs.getBoolean("auto_export_off_migrated", false)) {
+            prefs.edit()
+                .putBoolean("auto_export_gallery", false)
+                .putBoolean("auto_export_off_migrated", true)
+                .apply()
+            false
+        } else {
+            prefs.getBoolean("auto_export_gallery", false)
+        }
+
         return CameraSettings(
             cameraIp = legacyIp,
             cameraDid = legacyDid,
@@ -101,7 +111,7 @@ class SettingsRepository(context: Context) {
             postMotionSeconds = prefs.getInt("post_motion_sec", 8).coerceIn(3, 30),
             maxClipSeconds = prefs.getInt("max_clip_sec", 60).coerceIn(15, 180),
             storageCapMb = effectiveCap,
-            autoExportGallery = prefs.getBoolean("auto_export_gallery", true),
+            autoExportGallery = effectiveAutoExport,
             keepScreenOn = prefs.getBoolean("keep_screen_on", false),
             autoStartOnBoot = prefs.getBoolean("auto_start_boot", true),
             nightMode = nightMode,
