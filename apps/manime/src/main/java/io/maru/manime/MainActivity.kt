@@ -1,6 +1,11 @@
 ﻿package io.maru.manime
 
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
@@ -49,7 +54,6 @@ import io.maru.manime.cast.DownloadedCastRemoteDialog
 import io.maru.manime.cast.DownloadedNowCastingBar
 import io.maru.manime.cast.NanamiCastUiTheme
 import io.maru.manime.cast.rememberNanamiDownloadedCastController
-import io.maru.manime.disguise.AppDisguiseManager
 import io.maru.manime.extensions.CrunchyEpisodeMeta
 import io.maru.manime.player.ActiveMediaKeyBridge
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
@@ -98,18 +102,46 @@ data class ActiveAnimePlayback(
     val lastPlayableEpisode: Int? = media.latestAiredEpisode
 )
 
+internal fun ensureDefaultLauncherEnabled(context: Context) {
+    val appCtx = context.applicationContext
+    val pm = appCtx.packageManager
+    runCatching {
+        val defaultAlias = ComponentName(appCtx.packageName, "io.maru.manime.LauncherDefault")
+        val state = pm.getComponentEnabledSetting(defaultAlias)
+        if (state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+        ) {
+            pm.setComponentEnabledSetting(
+                defaultAlias,
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                PackageManager.DONT_KILL_APP
+            )
+        }
+    }
+    runCatching {
+        appCtx.getSharedPreferences("nanami_app_disguise", Context.MODE_PRIVATE)
+            .edit()
+            .remove("disguise_enabled")
+            .apply()
+    }
+}
+
+class LauncherRestoreReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            ensureDefaultLauncherEnabled(context)
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private val authRedirects = Channel<Uri>(Channel.BUFFERED)
     private val pipController = NanamiPipController()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ensureDefaultLauncherEnabled(this)
         pipController.register(this)
-        AppDisguiseManager.syncTaskDescription(
-            activity = this,
-            defaultLabel = "Nanami Anime",
-            disguiseLabel = "Crunchyroll",
-        )
         dispatchIncomingAuth(intent?.data)
         addOnNewIntentListener { newIntent ->
             dispatchIncomingAuth(newIntent.data)
@@ -138,15 +170,6 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         pipController.unregister(this)
         super.onDestroy()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        AppDisguiseManager.syncTaskDescription(
-            activity = this,
-            defaultLabel = "Nanami Anime",
-            disguiseLabel = "Crunchyroll",
-        )
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

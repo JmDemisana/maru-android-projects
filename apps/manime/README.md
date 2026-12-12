@@ -4,6 +4,17 @@ Nanami Anime is an Android anime player and AniList companion.
 
 [Download the latest stable APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-latest/nanami-anime-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-rotator/nanami-anime-rotator.apk)
 
+## What's new in 2.2.0
+
+- **Bluetooth earbuds & headset media controls.** Full Media3 `MediaSessionService` + activity media key bridge so Play/Pause, Next, and Previous buttons on Bluetooth earbuds, wired headsets, lockscreen, and Quick Settings work reliably across fullscreen, portrait, miniplayer, and PiP.
+- **Always-visible `+85s OP` skip & smoother gestures.** High-contrast `+85s OP` button pinned directly in the portrait control deck plus an ambient fullscreen `+85s OP` button in the first 3.5 minutes. Added long-press `2x` speed hold, fullscreen horizontal drag-to-scrub, pinch-to-zoom (`Fit` / `Crop`), silky `VelocityTracker` miniplayer flings, smooth slide-out dismiss, real video PiP aspect ratio, and zero-recomposition progress bars.
+- **Resilient offline downloads & queue controls.** Downloads no longer fail or wipe partial progress on Wi-Fi/network drops. Interrupted downloads move to `Waiting for Internet` or `Waiting for Wi-Fi`, preserve staging files, and auto-resume via HTTP `Range` or torrent resume as soon as connectivity returns. Added an **Active & Queued** section in **My Lists → Downloads** with per-item Pause, Resume, Retry, Cancel, and **Resume All**.
+- **Slow buffering detection & Download Instead.** When a stream stalls repeatedly or loads slowly, a subtle banner recommends downloading the episode instead with one tap, and offers **Play Offline Copy** as soon as the download completes.
+- **Dual Sub + English Dub release countdowns & undubbed handling.** Anime detail pages show live Sub and English Dub release countdowns (including dub delays), mark not-yet-dubbed episodes with `SUB ONLY` badges, let batch downloads skip undubbed episodes, and show a friendly in-player prompt before falling back to Japanese Sub (with an **Auto-play Sub when Dub isn't out** setting).
+- **Upgraded adult anime fallback.** Faster Asian CDN mirror preference, direct MP4 offline downloads alongside 1080p streams, improved multi-slug matching, and generalized HentaiMama / Sukebei fallback support.
+- **What's New popup & remote notices.** First launch after an update highlights what changed (also viewable anytime in **Settings → About → What's New**), paired with an offline-safe remote announcement and update notice system.
+- **UI polish & cleanup.** Fixed Home personalized recommendations, pull-to-refresh state, Search scroll preservation, AniList Social NSFW activity filtering and filter race conditions, account removal confirmations, debounced watched-percentage slider, and removed the App Disguise toggle (automatically restoring the default Nanami Anime launcher icon on upgrade).
+
 ## What's new in 2.1.5
 
 - **Dubbed audio fix for Clip Studio exports.** Exporting clips from dual-audio episodes now locks onto your active English Dub (or selected) audio track instead of falling back to track 0 Japanese.

@@ -35,7 +35,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
-import io.maru.manime.disguise.AppDisguiseManager
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.nanamiFocusHighlight
@@ -104,7 +103,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
-    var disguiseEnabled by remember(context) { mutableStateOf(AppDisguiseManager.isDisguiseEnabled(context)) }
     var pendingRemoveAccount by remember { mutableStateOf<SavedAniListAccount?>(null) }
     var confirmRemoveActiveAccount by remember { mutableStateOf(false) }
     val versionName = remember(context) {
@@ -645,44 +643,7 @@ fun SettingsScreen(
             }
         }
 
-        // 4. App Disguise Mode (Off by default)
-        item(key = "app_disguise") {
-            GlassCard(modifier = cardMod) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    GlassSectionHeader(
-                        title = "App Disguise",
-                        icon = Icons.Default.VisibilityOff,
-                        color = CrunchyOrange
-                    )
-                    GlassFeatureRow(
-                        label = "App Name & Icon Tricking",
-                        subtitle = "Disguises app launcher name and icon as Crunchyroll (Off keeps Nanami Anime). Your home screen may briefly refresh and remove pinned shortcuts.",
-                        checked = disguiseEnabled,
-                        onCheckedChange = { checked ->
-                            disguiseEnabled = checked
-                            AppDisguiseManager.applyDisguise(
-                                context = context,
-                                enabled = checked,
-                                defaultAliasClassName = "io.maru.manime.LauncherDefault",
-                                disguiseAliasClassName = "io.maru.manime.LauncherDisguise",
-                                defaultLabel = "Nanami Anime",
-                                disguiseLabel = "Crunchyroll"
-                            )
-                            Toast.makeText(
-                                context,
-                                if (checked) "Launcher icon switching to Crunchyroll…" else "Restoring Nanami Anime icon…",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    )
-                }
-            }
-        }
-
-        // 5. Private Offline Vault / TV Streaming Cache & App Information
+        // 4. Private Offline Vault / TV Streaming Cache & App Information
         item(key = "app_info") {
             GlassCard(modifier = cardMod) {
                 Column(

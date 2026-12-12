@@ -104,21 +104,14 @@
             </intent-filter>
         </activity-alias>
 
-        <activity-alias
-            android:name="io.maru.manime.LauncherDisguise"
-            android:enabled="false"
-            android:exported="true"
-            android:banner="@drawable/tv_banner_disguise_crunchyroll"
-            android:icon="@mipmap/ic_launcher_disguise_crunchyroll"
-            android:roundIcon="@mipmap/ic_launcher_disguise_crunchyroll_round"
-            android:label="Crunchyroll"
-            android:targetActivity="io.maru.manime.MainActivity">
+        <!-- Ensures default Nanami Anime launcher icon is restored if updating from an older disguised install -->
+        <receiver
+            android:name="io.maru.manime.LauncherRestoreReceiver"
+            android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
-        </activity-alias>
+        </receiver>
 
         <!-- Media3 MediaSessionService for background playback, lockscreen controls & Bluetooth earbuds -->
         <service
