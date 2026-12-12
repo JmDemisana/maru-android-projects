@@ -680,10 +680,6 @@ internal fun PlayerTimeline(
                             var pointerId = down.id
                             while (true) {
                                 val event = awaitPointerEvent()
-                                if (event.type == PointerEventType.Cancel) {
-                                    cancelled = true
-                                    break
-                                }
                                 val change = event.changes.firstOrNull { it.id == pointerId }
                                     ?: event.changes.firstOrNull()
                                 if (change == null) {
@@ -692,7 +688,9 @@ internal fun PlayerTimeline(
                                 }
                                 pointerId = change.id
                                 if (!change.pressed) {
-                                    if (change.isConsumed) cancelled = true
+                                    if (change.isConsumed || event.type != PointerEventType.Release) {
+                                        cancelled = true
+                                    }
                                     change.consume()
                                     break
                                 }
