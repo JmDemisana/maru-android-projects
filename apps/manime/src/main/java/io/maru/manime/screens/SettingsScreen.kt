@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +59,7 @@ fun SettingsScreen(
     onSyncNow: () -> Unit = {},
     offlineCount: Int = 0,
     offlineTotalMb: Long = 0L,
+    offlineTotalBytes: Long = offlineTotalMb * 1024L * 1024L,
     allowCellularDownload: Boolean = false,
     onToggleAllowCellularDownload: (Boolean) -> Unit = {},
     seedDownloadOnWifi: Boolean = false,
@@ -66,6 +68,8 @@ fun SettingsScreen(
     onToggleConfirmDeleteDownloads: (Boolean) -> Unit = {},
     preferredAudio: String = "SUB",
     onSelectPreferredAudio: (String) -> Unit = {},
+    autoFallbackSubWhenUndubbed: Boolean = false,
+    onToggleAutoFallbackSubWhenUndubbed: (Boolean) -> Unit = {},
     preferredQuality: String = "1080p",
     onSelectPreferredQuality: (String) -> Unit = {},
     playbackSpeed: Float = 1.0f,
@@ -88,6 +92,7 @@ fun SettingsScreen(
     onSelectTrackWatchedPercent: (Int) -> Unit = {},
     rememberPosition: Boolean,
     onToggleRememberPosition: (Boolean) -> Unit,
+    onShowWhatsNew: (() -> Unit)? = null,
     onLoginClick: () -> Unit,
     onOpenQrAuth: () -> Unit = {},
     onAddAccountClick: () -> Unit = onLoginClick,
@@ -100,24 +105,24 @@ fun SettingsScreen(
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
     var disguiseEnabled by remember(context) { mutableStateOf(AppDisguiseManager.isDisguiseEnabled(context)) }
+    var pendingRemoveAccount by remember { mutableStateOf<SavedAniListAccount?>(null) }
+    var confirmRemoveActiveAccount by remember { mutableStateOf(false) }
     val versionName = remember(context) {
         @Suppress("DEPRECATION")
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
 
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+    val cardMod = Modifier.widthIn(max = 720.dp).fillMaxWidth()
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .wrapContentWidth(Alignment.CenterHorizontally)
-            .widthIn(max = 720.dp)
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp + miniBottom),
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Multi-Account AniList & Guest Mode Section
         item(key = "account_card") {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -285,7 +290,7 @@ fun SettingsScreen(
                                             }
                                         }
 
-                                        IconButton(onClick = { onRemoveAccount(acc) }) {
+                                        IconButton(onClick = { pendingRemoveAccount = acc }) {
                                             Icon(
                                                 Icons.Default.DeleteOutline,
                                                 contentDescription = "Remove @${acc.username}",
@@ -394,7 +399,7 @@ fun SettingsScreen(
 
                     if (isLoggedIn) {
                         TextButton(
-                            onClick = onLogoutClick,
+                            onClick = { confirmRemoveActiveAccount = true },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = MaruDanger, modifier = Modifier.size(17.dp))
@@ -408,6 +413,7 @@ fun SettingsScreen(
 
         item(key = "nsfw_content") {
             NsfwContentSettings(
+                modifier = cardMod,
                 isLoggedIn = isLoggedIn,
                 savedAccounts = savedAccounts,
                 hideNsfwContent = hideNsfwContent,
@@ -422,7 +428,7 @@ fun SettingsScreen(
 
         // 2. Stream & Audio Preferences
         item(key = "stream_prefs") {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -448,6 +454,13 @@ fun SettingsScreen(
                         }
                     }
 
+                    GlassFeatureRow(
+                        label = "Auto-play Sub when Dub isn't out",
+                        subtitle = "Skip the prompt and immediately play Japanese Sub when a new episode isn't dubbed yet",
+                        checked = autoFallbackSubWhenUndubbed,
+                        onCheckedChange = onToggleAutoFallbackSubWhenUndubbed
+                    )
+
                     HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
 
                     Text("Preferred video quality", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = MaruTextStrong)
@@ -469,7 +482,7 @@ fun SettingsScreen(
 
         // 3. Playback, Gestures & Scrobbling Settings
         item(key = "player_settings") {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -538,9 +551,9 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .selectableGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
                             val label = "${spd.toString().removeSuffix(".0")}×"
                             SettingChoice(label, playbackSpeed == spd, Modifier.weight(1f)) {
                                 onSelectPlaybackSpeed(spd)
@@ -550,8 +563,13 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
 
+                    var sliderPercent by remember(trackWatchedPercent) {
+                        mutableFloatStateOf(trackWatchedPercent.coerceIn(10, 100).toFloat())
+                    }
+                    val displayPercent = sliderPercent.toInt().coerceIn(10, 100)
+
                     GlassFeatureRow(
-                        label = "Mark watched at ${trackWatchedPercent}% & queue offline sync",
+                        label = "Mark watched at ${displayPercent}% & queue offline sync",
                         subtitle = "Marks watched locally even offline and syncs to AniList once online",
                         checked = reportProgress,
                         onCheckedChange = onToggleReportProgress
@@ -570,16 +588,19 @@ fun SettingsScreen(
                                 color = MaruTextStrong
                             )
                             Text(
-                                text = "${trackWatchedPercent}%",
+                                text = "${displayPercent}%",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = CrunchyOrange
                             )
                         }
                         Slider(
-                            value = trackWatchedPercent.coerceIn(10, 100).toFloat(),
+                            value = sliderPercent,
                             onValueChange = { raw ->
-                                onSelectTrackWatchedPercent(raw.toInt().coerceIn(10, 100))
+                                sliderPercent = raw.coerceIn(10f, 100f)
+                            },
+                            onValueChangeFinished = {
+                                onSelectTrackWatchedPercent(sliderPercent.toInt().coerceIn(10, 100))
                             },
                             valueRange = 10f..100f,
                             colors = SliderDefaults.colors(
@@ -595,7 +616,8 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             listOf(50, 75, 80, 90, 95).forEach { preset ->
-                                SettingChoice("${preset}%", trackWatchedPercent == preset, Modifier.weight(1f)) {
+                                SettingChoice("${preset}%", displayPercent == preset, Modifier.weight(1f)) {
+                                    sliderPercent = preset.toFloat()
                                     onSelectTrackWatchedPercent(preset)
                                 }
                             }
@@ -625,7 +647,7 @@ fun SettingsScreen(
 
         // 4. App Disguise Mode (Off by default)
         item(key = "app_disguise") {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -662,7 +684,7 @@ fun SettingsScreen(
 
         // 5. Private Offline Vault / TV Streaming Cache & App Information
         item(key = "app_info") {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -689,7 +711,7 @@ fun SettingsScreen(
                     } else {
                         Text(
                             text = if (offlineCount > 0) {
-                                "$offlineCount downloaded episode${if (offlineCount == 1) "" else "s"} • $offlineTotalMb MB used"
+                                "$offlineCount downloaded episode${if (offlineCount == 1) "" else "s"} • ${Formatter.formatFileSize(context, offlineTotalBytes)} used"
                             } else {
                                 "0 downloaded episodes stored"
                             },
@@ -724,21 +746,116 @@ fun SettingsScreen(
                         )
                     }
                     HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
-                    Text(
-                        text = "Nanami Anime $versionName".trimEnd(),
-                        fontSize = 13.sp,
-                        color = MaruTextStrong,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Nanami Anime $versionName".trimEnd(),
+                            fontSize = 13.sp,
+                            color = MaruTextStrong,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (onShowWhatsNew != null) {
+                            TextButton(
+                                onClick = onShowWhatsNew,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = CrunchyOrange,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "What's New",
+                                    color = CrunchyOrange,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
                     NanamiSupportActions()
                 }
             }
         }
     }
+
+    pendingRemoveAccount?.let { acc ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveAccount = null },
+            containerColor = CrunchySurface,
+            title = {
+                Text("Remove Saved Account?", color = Color.White, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = "Remove @${acc.username} from Nanami Anime? Your AniList data online is untouched, and you can sign back in anytime.",
+                    color = MaruTextMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = acc
+                        pendingRemoveAccount = null
+                        onRemoveAccount(target)
+                    }
+                ) {
+                    Text("Remove", color = MaruDanger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveAccount = null }) {
+                    Text("Cancel", color = Color.White)
+                }
+            }
+        )
+    }
+
+    if (confirmRemoveActiveAccount) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveActiveAccount = false },
+            containerColor = CrunchySurface,
+            title = {
+                Text("Remove Active Account?", color = Color.White, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                val handle = anilistUsername.ifBlank { user?.name.orEmpty() }
+                Text(
+                    text = if (handle.isNotBlank()) {
+                        "Sign out and remove @$handle from saved accounts? Your local downloads stay untouched."
+                    } else {
+                        "Sign out and remove the active AniList account? Your local downloads stay untouched."
+                    },
+                    color = MaruTextMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveActiveAccount = false
+                        onLogoutClick()
+                    }
+                ) {
+                    Text("Remove", color = MaruDanger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveActiveAccount = false }) {
+                    Text("Cancel", color = Color.White)
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun NsfwContentSettings(
+    modifier: Modifier = Modifier.fillMaxWidth(),
     isLoggedIn: Boolean,
     savedAccounts: List<SavedAniListAccount>,
     hideNsfwContent: Boolean,
@@ -755,7 +872,7 @@ private fun NsfwContentSettings(
     val canSelectTrackingAccount = isLoggedIn && trackingAccounts.isNotEmpty() && !doNotTrackNsfw
     var accountMenuExpanded by remember(canSelectTrackingAccount) { mutableStateOf(false) }
 
-    GlassCard(modifier = Modifier.fillMaxWidth()) {
+    GlassCard(modifier = modifier) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)

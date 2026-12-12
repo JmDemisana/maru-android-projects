@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.content.Context
@@ -413,6 +414,8 @@ fun WatchingCard(
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp
         )
 
@@ -518,6 +521,8 @@ fun PosterCard(
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp
         )
 

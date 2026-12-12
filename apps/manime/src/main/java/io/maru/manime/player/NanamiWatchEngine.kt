@@ -18,6 +18,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -61,6 +63,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /**
  * Extra bottom scroll clearance provided whenever the floating YouTube-style miniplayer is docked,
@@ -84,6 +87,8 @@ class NanamiPipController {
     var isPlaying: Boolean = false
         private set
     var sourceRectHint: Rect? = null
+        private set
+    var aspectRatio: Rational = Rational(16, 9)
         private set
     var onTogglePlayPause: (() -> Unit)? = null
     var onSeekDelta: ((Long) -> Unit)? = null
@@ -124,12 +129,18 @@ class NanamiPipController {
         activity: Activity?,
         eligible: Boolean,
         playing: Boolean,
-        sourceRect: Rect? = sourceRectHint
+        sourceRect: Rect? = sourceRectHint,
+        aspectRatio: Rational = this.aspectRatio
     ) {
-        val changed = isEligible != eligible || isPlaying != playing || sourceRectHint != sourceRect
+        val clampedRatio = clampPipAspectRatio(aspectRatio)
+        val changed = isEligible != eligible ||
+            isPlaying != playing ||
+            sourceRectHint != sourceRect ||
+            this.aspectRatio != clampedRatio
         isEligible = eligible
         isPlaying = playing
         sourceRectHint = sourceRect
+        this.aspectRatio = clampedRatio
         if (changed && activity != null) {
             syncParams(activity)
         }
@@ -142,6 +153,7 @@ class NanamiPipController {
         isEligible = false
         isPlaying = false
         sourceRectHint = null
+        aspectRatio = Rational(16, 9)
         if (wasEligible && activity != null) {
             syncParams(activity)
         }
@@ -173,9 +185,21 @@ class NanamiPipController {
         }.getOrDefault(false)
     }
 
+    private fun clampPipAspectRatio(raw: Rational): Rational {
+        val num = raw.numerator
+        val den = raw.denominator
+        if (num <= 0 || den <= 0) return Rational(16, 9)
+        val value = num.toFloat() / den.toFloat()
+        return when {
+            value < 0.42f -> Rational(42, 100)
+            value > 2.38f -> Rational(238, 100)
+            else -> raw
+        }
+    }
+
     private fun buildParams(activity: Activity): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
+            .setAspectRatio(clampPipAspectRatio(aspectRatio))
         val rect = sourceRectHint
         if (rect != null && rect.width() > 4 && rect.height() > 4) {
             builder.setSourceRectHint(rect)
@@ -251,11 +275,9 @@ enum class WatchOrientationMode {
 }
 
 /**
- * Coordinates orientation, immersive system bars, and screen wake lock cleanly across:
- * - Expanded Portrait watch mode (video top + info bottom, system bars visible, allows auto-rotate)
- * - Fullscreen Landscape watch mode (immersive hidden system bars, sensor landscape)
- * - Minimized Miniplayer (phone portrait browsing orientation, system bars visible)
- * - Android TV (always fullscreen)
+ * Coordinates orientation, immersive system bars, window brightness restore on minimize,
+ * and screen wake lock cleanly across Expanded Portrait, Fullscreen Landscape,
+ * Minimized Miniplayer, and Android TV.
  */
 @Composable
 fun NanamiWatchWindowEffect(
@@ -269,7 +291,6 @@ fun NanamiWatchWindowEffect(
 ) {
     if (activity == null) return
 
-    // Capture baseline Activity settings once while watch session is mounted
     val baseline = remember(activity) {
         val window = activity.window
         val decor = window.decorView
@@ -282,6 +303,18 @@ fun NanamiWatchWindowEffect(
             statusVisible = insets?.isVisible(WindowInsetsCompat.Type.statusBars()) != false,
             navVisible = insets?.isVisible(WindowInsetsCompat.Type.navigationBars()) != false
         )
+    }
+
+    // Restore normal system brightness whenever the player is minimized so browsing is never dimmed
+    LaunchedEffect(activity, isMinimized, isInPip) {
+        if (isMinimized || isInPip) {
+            val window = activity.window
+            val lp = window.attributes
+            if (lp.screenBrightness != baseline.brightness) {
+                lp.screenBrightness = baseline.brightness
+                window.attributes = lp
+            }
+        }
     }
 
     LaunchedEffect(activity, isTv, isInPip, isMinimized, isFullscreen, orientationMode, keepScreenOn) {
@@ -366,10 +399,11 @@ fun NanamiWatchLayout(
     subtitle: String,
     isPlaying: Boolean,
     isBuffering: Boolean,
-    progressFraction: Float,
+    progressFraction: Float = 0f,
     onTogglePlayPause: () -> Unit,
     onClose: () -> Unit,
     onVideoBoundsChanged: (Rect) -> Unit = {},
+    progressFractionProvider: (() -> Float)? = null,
     videoContent: @Composable (isMini: Boolean, isCompactPortrait: Boolean) -> Unit,
     portraitInfoContent: @Composable () -> Unit,
     fullOverlayContent: @Composable () -> Unit = {}
@@ -380,21 +414,38 @@ fun NanamiWatchLayout(
     val expandAnim = remember { Animatable(if (isMinimized) 0f else 1f) }
     val dismissOffsetX = remember { Animatable(0f) }
     var isDraggingVertical by remember { mutableStateOf(false) }
+    var isDraggingHorizontal by remember { mutableStateOf(false) }
+    var isClosingBySwipe by remember { mutableStateOf(false) }
+    var swipeUpStretchPx by remember { mutableFloatStateOf(0f) }
+    var pendingSpringVelocity by remember { mutableFloatStateOf(0f) }
+    var latestMeasuredBounds by remember { mutableStateOf<Rect?>(null) }
+    var lastReportedBounds by remember { mutableStateOf<Rect?>(null) }
 
     val latestIsMinimized by rememberUpdatedState(isMinimized)
     val latestOnMinimizedChange by rememberUpdatedState(onMinimizedChange)
     val latestOnRequestFullscreen by rememberUpdatedState(onRequestFullscreen)
     val latestOnClose by rememberUpdatedState(onClose)
+    val latestOnVideoBoundsChanged by rememberUpdatedState(onVideoBoundsChanged)
 
+    val animatedClearance by animateDpAsState(
+        targetValue = bottomNavClearance,
+        animationSpec = spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMediumLow),
+        label = "mini_bottom_clearance"
+    )
+
+    // Single authoritative spring animation for expand/minimize transitions
     LaunchedEffect(isMinimized, isInPip, isFullscreen) {
         if (!isDraggingVertical) {
-            dismissOffsetX.snapTo(0f)
+            if (!isClosingBySwipe) dismissOffsetX.snapTo(0f)
             val target = if (isMinimized && !isInPip && !isTv) 0f else 1f
-            if (abs(expandAnim.value - target) > 0.005f) {
+            val initVel = pendingSpringVelocity
+            pendingSpringVelocity = 0f
+            if (abs(expandAnim.value - target) > 0.004f) {
                 expandAnim.animateTo(
                     targetValue = target,
+                    initialVelocity = initVel,
                     animationSpec = spring(
-                        dampingRatio = 0.90f,
+                        dampingRatio = 0.88f,
                         stiffness = Spring.StiffnessMediumLow
                     )
                 )
@@ -404,7 +455,27 @@ fun NanamiWatchLayout(
         }
     }
 
+    val isSettled = !isDraggingVertical && !isDraggingHorizontal && !isClosingBySwipe &&
+        !expandAnim.isRunning && !dismissOffsetX.isRunning
+
+    // Report PiP sourceRectHint ONLY when settled so we never spam 60-120Hz Binder IPC mid-drag
+    LaunchedEffect(isSettled, latestMeasuredBounds) {
+        val bounds = latestMeasuredBounds ?: return@LaunchedEffect
+        if (!isSettled) return@LaunchedEffect
+        val prev = lastReportedBounds
+        val significantlyChanged = prev == null ||
+            abs(prev.left - bounds.left) > 2 ||
+            abs(prev.top - bounds.top) > 2 ||
+            abs(prev.right - bounds.right) > 2 ||
+            abs(prev.bottom - bounds.bottom) > 2
+        if (significantlyChanged) {
+            lastReportedBounds = bounds
+            latestOnVideoBoundsChanged(bounds)
+        }
+    }
+
     val showPureFullVideo = isInPip || isTv || (isFullscreen && !isMinimized && !isDraggingVertical)
+    val isImeVisible = WindowInsets.ime.getBottom(density) > with(density) { 80.dp.toPx() }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -426,7 +497,7 @@ fun NanamiWatchLayout(
         } else {
             miniMarginH
         }
-        val miniBottomOffset = navBottomPx + with(density) { bottomNavClearance.toPx() }
+        val miniBottomOffset = navBottomPx + with(density) { animatedClearance.toPx() }
         val miniCardY = (screenH - miniBottomOffset - miniCardH).coerceAtLeast(statusTopPx + with(density) { 12.dp.toPx() })
         val miniVideoW = with(density) { 120.dp.toPx() }
         val miniVideoH = miniCardH
@@ -434,12 +505,74 @@ fun NanamiWatchLayout(
         val dragTravelPx = (miniCardY - expY).coerceAtLeast(with(density) { 180.dp.toPx() })
         val t = if (showPureFullVideo) 1f else expandAnim.value.coerceIn(0f, 1f)
         val isMiniNow = !showPureFullVideo && t < 0.22f
+        val hideMiniForKeyboard = isMiniNow && isImeVisible && !isDraggingVertical
 
         val videoX = if (showPureFullVideo) 0f else lerpFloat(miniCardX + dismissOffsetX.value, expX, t)
         val videoY = if (showPureFullVideo) 0f else lerpFloat(miniCardY, expY, t)
         val videoW = if (showPureFullVideo) screenW else lerpFloat(miniVideoW, expW, t)
         val videoH = if (showPureFullVideo) screenH else lerpFloat(miniVideoH, expH, t)
         val cornerRadiusDp = if (showPureFullVideo) 0.dp else lerpFloat(12f, 0f, t).dp
+
+        fun finishVerticalDrag(cumulativeDy: Float, velocityY: Float) {
+            isDraggingVertical = false
+            swipeUpStretchPx = 0f
+            val flingDown = velocityY > with(density) { 420.dp.toPx() }
+            val flingUp = velocityY < -with(density) { 420.dp.toPx() }
+            val upThreshold = -with(density) { 64.dp.toPx() }
+            val downThreshold = with(density) { 56.dp.toPx() }
+            val normalizedVel = (-velocityY / dragTravelPx).coerceIn(-6f, 6f)
+
+            when {
+                !latestIsMinimized && expandAnim.value >= 0.97f && (cumulativeDy <= upThreshold || (flingUp && cumulativeDy < -with(density) { 24.dp.toPx() })) -> {
+                    latestOnRequestFullscreen(true)
+                }
+                !latestIsMinimized && (flingDown || expandAnim.value < 0.72f || cumulativeDy >= downThreshold) -> {
+                    pendingSpringVelocity = normalizedVel
+                    latestOnMinimizedChange(true)
+                }
+                latestIsMinimized && (flingUp || expandAnim.value > 0.24f || cumulativeDy <= -with(density) { 44.dp.toPx() }) -> {
+                    pendingSpringVelocity = normalizedVel
+                    latestOnMinimizedChange(false)
+                }
+                else -> {
+                    val settleTarget = if (latestIsMinimized) 0f else 1f
+                    scope.launch {
+                        expandAnim.animateTo(
+                            targetValue = settleTarget,
+                            initialVelocity = normalizedVel,
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    }
+                }
+            }
+        }
+
+        fun finishHorizontalDismiss(velocityX: Float) {
+            isDraggingHorizontal = false
+            val curX = dismissOffsetX.value
+            val fastSwipe = abs(velocityX) > with(density) { 480.dp.toPx() } && abs(curX) > with(density) { 24.dp.toPx() }
+            val pastThreshold = abs(curX) > miniCardW * 0.30f
+            if (fastSwipe || pastThreshold) {
+                isClosingBySwipe = true
+                val dir = if (abs(curX) > 1f) sign(curX) else sign(velocityX).takeIf { it != 0f } ?: 1f
+                scope.launch {
+                    dismissOffsetX.animateTo(
+                        targetValue = dir * (miniCardW + miniMarginH * 4f),
+                        initialVelocity = velocityX,
+                        animationSpec = spring(dampingRatio = 0.95f, stiffness = Spring.StiffnessMedium)
+                    )
+                    latestOnClose()
+                }
+            } else {
+                scope.launch {
+                    dismissOffsetX.animateTo(
+                        targetValue = 0f,
+                        initialVelocity = velocityX,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                    )
+                }
+            }
+        }
 
         // 1. Background Scrim & Touch Shield (ONLY absorbs background touches when expanded/dragging!)
         if (showPureFullVideo || t > 0.02f) {
@@ -460,7 +593,6 @@ fun NanamiWatchLayout(
                         } else Modifier
                     )
             )
-            // Solid black status bar backdrop above the 16:9 portrait video
             if (!showPureFullVideo && statusTopPx > 0f) {
                 Box(
                     modifier = Modifier
@@ -488,9 +620,9 @@ fun NanamiWatchLayout(
             }
         }
 
-        // 3. Minimized Floating Miniplayer Card (slides & fades smoothly in/out; drag up to expand, swipe left/right to close!)
-        if (!showPureFullVideo && t < 0.90f) {
-            val dismissProgress = (abs(dismissOffsetX.value) / (miniCardW * 0.75f)).coerceIn(0f, 0.9f)
+        // 3. Minimized Floating Miniplayer Card (slides & fades smoothly; never cancels drag mid-swipe!)
+        if (!showPureFullVideo && t < 0.90f && !hideMiniForKeyboard) {
+            val dismissProgress = (abs(dismissOffsetX.value) / (miniCardW * 0.80f)).coerceIn(0f, 1f)
             val miniAlpha = ((1f - (t / 0.55f).coerceIn(0f, 1f)) * (1f - dismissProgress)).coerceIn(0f, 1f)
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -502,77 +634,80 @@ fun NanamiWatchLayout(
                     .width(with(density) { miniCardW.toDp() })
                     .height(with(density) { miniCardH.toDp() })
                     .graphicsLayer { alpha = miniAlpha }
-                    .then(
-                        if (isMiniNow) {
-                            Modifier
-                                .pointerInput(miniCardW) {
-                                    detectHorizontalDragGestures(
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            scope.launch {
-                                                dismissOffsetX.snapTo(dismissOffsetX.value + dragAmount)
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            if (abs(dismissOffsetX.value) > miniCardW * 0.30f) {
-                                                latestOnClose()
-                                            } else {
-                                                scope.launch {
-                                                    dismissOffsetX.animateTo(
-                                                        0f,
-                                                        spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            scope.launch { dismissOffsetX.animateTo(0f) }
-                                        }
-                                    )
+                    .pointerInput(miniCardW) {
+                        val velocityTracker = VelocityTracker()
+                        var active = false
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                active = latestIsMinimized && !isDraggingVertical && !isClosingBySwipe
+                                if (active) {
+                                    isDraggingHorizontal = true
+                                    velocityTracker.resetTracking()
                                 }
-                                .pointerInput(dragTravelPx) {
-                                    var totalUpDrag = 0f
-                                    detectVerticalDragGestures(
-                                        onDragStart = {
-                                            totalUpDrag = 0f
-                                            isDraggingVertical = true
-                                        },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            totalUpDrag += dragAmount
-                                            val next = (expandAnim.value - dragAmount / dragTravelPx).coerceIn(0f, 1f)
-                                            scope.launch { expandAnim.snapTo(next) }
-                                        },
-                                        onDragEnd = {
-                                            isDraggingVertical = false
-                                            val shouldExpand = expandAnim.value > 0.22f || totalUpDrag < -with(density) { 48.dp.toPx() }
-                                            if (shouldExpand) {
-                                                latestOnMinimizedChange(false)
-                                                scope.launch {
-                                                    expandAnim.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMediumLow))
-                                                }
-                                            } else {
-                                                latestOnMinimizedChange(true)
-                                                scope.launch {
-                                                    expandAnim.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMediumLow))
-                                                }
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            isDraggingVertical = false
-                                            scope.launch { expandAnim.animateTo(0f) }
-                                        }
-                                    )
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                if (!active) return@detectHorizontalDragGestures
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                scope.launch {
+                                    dismissOffsetX.snapTo(dismissOffsetX.value + dragAmount)
                                 }
-                        } else Modifier
-                    )
+                            },
+                            onDragEnd = {
+                                if (!active) return@detectHorizontalDragGestures
+                                active = false
+                                val vx = runCatching { velocityTracker.calculateVelocity().x }.getOrDefault(0f)
+                                finishHorizontalDismiss(vx)
+                            },
+                            onDragCancel = {
+                                if (!active) return@detectHorizontalDragGestures
+                                active = false
+                                isDraggingHorizontal = false
+                                scope.launch { dismissOffsetX.animateTo(0f) }
+                            }
+                        )
+                    }
+                    .pointerInput(dragTravelPx) {
+                        val velocityTracker = VelocityTracker()
+                        var totalUpDrag = 0f
+                        var active = false
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                active = !isDraggingHorizontal && !isClosingBySwipe && (latestIsMinimized || expandAnim.value < 0.35f)
+                                if (active) {
+                                    totalUpDrag = 0f
+                                    isDraggingVertical = true
+                                    velocityTracker.resetTracking()
+                                }
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                if (!active) return@detectVerticalDragGestures
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                totalUpDrag += dragAmount
+                                val next = (expandAnim.value - dragAmount / dragTravelPx).coerceIn(0f, 1f)
+                                scope.launch { expandAnim.snapTo(next) }
+                            },
+                            onDragEnd = {
+                                if (!active) return@detectVerticalDragGestures
+                                active = false
+                                val vy = runCatching { velocityTracker.calculateVelocity().y }.getOrDefault(0f)
+                                finishVerticalDrag(totalUpDrag, vy)
+                            },
+                            onDragCancel = {
+                                if (!active) return@detectVerticalDragGestures
+                                active = false
+                                isDraggingVertical = false
+                                scope.launch { expandAnim.animateTo(if (latestIsMinimized) 0f else 1f) }
+                            }
+                        )
+                    }
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier.fillMaxSize(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Reserve exact 16:9 slot for the live video window rendered on top
                         Spacer(modifier = Modifier.width(120.dp).fillMaxHeight())
                         Column(
                             modifier = Modifier
@@ -632,21 +767,13 @@ fun NanamiWatchLayout(
                         }
                     }
 
-                    // Slim accent playback progress line along the bottom of the miniplayer
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(2.5.dp)
-                            .background(Color(0x28FFFFFF))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(accentColor)
-                        )
-                    }
+                    // Scoped slim accent progress line so 150ms ticks never recompose the watch layout!
+                    MiniplayerProgressBar(
+                        progressFraction = progressFraction,
+                        progressFractionProvider = progressFractionProvider,
+                        accentColor = accentColor,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
                 }
             }
         }
@@ -657,87 +784,126 @@ fun NanamiWatchLayout(
         } else {
             RoundedCornerShape(cornerRadiusDp)
         }
+        val videoAlpha = if (hideMiniForKeyboard) {
+            0f
+        } else if (isMiniNow) {
+            (1f - (abs(dismissOffsetX.value) / (miniCardW * 0.80f)).coerceIn(0f, 1f))
+        } else {
+            1f
+        }
+        val upStretchScale = if (!showPureFullVideo && swipeUpStretchPx < 0f) {
+            1f + (abs(swipeUpStretchPx) / with(density) { 420.dp.toPx() }).coerceAtMost(0.045f)
+        } else 1f
+
         Box(
             modifier = Modifier
                 .offset { IntOffset(videoX.roundToInt(), videoY.roundToInt()) }
                 .width(with(density) { videoW.toDp() })
                 .height(with(density) { videoH.toDp() })
+                .graphicsLayer {
+                    alpha = videoAlpha
+                    scaleX = upStretchScale
+                    scaleY = upStretchScale
+                }
                 .clip(videoShape)
                 .background(Color.Black)
                 .onGloballyPositioned { coords ->
                     val b = coords.boundsInWindow()
                     if (b.width > 4f && b.height > 4f) {
-                        onVideoBoundsChanged(
-                            Rect(
-                                b.left.roundToInt(),
-                                b.top.roundToInt(),
-                                b.right.roundToInt(),
-                                b.bottom.roundToInt()
-                            )
+                        latestMeasuredBounds = Rect(
+                            b.left.roundToInt(),
+                            b.top.roundToInt(),
+                            b.right.roundToInt(),
+                            b.bottom.roundToInt()
                         )
                     }
                 }
                 .then(
-                    if (!showPureFullVideo && canDragMinimize) {
-                        Modifier.pointerInput(dragTravelPx, isMiniNow) {
-                            var cumulativeDy = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    cumulativeDy = 0f
-                                    isDraggingVertical = true
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    cumulativeDy += dragAmount
-                                    if (!latestIsMinimized && expandAnim.value >= 0.99f && cumulativeDy < 0f) {
-                                        // User is swiping UP on the expanded portrait video -> prepare fullscreen
-                                    } else {
-                                        val next = (expandAnim.value - dragAmount / dragTravelPx).coerceIn(0f, 1f)
-                                        scope.launch { expandAnim.snapTo(next) }
+                    if (!showPureFullVideo && canDragMinimize && !hideMiniForKeyboard) {
+                        // Never key on isMiniNow so dragging across t = 0.22f NEVER cancels mid-gesture!
+                        Modifier
+                            .pointerInput(dragTravelPx) {
+                                val velocityTracker = VelocityTracker()
+                                var cumulativeDy = 0f
+                                var active = false
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        active = !isDraggingHorizontal && !isClosingBySwipe
+                                        if (active) {
+                                            cumulativeDy = 0f
+                                            swipeUpStretchPx = 0f
+                                            isDraggingVertical = true
+                                            velocityTracker.resetTracking()
+                                        }
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        if (!active) return@detectVerticalDragGestures
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        cumulativeDy += dragAmount
+                                        if (!latestIsMinimized && expandAnim.value >= 0.99f && cumulativeDy < 0f) {
+                                            swipeUpStretchPx = cumulativeDy
+                                        } else {
+                                            swipeUpStretchPx = 0f
+                                            val next = (expandAnim.value - dragAmount / dragTravelPx).coerceIn(0f, 1f)
+                                            scope.launch { expandAnim.snapTo(next) }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (!active) return@detectVerticalDragGestures
+                                        active = false
+                                        val vy = runCatching { velocityTracker.calculateVelocity().y }.getOrDefault(0f)
+                                        finishVerticalDrag(cumulativeDy, vy)
+                                    },
+                                    onDragCancel = {
+                                        if (!active) return@detectVerticalDragGestures
+                                        active = false
+                                        isDraggingVertical = false
+                                        swipeUpStretchPx = 0f
+                                        scope.launch { expandAnim.animateTo(if (latestIsMinimized) 0f else 1f) }
                                     }
-                                },
-                                onDragEnd = {
-                                    isDraggingVertical = false
-                                    val upThreshold = -with(density) { 68.dp.toPx() }
-                                    val downThreshold = with(density) { 56.dp.toPx() }
-                                    when {
-                                        !latestIsMinimized && expandAnim.value >= 0.98f && cumulativeDy <= upThreshold -> {
-                                            latestOnRequestFullscreen(true)
+                                )
+                            }
+                            .pointerInput(miniCardW) {
+                                val velocityTracker = VelocityTracker()
+                                var active = false
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        active = latestIsMinimized && !isDraggingVertical && !isClosingBySwipe
+                                        if (active) {
+                                            isDraggingHorizontal = true
+                                            velocityTracker.resetTracking()
                                         }
-                                        !latestIsMinimized && (expandAnim.value < 0.72f || cumulativeDy >= downThreshold) -> {
-                                            latestOnMinimizedChange(true)
-                                            scope.launch {
-                                                expandAnim.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMediumLow))
-                                            }
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        if (!active) return@detectHorizontalDragGestures
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        scope.launch {
+                                            dismissOffsetX.snapTo(dismissOffsetX.value + dragAmount)
                                         }
-                                        latestIsMinimized && (expandAnim.value > 0.24f || cumulativeDy <= -with(density) { 48.dp.toPx() }) -> {
-                                            latestOnMinimizedChange(false)
-                                            scope.launch {
-                                                expandAnim.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMediumLow))
-                                            }
-                                        }
-                                        else -> {
-                                            val settleTarget = if (latestIsMinimized) 0f else 1f
-                                            scope.launch {
-                                                expandAnim.animateTo(settleTarget, spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMediumLow))
-                                            }
-                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (!active) return@detectHorizontalDragGestures
+                                        active = false
+                                        val vx = runCatching { velocityTracker.calculateVelocity().x }.getOrDefault(0f)
+                                        finishHorizontalDismiss(vx)
+                                    },
+                                    onDragCancel = {
+                                        if (!active) return@detectHorizontalDragGestures
+                                        active = false
+                                        isDraggingHorizontal = false
+                                        scope.launch { dismissOffsetX.animateTo(0f) }
                                     }
-                                },
-                                onDragCancel = {
-                                    isDraggingVertical = false
-                                    val settleTarget = if (latestIsMinimized) 0f else 1f
-                                    scope.launch { expandAnim.animateTo(settleTarget) }
-                                }
-                            )
-                        }
+                                )
+                            }
                     } else Modifier
                 )
         ) {
             videoContent(isMiniNow, !showPureFullVideo && !isMiniNow)
 
             // In miniplayer mode, tapping the live video thumbnail expands back to portrait watch view!
-            if (isMiniNow) {
+            if (isMiniNow && !hideMiniForKeyboard) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -752,6 +918,29 @@ fun NanamiWatchLayout(
         if (!isMiniNow && !isInPip) {
             fullOverlayContent()
         }
+    }
+}
+
+@Composable
+private fun MiniplayerProgressBar(
+    progressFraction: Float,
+    progressFractionProvider: (() -> Float)?,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val fraction = (progressFractionProvider?.invoke() ?: progressFraction).coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+            .background(Color(0x28FFFFFF))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .fillMaxHeight()
+                .background(accentColor)
+        )
     }
 }
 

@@ -120,12 +120,17 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- ExoPlayer foreground service for background playback -->
+        <!-- Media3 MediaSessionService for background playback, lockscreen controls & Bluetooth earbuds -->
         <service
             android:name=".player.PlayerForegroundService"
             android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
 
         <!-- Chromecast wake-lock / Wi-Fi keepalive foreground service -->
         <service

@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -60,12 +61,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
+import io.maru.manime.extensions.AniScheduleRepository
 import io.maru.manime.extensions.AnimeIdMappings
 import io.maru.manime.extensions.CrunchyEpisodeMeta
 import io.maru.manime.extensions.CrunchyrollStreamEngine
+import io.maru.manime.extensions.DubScheduleInfo
 import io.maru.manime.extensions.StreamDubStatus
-import io.maru.manime.player.PlayerScreen
+import io.maru.manime.extensions.formatReleaseCountdown
+import io.maru.manime.torrent.DownloadNetworkPolicyResult
 import io.maru.manime.torrent.OfflineBatchRequest
+import io.maru.manime.torrent.OfflineDownloadState
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
@@ -75,6 +80,7 @@ import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -253,9 +259,16 @@ fun AnimeDetailScreen(
     val userScoreFormat = trackingAccount?.scoreFormat ?: "POINT_100"
     var selectedAudioMode by remember(preferredAudioFlow) { mutableStateOf(preferredAudioFlow) }
 
-    var activePlayingEp by remember { mutableStateOf<CrunchyEpisodeMeta?>(null) }
     var animeMappings by remember { mutableStateOf<AnimeIdMappings?>(null) }
     var streamDubStatus by remember { mutableStateOf(StreamDubStatus()) }
+    var dubSchedule by remember(currentMedia.mediaId) { mutableStateOf<DubScheduleInfo?>(null) }
+    var countdownNowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            countdownNowSec = System.currentTimeMillis() / 1000L
+        }
+    }
     var showSeriesDownloadDialog by rememberSaveable(currentMedia.mediaId) { mutableStateOf(false) }
     var pendingDeleteDownload by remember { mutableStateOf<Pair<OfflineEpisodeEntry, String>?>(null) }
 
@@ -358,7 +371,13 @@ fun AnimeDetailScreen(
     fun onOfflineAction(episode: CrunchyEpisodeMeta, episodeTitle: String, entry: OfflineEpisodeEntry?, audioMode: String) {
         val anime = currentMedia
         val episodeNum = episode.episodeNumber
-        if (entry != null && entry.failure == null) {
+        if (entry != null && !entry.isCompleted && entry.state.isWaitingOrPaused) {
+            if (TorrentStreamService.resumeOfflineDownload(context, entry)) {
+                Toast.makeText(context, "Resuming Episode $episodeNum…", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+        if (entry != null && entry.state != OfflineDownloadState.FAILED && !entry.state.isWaitingOrPaused) {
             if (confirmDeleteDownloads) {
                 pendingDeleteDownload = entry to episodeTitle
             } else {
@@ -370,13 +389,25 @@ fun AnimeDetailScreen(
         if (pendingOfflineActions.put(key, Unit) != null) return
         scope.launch {
             try {
-                if (!TorrentStreamService.canDownloadWithNetworkPolicy(context, prefs.allowCellularDownload.first())) {
-                    Toast.makeText(
-                        context,
-                        "Cellular downloads are off. Connect to Wi-Fi or enable 'Allow Download with Cellular'.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@launch
+                val allowCell = prefs.allowCellularDownload.first()
+                when (TorrentStreamService.checkNetworkPolicy(context, allowCell)) {
+                    DownloadNetworkPolicyResult.NO_NETWORK -> {
+                        Toast.makeText(
+                            context,
+                            "You're offline. Reconnect to internet to start this download.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@launch
+                    }
+                    DownloadNetworkPolicyResult.CELLULAR_BLOCKED -> {
+                        Toast.makeText(
+                            context,
+                            "Cellular downloads are off. Connect to Wi-Fi or enable 'Allow Download with Cellular'.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@launch
+                    }
+                    DownloadNetworkPolicyResult.ALLOWED -> Unit
                 }
 
                 ensureDownloadNotificationPermission()
@@ -402,18 +433,12 @@ fun AnimeDetailScreen(
     fun onDownloadUnwatchedBatch(episodesToDownload: List<CrunchyEpisodeMeta>, audioMode: String) {
         val anime = currentMedia
         if (episodesToDownload.isEmpty() || isBatchQueueingUnwatched) return
-        if (!TorrentStreamService.canDownloadWithNetworkPolicy(context, allowCellularDownload)) {
-            Toast.makeText(
-                context,
-                "Check 'Allow Download with Cellular' or connect to Wi-Fi before downloading.",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
         ensureDownloadNotificationPermission()
         isBatchQueueingUnwatched = true
         scope.launch {
             try {
+                val allowCell = prefs.allowCellularDownload.first()
+                val netPolicy = TorrentStreamService.checkNetworkPolicy(context, allowCell)
                 val prefQual = prefs.preferredQuality.first()
                 val requests = episodesToDownload.map { ep ->
                     OfflineBatchRequest(
@@ -428,12 +453,16 @@ fun AnimeDetailScreen(
                 val queuedCount = withContext(Dispatchers.IO) {
                     TorrentStreamService.enqueueOfflineBatch(context, requests)
                 }
+                val epWord = if (queuedCount == 1) "episode" else "episodes"
                 val summary = when {
                     queuedCount == 0 -> "Selected episodes are already downloaded or queued."
-                    queuedCount == 1 -> "Queued 1 unwatched episode in Downloads."
-                    else -> "Queued $queuedCount unwatched episodes in Downloads."
+                    netPolicy == DownloadNetworkPolicyResult.CELLULAR_BLOCKED ->
+                        "Queued $queuedCount $epWord • Waiting for Wi-Fi (auto-resumes)."
+                    netPolicy == DownloadNetworkPolicyResult.NO_NETWORK ->
+                        "Queued $queuedCount $epWord • Waiting for internet (auto-resumes)."
+                    else -> "Queued $queuedCount $epWord in Downloads."
                 }
-                Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
             } finally {
                 isBatchQueueingUnwatched = false
             }
@@ -530,24 +559,35 @@ fun AnimeDetailScreen(
         }
     }
 
-    val isPlaybackOpen = activePlayingEp != null
     val hasListedDub = currentMedia.hasEnglishDub ||
         castList.any { it.englishVa != null } ||
         currentMedia.mediaId in knownDubIds
 
-    LaunchedEffect(media.mediaId, isActive, isPlaybackOpen, hasListedDub) {
+    LaunchedEffect(currentMedia.mediaId, animeMappings?.malId, isNsfwForTracking) {
+        if (isNsfwForTracking) {
+            dubSchedule = null
+            return@LaunchedEffect
+        }
+        dubSchedule = runCatching {
+            AniScheduleRepository.getDubSchedule(currentMedia.mediaId, animeMappings?.malId)
+        }.getOrNull()
+    }
+
+    LaunchedEffect(media.mediaId, isActive, hasListedDub) {
         if (hasListedDub) {
             KnownDubRegistry.recordKnownDub(media.mediaId, context)
             return@LaunchedEffect
         }
-        if (!isActive || isPlaybackOpen || streamDubStatus.hasStreamDubOrDual || isNsfwForTracking) return@LaunchedEffect
+        if (!isActive || streamDubStatus.hasStreamDubOrDual || isNsfwForTracking) return@LaunchedEffect
         try {
             val detected = CrunchyrollStreamEngine.checkStreamDubAvailability(
                 anilistId = media.mediaId,
                 animeTitle = media.title,
                 episodeNum = 1,
                 isMovie = media.format == "MOVIE",
-                altTitles = currentMedia.candidateTitlesForStream
+                altTitles = currentMedia.candidateTitlesForStream,
+                isAdult = currentMedia.isAdult,
+                genres = currentMedia.genres
             )
             streamDubStatus = detected
             if (detected.hasStreamDubOrDual) {
@@ -657,7 +697,7 @@ fun AnimeDetailScreen(
     val selectedRange = selectedEpRangeIndex.coerceIn(episodeChunks.indices)
     val visibleEpisodes = episodeChunks[selectedRange]
 
-    val hasAnyDub = hasListedDub || streamDubStatus.hasStreamDubOrDual || currentMedia.mediaId in knownDubIds
+    val hasAnyDub = hasListedDub || streamDubStatus.hasStreamDubOrDual || currentMedia.mediaId in knownDubIds || dubSchedule != null
     val advisory = remember(currentMedia.isAdult, currentMedia.genres, currentMedia.tags) {
         currentMedia.contentAdvisory
     }
@@ -683,10 +723,12 @@ fun AnimeDetailScreen(
         activeVoiceActor = va
     }
 
-    val cleanDescription: String = remember(currentMedia.description) {
+    val cleanDescription by produceState(initialValue = "No synopsis available.", key1 = currentMedia.description) {
         val raw = currentMedia.description
-        if (raw.isNullOrBlank()) "No synopsis available."
-        else try { Jsoup.parse(raw).text() } catch (_: Exception) { raw }
+        value = if (raw.isNullOrBlank()) "No synopsis available."
+        else withContext(Dispatchers.Default) {
+            runCatching { Jsoup.parse(raw).text() }.getOrDefault(raw)
+        }
     }
 
     fun saveEntry(newStatus: String?, newProgress: Int?, newScore: Double?) {
@@ -795,55 +837,19 @@ fun AnimeDetailScreen(
 
     fun launchEpisode(ep: CrunchyEpisodeMeta) {
         val lastPlayable = completeEpisodes.lastOrNull()?.episodeNumber ?: latestAiredEp ?: ep.episodeNumber
-        if (onStartPlayback != null) {
-            onStartPlayback(
-                ActiveAnimePlayback(
-                    media = currentMedia,
-                    episodeNum = ep.episodeNumber,
-                    episodeTitle = ep.title,
-                    initialAudioMode = if (hasAnyDub) selectedAudioMode else "SUB",
-                    hasEnglishDub = hasAnyDub,
-                    episodes = completeEpisodes,
-                    isSingleStandalone = isSingleStandalone,
-                    offlineOnly = false,
-                    lastPlayableEpisode = lastPlayable
-                )
+        onStartPlayback?.invoke(
+            ActiveAnimePlayback(
+                media = currentMedia,
+                episodeNum = ep.episodeNumber,
+                episodeTitle = ep.title,
+                initialAudioMode = if (hasAnyDub) selectedAudioMode else "SUB",
+                hasEnglishDub = hasAnyDub,
+                episodes = completeEpisodes,
+                isSingleStandalone = isSingleStandalone,
+                offlineOnly = false,
+                lastPlayableEpisode = lastPlayable
             )
-        } else {
-            activePlayingEp = ep
-        }
-    }
-
-    if (activePlayingEp != null) {
-        val ep = activePlayingEp!!
-        val lastPlayable = completeEpisodes.lastOrNull()?.episodeNumber ?: latestAiredEp ?: ep.episodeNumber
-        PlayerScreen(
-            media = currentMedia,
-            episodeNum = ep.episodeNumber,
-            episodeTitle = ep.title,
-            initialAudioMode = if (hasAnyDub) selectedAudioMode else "SUB",
-            hasEnglishDub = hasAnyDub,
-            prefs = prefs,
-            onEpisodeWatched = { watchedNum ->
-                if (watchedNum > currentMedia.progress) {
-                    currentMedia = currentMedia.copy(
-                        progress = watchedNum,
-                        listStatus = currentMedia.listStatus ?: "CURRENT"
-                    )
-                }
-                if (trackingToken.isBlank() || reportProgress) {
-                    onMediaUpdated(currentMedia)
-                }
-            },
-            onSwitchEpisode = { targetNum ->
-                completeEpisodes.firstOrNull { it.episodeNumber == targetNum }?.let { activePlayingEp = it }
-            },
-            hasPrevEpisode = !isSingleStandalone && ep.episodeNumber > 1,
-            hasNextEpisode = !isSingleStandalone && ep.episodeNumber < lastPlayable,
-            lastPlayableEpisode = lastPlayable,
-            onBack = { activePlayingEp = null }
         )
-        return
     }
 
     BackHandler(enabled = isActive) {
@@ -1097,8 +1103,10 @@ fun AnimeDetailScreen(
                                         )
                                         standaloneOfflineEntry?.isCompleted == true ->
                                             Icon(Icons.Default.DownloadDone, contentDescription = "Downloaded", tint = CrunchyTeal)
-                                        standaloneOfflineEntry?.failure != null ->
+                                        standaloneOfflineEntry?.state == OfflineDownloadState.FAILED ->
                                             Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = CrunchyOrange)
+                                        standaloneOfflineEntry?.state?.isWaitingOrPaused == true ->
+                                            Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = Color(0xFFFFD166))
                                         standaloneOfflineEntry != null ->
                                             Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = CrunchyOrange)
                                         else ->
@@ -1142,13 +1150,15 @@ fun AnimeDetailScreen(
 
                     // Standalone download storage / live progress bar
                     if (!isTv && isSingleStandalone && (standaloneOfflineEntry != null || standalonePending)) {
-                        val standaloneActive = standalonePending || (standaloneOfflineEntry != null && !standaloneOfflineEntry.isCompleted && standaloneOfflineEntry.failure == null)
+                        val standaloneActive = standalonePending || (standaloneOfflineEntry != null && !standaloneOfflineEntry.isCompleted && standaloneOfflineEntry.state != OfflineDownloadState.FAILED)
+                        val standaloneWaiting = standaloneOfflineEntry != null && !standaloneOfflineEntry.isCompleted && standaloneOfflineEntry.state.isWaitingOrPaused
                         val standaloneLabel = when {
                             standalonePending -> "Finding download source…"
                             standaloneOfflineEntry == null -> null
                             standaloneOfflineEntry.isCompleted && standaloneOfflineEntry.sizeBytes > 0L ->
                                 "${standaloneOfflineEntry.quality} • ${android.text.format.Formatter.formatFileSize(context, standaloneOfflineEntry.sizeBytes)}"
-                            standaloneOfflineEntry.failure != null -> standaloneOfflineEntry.failure
+                            standaloneOfflineEntry.state == OfflineDownloadState.FAILED ->
+                                standaloneOfflineEntry.failure ?: "Download failed"
                             !standaloneOfflineEntry.statusText.isNullOrBlank() -> standaloneOfflineEntry.statusText
                             standaloneOfflineEntry.progressPercent > 0 -> buildString {
                                 append("Downloading ${standaloneOfflineEntry.progressPercent}%")
@@ -1161,28 +1171,30 @@ fun AnimeDetailScreen(
                             }
                             else -> "Preparing download…"
                         }
+                        val standaloneColor = when {
+                            standaloneOfflineEntry?.isCompleted == true -> CrunchyTeal
+                            standaloneOfflineEntry?.state == OfflineDownloadState.FAILED -> Color(0xFFFF8A80)
+                            standaloneWaiting -> Color(0xFFFFD166)
+                            else -> CrunchyOrange
+                        }
                         if (standaloneLabel != null) {
                             Text(
                                 text = standaloneLabel,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = when {
-                                    standaloneOfflineEntry?.isCompleted == true -> CrunchyTeal
-                                    standaloneOfflineEntry?.failure != null -> Color(0xFFFF8A80)
-                                    else -> CrunchyOrange
-                                }
+                                color = standaloneColor
                             )
                         }
                         if (standaloneActive) {
                             val pct = standaloneOfflineEntry?.progressPercent ?: 0
-                            if (pct > 0) {
+                            if (pct > 0 || standaloneWaiting) {
                                 LinearProgressIndicator(
                                     progress = { (pct / 100f).coerceIn(0f, 1f) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(3.dp)
                                         .clip(RoundedCornerShape(2.dp)),
-                                    color = CrunchyOrange,
+                                    color = standaloneColor,
                                     trackColor = CrunchyBorder
                                 )
                             } else {
@@ -1191,108 +1203,101 @@ fun AnimeDetailScreen(
                                         .fillMaxWidth()
                                         .height(3.dp)
                                         .clip(RoundedCornerShape(2.dp)),
-                                    color = CrunchyOrange,
+                                    color = standaloneColor,
                                     trackColor = CrunchyBorder
                                 )
                             }
                         }
                     }
 
-                    if (!isTv && isSingleStandalone && standaloneOfflineEntry != null && !standaloneOfflineEntry.isCompleted) {
-                        val dlText = standaloneOfflineEntry.failure
-                            ?: standaloneOfflineEntry.statusText
-                            ?: "Downloading ${standaloneOfflineEntry.progressPercent}%"
-                        Text(
-                            text = dlText,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (standaloneOfflineEntry.failure != null) Color(0xFFFF8A80) else CrunchyOrange
-                        )
-                    }
-
                     // Flexible Download Series option visible across Episodes, Overview, and Cast tabs (disabled on TV)
                     if (!isTv && !isSingleStandalone && completeEpisodes.isNotEmpty()) {
                         val allUnwatched = completeEpisodes.filter { it.episodeNumber > currentMedia.progress }
-                        val downloadableUnwatched = allUnwatched.filter { ep ->
+                        val targetPool = if (allUnwatched.isNotEmpty()) allUnwatched else completeEpisodes
+                        val isSeasonFallback = allUnwatched.isEmpty()
+                        val downloadableTargets = targetPool.filter { ep ->
                             val existing = offlineVaultList.firstOrNull {
                                 it.mediaId == currentMedia.mediaId && it.episodeNumber == ep.episodeNumber
                             }
                             val pending = pendingOfflineActions.containsKey(currentMedia.mediaId to ep.episodeNumber)
-                            !pending && (existing == null || existing.failure != null)
+                            !pending && (existing == null || existing.state == OfflineDownloadState.FAILED)
                         }
-                        val activeUnwatchedDownloads = allUnwatched.count { ep ->
+                        val activeTargetDownloads = targetPool.count { ep ->
                             val existing = offlineVaultList.firstOrNull {
                                 it.mediaId == currentMedia.mediaId && it.episodeNumber == ep.episodeNumber
                             }
                             pendingOfflineActions.containsKey(currentMedia.mediaId to ep.episodeNumber) ||
-                                (existing != null && !existing.isCompleted && existing.failure == null)
+                                (existing != null && !existing.isCompleted && existing.state != OfflineDownloadState.FAILED)
                         }
 
-                        if (allUnwatched.isNotEmpty()) {
-                            val allDone = downloadableUnwatched.isEmpty() && activeUnwatchedDownloads == 0
-                            Surface(
-                                onClick = {
-                                    if (!isBatchQueueingUnwatched) {
-                                        showSeriesDownloadDialog = true
-                                    }
-                                },
-                                enabled = !isBatchQueueingUnwatched,
-                                shape = RoundedCornerShape(4.dp),
-                                color = if (allDone) CrunchyTeal.copy(alpha = 0.14f) else CrunchyCardBg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    when {
-                                        allDone -> CrunchyTeal
-                                        activeUnwatchedDownloads > 0 -> CrunchyOrange.copy(alpha = 0.7f)
-                                        else -> CrunchyBorder
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(42.dp)
+                        val allDone = downloadableTargets.isEmpty() && activeTargetDownloads == 0
+                        Surface(
+                            onClick = {
+                                if (!isBatchQueueingUnwatched) {
+                                    showSeriesDownloadDialog = true
+                                }
+                            },
+                            enabled = !isBatchQueueingUnwatched,
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (allDone) CrunchyTeal.copy(alpha = 0.14f) else CrunchyCardBg,
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    allDone -> CrunchyTeal
+                                    activeTargetDownloads > 0 -> CrunchyOrange.copy(alpha = 0.7f)
+                                    else -> CrunchyBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    if (isBatchQueueingUnwatched || (downloadableUnwatched.isEmpty() && activeUnwatchedDownloads > 0)) {
-                                        CircularProgressIndicator(
-                                            color = CrunchyOrange,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (allDone) Icons.Default.DownloadDone else Icons.Default.Download,
-                                            contentDescription = null,
-                                            tint = if (allDone) CrunchyTeal else CrunchyOrange,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = when {
-                                            allDone -> "All Unwatched Downloaded (${allUnwatched.size})"
-                                            downloadableUnwatched.isEmpty() && activeUnwatchedDownloads > 0 ->
-                                                "Downloading Unwatched ($activeUnwatchedDownloads active)…"
-                                            activeUnwatchedDownloads > 0 ->
-                                                "Download Unwatched (${downloadableUnwatched.size} left • $activeUnwatchedDownloads active)"
-                                            else ->
-                                                "Download Unwatched (${downloadableUnwatched.size})"
-                                        },
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (allDone) CrunchyTeal else Color.White
+                                if (isBatchQueueingUnwatched || (downloadableTargets.isEmpty() && activeTargetDownloads > 0)) {
+                                    CircularProgressIndicator(
+                                        color = CrunchyOrange,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                } else {
                                     Icon(
-                                        Icons.Default.ArrowDropDown,
+                                        imageVector = if (allDone) Icons.Default.DownloadDone else Icons.Default.Download,
                                         contentDescription = null,
-                                        tint = MaruTextMuted,
+                                        tint = if (allDone) CrunchyTeal else CrunchyOrange,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = when {
+                                        allDone && isSeasonFallback -> "All Episodes Downloaded (${targetPool.size})"
+                                        allDone -> "All Unwatched Downloaded (${targetPool.size})"
+                                        downloadableTargets.isEmpty() && activeTargetDownloads > 0 ->
+                                            "Downloading ($activeTargetDownloads active)…"
+                                        isSeasonFallback && activeTargetDownloads > 0 ->
+                                            "Download Season (${downloadableTargets.size} left • $activeTargetDownloads active)"
+                                        isSeasonFallback ->
+                                            "Download Season (${downloadableTargets.size})"
+                                        activeTargetDownloads > 0 ->
+                                            "Download Unwatched (${downloadableTargets.size} left • $activeTargetDownloads active)"
+                                        else ->
+                                            "Download Unwatched (${downloadableTargets.size})"
+                                    },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (allDone) CrunchyTeal else Color.White
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    tint = MaruTextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -1331,6 +1336,85 @@ fun AnimeDetailScreen(
                                             fontSize = 12.sp,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (isSelected) CrunchyOrange else MaruTextMuted
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Dual Sub + English Dub Release Countdown Strip
+                    val subCountdownLabel = remember(currentMedia.nextEpisode, currentMedia.nextEpisodeAt, countdownNowSec) {
+                        val nextAt = currentMedia.nextEpisodeAt ?: return@remember null
+                        val formatted = formatReleaseCountdown(nextAt, countdownNowSec) ?: return@remember null
+                        val ep = currentMedia.nextEpisode
+                        if (ep != null) "Sub Ep $ep • $formatted" else "Next Ep • $formatted"
+                    }
+                    val dubCountdownLabel = remember(dubSchedule, countdownNowSec) {
+                        dubSchedule?.upcomingDubCountdownLabel(countdownNowSec)
+                    }
+                    val isDubDelayed = remember(dubSchedule, countdownNowSec) {
+                        dubSchedule?.activeDelayUntilSec(countdownNowSec) != null
+                    }
+                    if (subCountdownLabel != null || dubCountdownLabel != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (subCountdownLabel != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = CrunchyOrange.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.55f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = CrunchyOrange,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = subCountdownLabel,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (dubCountdownLabel != null) {
+                                val dubAccent = if (isDubDelayed) Color(0xFFFFD166) else CrunchyTeal
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = dubAccent.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, dubAccent.copy(alpha = 0.55f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.RecordVoiceOver,
+                                            contentDescription = null,
+                                            tint = dubAccent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = dubCountdownLabel,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -1517,7 +1601,13 @@ fun AnimeDetailScreen(
                                 it.mediaId == currentMedia.mediaId && it.episodeNumber == episodeNum
                             }
                             val offlineActionPending = pendingOfflineActions.containsKey(currentMedia.mediaId to episodeNum)
-                            val isActivelyDownloading = offlineActionPending || (offlineEntry != null && !offlineEntry.isCompleted && offlineEntry.failure == null)
+                            val isWaitingOrPaused = offlineEntry != null && !offlineEntry.isCompleted && offlineEntry.state.isWaitingOrPaused
+                            val isFailed = offlineEntry != null && !offlineEntry.isCompleted && offlineEntry.state == OfflineDownloadState.FAILED
+                            val isActivelyDownloading = offlineActionPending || (offlineEntry != null && !offlineEntry.isCompleted && !isFailed)
+                            val isKnownUndubbed = hasAnyDub && dubSchedule?.isEpisodeKnownUndubbed(episodeNum) == true
+                            val nextDubHintForEp = if (dubSchedule?.nextDubEpisode == episodeNum) {
+                                dubSchedule?.upcomingDubCountdownLabel(countdownNowSec)
+                            } else null
                             val downloadStatus = when {
                                 offlineActionPending -> "Finding download source…"
                                 offlineEntry == null -> null
@@ -1526,7 +1616,7 @@ fun AnimeDetailScreen(
                                         "${offlineEntry.quality} • ${android.text.format.Formatter.formatFileSize(context, offlineEntry.sizeBytes)}"
                                     } else null
                                 }
-                                offlineEntry.failure != null -> offlineEntry.failure
+                                isFailed -> offlineEntry.failure ?: "Download failed"
                                 !offlineEntry.statusText.isNullOrBlank() -> offlineEntry.statusText
                                 offlineEntry.progressPercent == 0 -> "Preparing download…"
                                 else -> buildString {
@@ -1538,6 +1628,12 @@ fun AnimeDetailScreen(
                                         append(" • $speed")
                                     }
                                 }
+                            }
+                            val downloadStatusColor = when {
+                                offlineEntry?.isCompleted == true -> CrunchyTeal
+                                isFailed -> Color(0xFFFF8A80)
+                                isWaitingOrPaused -> Color(0xFFFFD166)
+                                else -> CrunchyOrange
                             }
 
                             Column(
@@ -1610,12 +1706,14 @@ fun AnimeDetailScreen(
                                             val showCastPill = offlineEntry?.isCompleted == true && onCastOffline != null
                                             val dlBorder = when {
                                                 offlineEntry?.isCompleted == true -> CrunchyTeal.copy(alpha = 0.7f)
-                                                offlineEntry?.failure != null -> Color(0xFFFF8A80).copy(alpha = 0.7f)
+                                                isFailed -> Color(0xFFFF8A80).copy(alpha = 0.7f)
+                                                isWaitingOrPaused -> Color(0xFFFFD166).copy(alpha = 0.7f)
                                                 isActivelyDownloading -> CrunchyOrange.copy(alpha = 0.7f)
                                                 else -> CrunchyBorder
                                             }
                                             val dlBg = when {
                                                 offlineEntry?.isCompleted == true -> CrunchyTeal.copy(alpha = 0.14f)
+                                                isWaitingOrPaused -> Color(0xFFFFD166).copy(alpha = 0.12f)
                                                 isActivelyDownloading -> CrunchyOrange.copy(alpha = 0.12f)
                                                 else -> CrunchyCardBg
                                             }
@@ -1655,10 +1753,16 @@ fun AnimeDetailScreen(
                                                                 tint = CrunchyTeal,
                                                                 modifier = Modifier.size(14.dp)
                                                             )
-                                                            offlineEntry?.failure != null -> Icon(
+                                                            isFailed -> Icon(
                                                                 Icons.Default.Refresh,
                                                                 contentDescription = "Retry download",
                                                                 tint = CrunchyOrange,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            isWaitingOrPaused -> Icon(
+                                                                Icons.Default.PlayArrow,
+                                                                contentDescription = "Resume download",
+                                                                tint = Color(0xFFFFD166),
                                                                 modifier = Modifier.size(14.dp)
                                                             )
                                                             offlineEntry != null -> Icon(
@@ -1679,7 +1783,8 @@ fun AnimeDetailScreen(
                                                                 text = when {
                                                                     offlineActionPending -> "Finding…"
                                                                     offlineEntry?.isCompleted == true -> "Remove"
-                                                                    offlineEntry?.failure != null -> "Retry"
+                                                                    isFailed -> "Retry"
+                                                                    isWaitingOrPaused -> "Resume"
                                                                     offlineEntry != null -> "Cancel"
                                                                     else -> "Download"
                                                                 },
@@ -1688,6 +1793,7 @@ fun AnimeDetailScreen(
                                                                 maxLines = 1,
                                                                 color = when {
                                                                     offlineEntry?.isCompleted == true -> CrunchyTeal
+                                                                    isWaitingOrPaused -> Color(0xFFFFD166)
                                                                     offlineEntry != null || offlineActionPending -> CrunchyOrange
                                                                     else -> Color.White
                                                                 }
@@ -1733,31 +1839,64 @@ fun AnimeDetailScreen(
                                         }
                                     }
 
-                                    // Right Column: Meta, Title, Full Description, Storage & Live Download Bar
+                                    // Right Column: Meta, Title, Clamped Description, Dub Status, Storage & Live Download Bar
                                     Column(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text(
-                                            text = "S${streamEp.seasonNumber} E$episodeNum",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = CrunchyOrange
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "S${streamEp.seasonNumber} E$episodeNum",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = CrunchyOrange
+                                            )
+                                            if (isKnownUndubbed) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(3.dp),
+                                                    color = Color(0xFF232530),
+                                                    border = BorderStroke(1.dp, CrunchyBorder)
+                                                ) {
+                                                    Text(
+                                                        text = "SUB ONLY",
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color(0xFFD5D8E4),
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
 
                                         Text(
                                             text = displayTitle,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                             lineHeight = 18.sp
                                         )
+
+                                        if (nextDubHintForEp != null) {
+                                            Text(
+                                                text = nextDubHintForEp,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = CrunchyTeal
+                                            )
+                                        }
 
                                         if (!streamEp.overview.isNullOrBlank()) {
                                             Text(
                                                 text = streamEp.overview,
                                                 fontSize = 12.sp,
                                                 color = MaruTextMuted,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis,
                                                 lineHeight = 16.5.sp
                                             )
                                         }
@@ -1767,24 +1906,20 @@ fun AnimeDetailScreen(
                                                 text = downloadStatus,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = when {
-                                                    offlineEntry?.isCompleted == true -> CrunchyTeal
-                                                    offlineEntry?.failure != null -> Color(0xFFFF8A80)
-                                                    else -> CrunchyOrange
-                                                }
+                                                color = downloadStatusColor
                                             )
                                         }
 
                                         if (!isTv && isActivelyDownloading) {
                                             val pct = offlineEntry?.progressPercent ?: 0
-                                            if (pct > 0) {
+                                            if (pct > 0 || isWaitingOrPaused) {
                                                 LinearProgressIndicator(
                                                     progress = { (pct / 100f).coerceIn(0f, 1f) },
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(3.dp)
                                                         .clip(RoundedCornerShape(2.dp)),
-                                                    color = CrunchyOrange,
+                                                    color = downloadStatusColor,
                                                     trackColor = CrunchyBorder
                                                 )
                                             } else {
@@ -1793,7 +1928,7 @@ fun AnimeDetailScreen(
                                                         .fillMaxWidth()
                                                         .height(3.dp)
                                                         .clip(RoundedCornerShape(2.dp)),
-                                                    color = CrunchyOrange,
+                                                    color = downloadStatusColor,
                                                     trackColor = CrunchyBorder
                                                 )
                                             }
@@ -2062,9 +2197,9 @@ fun AnimeDetailScreen(
             enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 10 },
             exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 10 }
         ) {
-            var selectedStatus by remember(currentMedia) { mutableStateOf(currentMedia.listStatus ?: "CURRENT") }
-            var selectedProgress by remember(currentMedia) { mutableIntStateOf(currentMedia.progress) }
-            var selectedScore by remember(currentMedia) { mutableStateOf(currentMedia.score ?: 0.0) }
+            var selectedStatus by remember(currentMedia.mediaId, showEditPage) { mutableStateOf(currentMedia.listStatus ?: "CURRENT") }
+            var selectedProgress by remember(currentMedia.mediaId, showEditPage) { mutableIntStateOf(currentMedia.progress) }
+            var selectedScore by remember(currentMedia.mediaId, showEditPage) { mutableStateOf(currentMedia.score ?: 0.0) }
 
             Surface(
                 modifier = Modifier.fillMaxSize(),
@@ -2119,7 +2254,7 @@ fun AnimeDetailScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 20.dp),
-                        contentPadding = PaddingValues(vertical = 20.dp),
+                        contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp + miniBottom),
                         verticalArrangement = Arrangement.spacedBy(22.dp)
                     ) {
                         if (trackingToken.isBlank()) {
@@ -2430,7 +2565,7 @@ fun AnimeDetailScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(horizontal = 16.dp),
-                                contentPadding = PaddingValues(vertical = 16.dp),
+                                contentPadding = PaddingValues(top = 16.dp, bottom = 20.dp + miniBottom),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(18.dp)
                             ) {
@@ -2452,16 +2587,27 @@ fun AnimeDetailScreen(
 
         if (!isTv && showSeriesDownloadDialog) {
             val allUnwatched = completeEpisodes.filter { it.episodeNumber > currentMedia.progress }
-            val downloadableUnwatched = allUnwatched.filter { ep ->
+            val isSeasonFallback = allUnwatched.isEmpty()
+            val pool = if (isSeasonFallback) completeEpisodes else allUnwatched
+            val baseDownloadable = pool.filter { ep ->
                 val existing = offlineVaultList.firstOrNull {
                     it.mediaId == currentMedia.mediaId && it.episodeNumber == ep.episodeNumber
                 }
                 val pending = pendingOfflineActions.containsKey(currentMedia.mediaId to ep.episodeNumber)
-                !pending && (existing == null || existing.failure != null)
+                !pending && (existing == null || existing.state == OfflineDownloadState.FAILED)
             }
             val audioForDownload = if (hasAnyDub) selectedAudioMode else "SUB"
-            val maxSelectable = downloadableUnwatched.size.coerceAtLeast(1)
-            var customEpisodeCount by remember(downloadableUnwatched.size) {
+            val undubbedInBatchCount = if (audioForDownload == "DUB" && dubSchedule != null) {
+                baseDownloadable.count { dubSchedule!!.isEpisodeKnownUndubbed(it.episodeNumber) }
+            } else 0
+            var skipUndubbedEpisodes by remember(currentMedia.mediaId, audioForDownload, undubbedInBatchCount) {
+                mutableStateOf(true)
+            }
+            val downloadableList = if (audioForDownload == "DUB" && skipUndubbedEpisodes && undubbedInBatchCount > 0) {
+                baseDownloadable.filterNot { dubSchedule!!.isEpisodeKnownUndubbed(it.episodeNumber) }
+            } else baseDownloadable
+            val maxSelectable = downloadableList.size.coerceAtLeast(1)
+            var customEpisodeCount by remember(downloadableList.size) {
                 mutableIntStateOf(minOf(3, maxSelectable))
             }
 
@@ -2478,11 +2624,16 @@ fun AnimeDetailScreen(
                             fontSize = 17.sp,
                             color = Color.White
                         )
+                        val scopeNoun = if (isSeasonFallback) "episode" else "unwatched episode"
                         Text(
-                            text = if (downloadableUnwatched.isEmpty()) {
-                                "All unwatched episodes are already downloaded or queued."
+                            text = if (downloadableList.isEmpty()) {
+                                if (undubbedInBatchCount > 0 && skipUndubbedEpisodes) {
+                                    "All ready dubbed episodes are downloaded or queued."
+                                } else {
+                                    "All ${if (isSeasonFallback) "" else "unwatched "}episodes are already downloaded or queued."
+                                }
                             } else {
-                                "${downloadableUnwatched.size} unwatched episode${if (downloadableUnwatched.size == 1) "" else "s"} ready • ${if (audioForDownload == "DUB") "English Dub" else "Japanese (Sub)"}"
+                                "${downloadableList.size} $scopeNoun${if (downloadableList.size == 1) "" else "s"} ready • ${if (audioForDownload == "DUB") "English Dub" else "Japanese (Sub)"}"
                             },
                             fontSize = 12.sp,
                             color = MaruTextMuted
@@ -2490,13 +2641,16 @@ fun AnimeDetailScreen(
                     }
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Button(
                             onClick = {
                                 showSeriesDownloadDialog = false
-                                onDownloadUnwatchedBatch(downloadableUnwatched, audioForDownload)
+                                onDownloadUnwatchedBatch(downloadableList, audioForDownload)
                             },
-                            enabled = downloadableUnwatched.isNotEmpty() && !isBatchQueueingUnwatched,
+                            enabled = downloadableList.isNotEmpty() && !isBatchQueueingUnwatched,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp),
@@ -2509,10 +2663,11 @@ fun AnimeDetailScreen(
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (downloadableUnwatched.isNotEmpty()) {
-                                    "Download All Unwatched (${downloadableUnwatched.size})"
-                                } else {
-                                    "Download All Unwatched"
+                                text = when {
+                                    downloadableList.isNotEmpty() && isSeasonFallback -> "Download All Episodes (${downloadableList.size})"
+                                    downloadableList.isNotEmpty() -> "Download All Unwatched (${downloadableList.size})"
+                                    isSeasonFallback -> "Download All Episodes"
+                                    else -> "Download All Unwatched"
                                 },
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 13.sp
@@ -2522,9 +2677,9 @@ fun AnimeDetailScreen(
                         OutlinedButton(
                             onClick = {
                                 showSeriesDownloadDialog = false
-                                onDownloadUnwatchedBatch(downloadableUnwatched.take(5), audioForDownload)
+                                onDownloadUnwatchedBatch(downloadableList.take(5), audioForDownload)
                             },
-                            enabled = downloadableUnwatched.isNotEmpty() && !isBatchQueueingUnwatched,
+                            enabled = downloadableList.isNotEmpty() && !isBatchQueueingUnwatched,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp),
@@ -2539,7 +2694,7 @@ fun AnimeDetailScreen(
                             )
                         }
 
-                        if (downloadableUnwatched.size > 1) {
+                        if (downloadableList.size > 1) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = CrunchyCardBg,
@@ -2579,12 +2734,47 @@ fun AnimeDetailScreen(
                                     TextButton(
                                         onClick = {
                                             showSeriesDownloadDialog = false
-                                            onDownloadUnwatchedBatch(downloadableUnwatched.take(customEpisodeCount), audioForDownload)
+                                            onDownloadUnwatchedBatch(downloadableList.take(customEpisodeCount), audioForDownload)
                                         },
-                                        enabled = downloadableUnwatched.isNotEmpty() && !isBatchQueueingUnwatched
+                                        enabled = downloadableList.isNotEmpty() && !isBatchQueueingUnwatched
                                     ) {
                                         Text("Download", color = CrunchyTeal, fontWeight = FontWeight.ExtraBold)
                                     }
+                                }
+                            }
+                        }
+
+                        if (audioForDownload == "DUB" && undubbedInBatchCount > 0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { skipUndubbedEpisodes = !skipUndubbedEpisodes }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Checkbox(
+                                    checked = skipUndubbedEpisodes,
+                                    onCheckedChange = null,
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = CrunchyTeal,
+                                        checkmarkColor = Color.Black,
+                                        uncheckedColor = MaruTextMuted
+                                    )
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Skip undubbed episodes ($undubbedInBatchCount)",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Only queue episodes whose English dub has released so far.",
+                                        fontSize = 11.5.sp,
+                                        color = MaruTextMuted,
+                                        lineHeight = 15.sp
+                                    )
                                 }
                             }
                         }
@@ -2595,7 +2785,10 @@ fun AnimeDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    scope.launch { prefs.setAllowCellularDownload(!allowCellularDownload) }
+                                    scope.launch {
+                                        prefs.setAllowCellularDownload(!allowCellularDownload)
+                                        TorrentStreamService.onNetworkPolicyChanged(context)
+                                    }
                                 }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.Top,

@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,7 +18,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -114,10 +118,19 @@ fun SearchScreen(
     var rateLimitCountdownSec by remember(term, searchUsers, token) { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val browseGridState = rememberLazyGridState()
+    val resultsGridState = rememberLazyGridState()
+    val usersListState = rememberLazyListState()
 
     fun dismissKeyboard() {
         focusManager.clearFocus()
         keyboard?.hide()
+    }
+
+    LaunchedEffect(browseGridState.isScrollInProgress, resultsGridState.isScrollInProgress, usersListState.isScrollInProgress) {
+        if (browseGridState.isScrollInProgress || resultsGridState.isScrollInProgress || usersListState.isScrollInProgress) {
+            dismissKeyboard()
+        }
     }
 
     LaunchedEffect(term.isNotEmpty(), searchUsers, nsfwEnabled) {
@@ -245,6 +258,7 @@ fun SearchScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -288,6 +302,7 @@ fun SearchScreen(
                     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                     // ==================== EMBEDDED BROWSE HUB WHEN NOTHING IS SEARCHED ====================
                     LazyVerticalGrid(
+                        state = browseGridState,
                         columns = GridCells.Adaptive(posterMinSize),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp + miniBottom),
@@ -472,6 +487,7 @@ fun SearchScreen(
                         }
                         searchUsers && userResults.isEmpty() -> SearchMessage("No AniList users matched your search.")
                         searchUsers -> LazyColumn(
+                            state = usersListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp + LocalNanamiMiniplayerBottomPadding.current),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -489,6 +505,7 @@ fun SearchScreen(
                             "Show all results"
                         ) { dubbedOnly = false }
                         else -> LazyVerticalGrid(
+                            state = resultsGridState,
                             columns = GridCells.Adaptive(posterMinSize),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp + LocalNanamiMiniplayerBottomPadding.current),

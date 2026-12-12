@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.extensions.CrunchyrollStreamEngine
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
-import io.maru.manime.player.PlayerScreen
+import io.maru.manime.torrent.OfflineDownloadState
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
@@ -147,6 +147,7 @@ fun ProfileScreen(
     onLoginClick: () -> Unit,
     onAnimeClick: (AnimeMedia) -> Unit,
     onMediaUpdated: (AnimeMedia) -> Unit = {},
+    onStartPlayback: ((ActiveAnimePlayback) -> Unit)? = null,
     onPlaybackVisibilityChange: (Boolean) -> Unit = {},
     onCastOffline: (OfflineEpisodeEntry) -> Unit = {},
     activeCastKey: String? = null
@@ -157,6 +158,7 @@ fun ProfileScreen(
     val isTv = formFactor == NanamiDeviceFormFactor.TV
     val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 140.dp else 156.dp
     val allOfflineEpisodes by TorrentStreamService.offlineEpisodes.collectAsState()
+    val knownDubIds by KnownDubRegistry.dubbedIds.collectAsState()
     val offlineEpisodes = remember(allOfflineEpisodes, hideNsfwContent) {
         if (hideNsfwContent) allOfflineEpisodes.filter { it.isAdultContent == false } else allOfflineEpisodes
     }
@@ -173,7 +175,6 @@ fun ProfileScreen(
             }
         }
     }
-    var activeOfflinePlaying by remember { mutableStateOf<OfflineEpisodeEntry?>(null) }
     var selectedOfflineSeriesId by rememberSaveable { mutableStateOf<Int?>(null) }
     var selectedCategory by rememberSaveable(isTv) { mutableStateOf(if (isTv) "Watching" else "Downloads") }
     var deleteCandidate by remember { mutableStateOf<OfflineEpisodeEntry?>(null) }
@@ -191,12 +192,7 @@ fun ProfileScreen(
         }
     }
 
-    val notifyPlaybackVisibility by rememberUpdatedState(onPlaybackVisibilityChange)
-    val playingEntry = activeOfflinePlaying?.takeUnless { hideNsfwContent && it.isAdultContent != false }
-    val isOfflinePlayerVisible = playingEntry != null && prefs != null
-
     LaunchedEffect(hideNsfwContent, isVaultLoading) {
-        if (hideNsfwContent && activeOfflinePlaying?.isAdultContent != false) activeOfflinePlaying = null
         if (!isVaultLoading && selectedOfflineSeriesId != null && offlineEpisodes.none { it.mediaId == selectedOfflineSeriesId }) {
             selectedOfflineSeriesId = null
         }
@@ -205,54 +201,6 @@ fun ProfileScreen(
     LaunchedEffect(Unit) {
         TorrentStreamService.loadOfflineVault(context)
         isVaultLoading = false
-    }
-
-    DisposableEffect(isOfflinePlayerVisible) {
-        if (isOfflinePlayerVisible) notifyPlaybackVisibility(true)
-        onDispose {
-            if (isOfflinePlayerVisible) notifyPlaybackVisibility(false)
-        }
-    }
-
-    if (playingEntry != null && prefs != null) {
-        val entry = playingEntry
-        val preferredAudio by prefs.preferredAudio.collectAsState(initial = "SUB")
-        val cachedMedia = allLists.values.asSequence().flatten().firstOrNull { it.mediaId == entry.mediaId }
-        val playerMedia = cachedMedia?.let { media ->
-            if (!media.hasKnownAdultRating && entry.isAdultContent != null) {
-                media.copy(isAdult = entry.isAdultContent, hasKnownAdultRating = true)
-            } else media
-        } ?: entry.toAnimeSummary()
-        val seriesCompletedEps = remember(offlineEpisodes, entry.mediaId) {
-            offlineEpisodes
-                .filter { it.mediaId == entry.mediaId && it.isCompleted }
-                .sortedBy { it.episodeNumber }
-        }
-        val currentIdx = seriesCompletedEps.indexOfFirst { it.episodeNumber == entry.episodeNumber }
-        val prevOffline = if (currentIdx > 0) seriesCompletedEps[currentIdx - 1] else null
-        val nextOffline = if (currentIdx >= 0 && currentIdx < seriesCompletedEps.lastIndex) seriesCompletedEps[currentIdx + 1] else null
-
-        PlayerScreen(
-            media = playerMedia,
-            episodeNum = entry.episodeNumber,
-            episodeTitle = entry.episodeTitle,
-            initialAudioMode = if (entry.audioType == "DUAL_AUDIO") preferredAudio else entry.audioType,
-            hasEnglishDub = entry.audioType == "DUB" || entry.audioType == "DUAL_AUDIO" || playerMedia.hasEnglishDub,
-            prefs = prefs,
-            onEpisodeWatched = { episode ->
-                onMediaUpdated(playerMedia.copy(progress = maxOf(playerMedia.progress, episode)))
-            },
-            onSwitchEpisode = { targetEp ->
-                val match = seriesCompletedEps.firstOrNull { it.episodeNumber == targetEp }
-                    ?: if (targetEp < entry.episodeNumber) prevOffline else nextOffline
-                if (match != null) activeOfflinePlaying = match
-            },
-            hasPrevEpisode = prevOffline != null,
-            hasNextEpisode = nextOffline != null,
-            offlineOnly = true,
-            onBack = { activeOfflinePlaying = null }
-        )
-        return
     }
 
     // Order strictly: Downloads FIRST, followed by the AniList Lists!
@@ -265,7 +213,7 @@ fun ProfileScreen(
                 ordered += "Watching"
             }
             for ((name, items) in allLists) {
-                if (name != "Watching" && (items.isNotEmpty() || name in setOf("Planning", "Paused", "Dropped"))) {
+                if (name != "Watching" && (items.isNotEmpty() || name in setOf("Planning", "Completed", "Paused", "Dropped"))) {
                     ordered += name
                 }
             }
@@ -331,8 +279,8 @@ fun ProfileScreen(
     fun retryFailedDownload(item: OfflineEpisodeEntry) {
         val key = item.mediaId to item.episodeNumber
         if (retryingDownloads[key] == true) return
-        if (item.isAdultContent == false && TorrentStreamService.retryOfflineDownload(context, item)) {
-            Toast.makeText(context, "Retrying Episode ${item.episodeNumber} download…", Toast.LENGTH_SHORT).show()
+        if (TorrentStreamService.resumeOfflineDownload(context, item)) {
+            Toast.makeText(context, "Resuming Episode ${item.episodeNumber}…", Toast.LENGTH_SHORT).show()
             return
         }
         scope.launch {
@@ -558,6 +506,22 @@ fun ProfileScreen(
                         }
                     }
                 } else {
+                    val incompleteQueue = remember(offlineEpisodes) {
+                        offlineEpisodes
+                            .filter { !it.isCompleted }
+                            .sortedWith(
+                                compareBy<OfflineEpisodeEntry> {
+                                    when (it.state) {
+                                        OfflineDownloadState.DOWNLOADING -> 0
+                                        OfflineDownloadState.QUEUED -> 1
+                                        OfflineDownloadState.WAITING_FOR_NETWORK,
+                                        OfflineDownloadState.WAITING_FOR_WIFI -> 2
+                                        OfflineDownloadState.PAUSED -> 3
+                                        else -> 4
+                                    }
+                                }.thenByDescending { it.addedAt }
+                            )
+                    }
                     val groupedSeries = remember(offlineEpisodes) {
                         offlineEpisodes.groupBy { it.mediaId }.values
                             .sortedByDescending { eps -> eps.maxOf { it.addedAt } }
@@ -565,21 +529,24 @@ fun ProfileScreen(
                     val totalDownloadedBytes = remember(offlineEpisodes) {
                         offlineEpisodes.filter { it.isCompleted }.sumOf { it.sizeBytes }
                     }
+                    val retryableCount = remember(incompleteQueue) {
+                        incompleteQueue.count { it.state == OfflineDownloadState.FAILED || it.state.isWaitingOrPaused }
+                    }
                     var bulkDeleteSeriesEps by remember { mutableStateOf<List<OfflineEpisodeEntry>?>(null) }
 
                     bulkDeleteSeriesEps?.let { targetEps ->
                         val firstEp = targetEps.first()
                         val seriesTitle = firstEp.animeTitle
                         val seriesBytes = targetEps.filter { it.isCompleted }.sumOf { it.sizeBytes }
-                        val activeInSeries = targetEps.count { !it.isCompleted && it.failure == null }
+                        val activeInSeries = targetEps.count { !it.isCompleted && it.state != OfflineDownloadState.FAILED }
                         val sizeSuffix = seriesBytes.takeIf { it > 0L }?.let {
                             " (${android.text.format.Formatter.formatFileSize(context, it)})"
                         }.orEmpty()
                         val bodyText = buildString {
                             val noun = if (targetEps.size == 1) "episode" else "episodes"
-                            append("Remove all ${targetEps.size} saved $noun for $seriesTitle$sizeSuffix?")
+                            append("Remove all ${targetEps.size} $noun for $seriesTitle$sizeSuffix?")
                             if (activeInSeries > 0) {
-                                append("\n\nActive or queued downloads for this series will also be canceled.")
+                                append("\n\nActive, queued, or waiting downloads for this series will also be canceled.")
                             }
                         }
                         AlertDialog(
@@ -642,27 +609,138 @@ fun ProfileScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 NanamiAnimeCastInfoNoticeCard()
                                 val doneCount = offlineEpisodes.count { it.isCompleted }
-                                val summaryPrefix = if (totalDownloadedBytes > 0L) {
-                                    "$doneCount downloaded · ${android.text.format.Formatter.formatFileSize(context, totalDownloadedBytes)} · "
-                                } else ""
+                                val summaryParts = buildList {
+                                    if (doneCount > 0) {
+                                        val sizeTxt = android.text.format.Formatter.formatFileSize(context, totalDownloadedBytes)
+                                        add("$doneCount saved · $sizeTxt")
+                                    }
+                                    if (incompleteQueue.isNotEmpty()) {
+                                        add("${incompleteQueue.size} in queue")
+                                    }
+                                    add("Hold a cover to delete")
+                                }
                                 Text(
-                                    text = "${summaryPrefix}Hold a cover to delete",
+                                    text = summaryParts.joinToString(" · "),
                                     fontSize = 12.sp,
                                     color = MaruTextMuted
                                 )
                             }
                         }
+
+                        if (incompleteQueue.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "dl_queue_header") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Active & Queued (${incompleteQueue.size})",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                    if (retryableCount > 0) {
+                                        TextButton(
+                                            onClick = {
+                                                val resumed = TorrentStreamService.retryAllFailedDownloads(context)
+                                                if (resumed > 0) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Resuming $resumed download${if (resumed == 1) "" else "s"}…",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                } else {
+                                                    incompleteQueue
+                                                        .filter { it.state == OfflineDownloadState.FAILED || it.state.isWaitingOrPaused }
+                                                        .firstOrNull()
+                                                        ?.let(::retryFailedDownload)
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Refresh,
+                                                contentDescription = null,
+                                                tint = CrunchyOrange,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = "Resume All",
+                                                color = CrunchyOrange,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            items(
+                                items = incompleteQueue,
+                                span = { GridItemSpan(maxLineSpan) },
+                                key = { "dl_q_${it.mediaId}_${it.episodeNumber}" }
+                            ) { queueItem ->
+                                val isWatched = (watchedProgressByMediaId[queueItem.mediaId] ?: 0) >= queueItem.episodeNumber
+                                OfflineEpisodeDownloadCard(
+                                    item = queueItem,
+                                    showSeriesTitle = true,
+                                    canPlay = queueItem.isCompleted,
+                                    isActiveCast = activeCastKey == "anime:${queueItem.mediaId}:e${queueItem.episodeNumber}",
+                                    isWatched = isWatched,
+                                    onPlay = {
+                                        if (queueItem.isCompleted && onStartPlayback != null) {
+                                            val fromLists = allLists.values.asSequence().flatten()
+                                                .firstOrNull { it.mediaId == queueItem.mediaId }
+                                            val cached = OfflineVault.getSeriesMetadata(context, queueItem.mediaId)?.media
+                                            val targetMedia = fromLists ?: cached ?: queueItem.toAnimeSummary()
+                                            onStartPlayback(
+                                                ActiveAnimePlayback(
+                                                    media = targetMedia,
+                                                    episodeNum = queueItem.episodeNumber,
+                                                    episodeTitle = queueItem.episodeTitle,
+                                                    initialAudioMode = if (queueItem.audioType == "DUAL_AUDIO") "SUB" else queueItem.audioType,
+                                                    hasEnglishDub = queueItem.audioType == "DUB" || queueItem.audioType == "DUAL_AUDIO" || targetMedia.hasEnglishDub,
+                                                    offlineOnly = true
+                                                )
+                                            )
+                                        }
+                                    },
+                                    onCast = { onCastOffline(queueItem) },
+                                    onPause = {
+                                        TorrentStreamService.pauseOfflineDownload(
+                                            context,
+                                            queueItem.mediaId,
+                                            queueItem.episodeNumber
+                                        )
+                                    },
+                                    onRetry = { retryFailedDownload(queueItem) },
+                                    onDelete = { deleteCandidate = queueItem }
+                                )
+                            }
+                        }
+
                         items(groupedSeries, key = { "dl_series_${it.first().mediaId}" }) { eps ->
                             val seriesMedia = eps.first().toAnimeSummary()
                             val completedCount = eps.count { it.isCompleted }
-                            val activeCount = eps.count { !it.isCompleted && it.failure == null }
+                            val downloadingCount = eps.count { !it.isCompleted && it.state.isActiveOrQueued }
+                            val waitingCount = eps.count { !it.isCompleted && it.state.isWaitingOrPaused }
+                            val failedCount = eps.count { !it.isCompleted && it.state == OfflineDownloadState.FAILED }
                             val watchedProg = watchedProgressByMediaId[seriesMedia.mediaId] ?: 0
-                            val watchedCount = eps.count { watchedProg >= it.episodeNumber }
-                            val allEpsWatched = completedCount > 0 && watchedCount >= eps.size && activeCount == 0
+                            val watchedCount = eps.count { it.isCompleted && watchedProg >= it.episodeNumber }
+                            val allEpsWatched = completedCount > 0 &&
+                                watchedCount >= completedCount &&
+                                downloadingCount == 0 &&
+                                waitingCount == 0 &&
+                                failedCount == 0
                             val epCountLabel = when {
-                                activeCount > 0 -> "$completedCount/${eps.size} Ready • Downloading…"
-                                !allEpsWatched && watchedCount > 0 -> "${eps.size} Saved • $watchedCount/${eps.size} Watched"
-                                else -> "${eps.size} ${if (eps.size == 1) "Episode" else "Episodes"} Saved"
+                                downloadingCount > 0 -> "$completedCount/${eps.size} Ready • Downloading…"
+                                waitingCount > 0 && completedCount == 0 -> "$waitingCount Waiting / Paused"
+                                waitingCount > 0 -> "$completedCount Saved • $waitingCount Waiting"
+                                failedCount > 0 && completedCount == 0 -> "$failedCount Failed • Tap to retry"
+                                failedCount > 0 -> "$completedCount Saved • $failedCount Failed"
+                                !allEpsWatched && watchedCount > 0 -> "$completedCount Saved • $watchedCount/$completedCount Watched"
+                                else -> "$completedCount ${if (completedCount == 1) "Episode" else "Episodes"} Saved"
                             }
                             PosterCard(
                                 media = seriesMedia,
@@ -693,7 +771,9 @@ fun ProfileScreen(
                     }
                 }
             } else {
-                val listForTab = allLists[activeCat].orEmpty().distinctBy { it.mediaId }
+                val listForTab = remember(allLists, activeCat) {
+                    allLists[activeCat].orEmpty().distinctBy { it.mediaId }
+                }
                 if (isLoading && listForTab.isEmpty() && anilistToken.isNotBlank()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = CrunchyOrange)
@@ -735,9 +815,10 @@ fun ProfileScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box {
                                 var showSortMenu by remember { mutableStateOf(false) }
@@ -835,7 +916,7 @@ fun ProfileScreen(
 
                                 Surface(
                                     onClick = {
-                                        val dubbed = sortedList.filter { it.hasEnglishDub }
+                                        val dubbed = sortedList.filter { it.hasEnglishDub || it.mediaId in knownDubIds }
                                         if (dubbed.isNotEmpty()) {
                                             onAnimeClick(dubbed.random())
                                         } else {
@@ -974,6 +1055,7 @@ private fun OfflineEpisodeDownloadCard(
     isWatched: Boolean = false,
     onPlay: () -> Unit,
     onCast: () -> Unit,
+    onPause: () -> Unit = {},
     onRetry: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -982,6 +1064,16 @@ private fun OfflineEpisodeDownloadCard(
         animationSpec = tween(250),
         label = "dl_progress"
     )
+    val isWaitingOrPaused = !item.isCompleted && item.state.isWaitingOrPaused
+    val isActiveOrQueued = !item.isCompleted && item.state.isActiveOrQueued
+    val isFailed = !item.isCompleted && item.state == OfflineDownloadState.FAILED
+    val statusColor = when {
+        item.isCompleted -> CrunchyTeal
+        isFailed -> Color(0xFFFF8A80)
+        item.state == OfflineDownloadState.WAITING_FOR_NETWORK || item.state == OfflineDownloadState.WAITING_FOR_WIFI -> Color(0xFFFFD166)
+        item.state == OfflineDownloadState.PAUSED -> MaruTextMuted
+        else -> CrunchyOrange
+    }
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         border = MaruGlassBorderSoft
@@ -997,7 +1089,7 @@ private fun OfflineEpisodeDownloadCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .width(120.dp)
+                        .width(104.dp)
                         .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(4.dp))
                         .background(CrunchyCardBg),
@@ -1038,7 +1130,7 @@ private fun OfflineEpisodeDownloadCard(
                     if (showSeriesTitle) {
                         Text(
                             text = item.animeTitle,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaruTextMuted,
                             maxLines = 1,
@@ -1047,12 +1139,12 @@ private fun OfflineEpisodeDownloadCard(
                     }
                     Text(
                         text = "E${item.episodeNumber} • ${item.episodeTitle}",
-                        fontSize = 13.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isWatched) Color(0xFFD5D8E0) else Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        lineHeight = 18.sp
+                        lineHeight = 17.sp
                     )
                     val sizeMb = (item.sizeBytes / (1024 * 1024)).coerceAtLeast(1)
                     val audioBadge = when (item.audioType) {
@@ -1060,20 +1152,36 @@ private fun OfflineEpisodeDownloadCard(
                         "DUB" -> "Dub"
                         else -> "Sub"
                     }
+                    val speedSuffix = when {
+                        item.downloadSpeedKbps >= 1024 -> String.format(" • %.1f MB/s", item.downloadSpeedKbps / 1024f)
+                        item.downloadSpeedKbps > 0 -> " • ${item.downloadSpeedKbps} KB/s"
+                        else -> ""
+                    }
+                    val peersSuffix = if (item.connectedPeers > 0) " • ${item.connectedPeers}p" else ""
+                    val statusLabel = when {
+                        item.isCompleted -> "${item.quality} • $audioBadge • ${sizeMb} MB"
+                        isFailed -> item.failure ?: "Download failed"
+                        item.state == OfflineDownloadState.WAITING_FOR_NETWORK ->
+                            item.statusText ?: "Waiting for internet (${item.progressPercent}%) • Auto-resumes"
+                        item.state == OfflineDownloadState.WAITING_FOR_WIFI ->
+                            item.statusText ?: "Waiting for Wi-Fi (${item.progressPercent}%) • Auto-resumes"
+                        item.state == OfflineDownloadState.PAUSED ->
+                            item.statusText ?: "Paused (${item.progressPercent}%) • Tap Resume"
+                        item.state == OfflineDownloadState.QUEUED ->
+                            item.statusText ?: "Queued…"
+                        !item.statusText.isNullOrBlank() ->
+                            if (item.downloadSpeedKbps > 0 && !item.statusText.contains("KB/s") && !item.statusText.contains("MB/s")) {
+                                "${item.statusText}$speedSuffix$peersSuffix"
+                            } else item.statusText
+                        item.progressPercent == 0 -> "Connecting to source…"
+                        else -> "Downloading ${item.progressPercent}%$speedSuffix$peersSuffix"
+                    }
                     Text(
-                        text = when {
-                            item.isCompleted -> "${item.quality} • $audioBadge • ${sizeMb} MB"
-                            item.failure != null -> item.failure
-                            !item.statusText.isNullOrBlank() -> item.statusText
-                            item.progressPercent == 0 -> "Connecting to source…"
-                            else -> "Downloading ${item.progressPercent}%"
-                        },
+                        text = statusLabel,
                         fontSize = 11.5.sp,
-                        color = when {
-                            item.isCompleted -> CrunchyTeal
-                            item.failure != null -> Color(0xFFFF8A80)
-                            else -> CrunchyOrange
-                        },
+                        color = statusColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         lineHeight = 15.sp
                     )
                 }
@@ -1090,26 +1198,36 @@ private fun OfflineEpisodeDownloadCard(
                                 tint = if (isActiveCast) CrunchyOrange else CrunchyTeal
                             )
                         }
-                    }
-                    if (item.failure != null) {
+                    } else if (isActiveOrQueued) {
+                        IconButton(
+                            onClick = onPause,
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
+                        ) {
+                            Icon(Icons.Default.Pause, contentDescription = "Pause download", tint = CrunchyOrange)
+                        }
+                    } else if (isWaitingOrPaused || isFailed) {
                         IconButton(
                             onClick = onRetry,
                             modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = CrunchyOrange)
+                            Icon(
+                                imageVector = if (isFailed) Icons.Default.Refresh else Icons.Default.PlayArrow,
+                                contentDescription = if (isFailed) "Retry download" else "Resume download",
+                                tint = CrunchyOrange
+                            )
                         }
                     }
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
                     ) {
-                        val label = if (item.isCompleted || item.failure != null) "Delete download" else "Cancel download"
+                        val label = if (item.isCompleted || isFailed) "Delete download" else "Cancel download"
                         Icon(Icons.Default.DeleteOutline, contentDescription = label, tint = MaruTextMuted)
                     }
                 }
             }
 
-            if (!item.isCompleted && item.failure == null) {
+            if (!item.isCompleted && !isFailed) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { animPct },
@@ -1117,7 +1235,7 @@ private fun OfflineEpisodeDownloadCard(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp)),
-                    color = CrunchyOrange,
+                    color = statusColor,
                     trackColor = CrunchyBorder
                 )
             }

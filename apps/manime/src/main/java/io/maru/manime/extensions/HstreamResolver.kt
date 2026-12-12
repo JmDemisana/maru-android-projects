@@ -16,6 +16,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.IOException
@@ -28,21 +29,34 @@ internal object HstreamResolver {
     const val SOURCE_NAME = "Hstream"
     private val site = "https://hstream.moe/".toHttpUrl()
     private val playbackEndpoint = site.resolve("player/api")!!
-    private val videoHeaders = mapOf("Referer" to site.toString())
+    private val videoHeaders = mapOf(
+        "Referer" to site.toString(),
+        "Origin" to "https://hstream.moe",
+        "User-Agent" to StremioAddonClient.BROWSER_UA
+    )
     private val client = OkHttpClient.Builder()
-        .callTimeout(8, TimeUnit.SECONDS)
-        .followRedirects(false)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
-    private val mediaHosts = setOf(
+
+    private val knownMediaHosts = setOf(
         "imoto-str.ane-h.xyz", "chibi-str.imoto-h.xyz", "koneko-str.musume-h.xyz",
-        "shinobu-str.rorikon-h.xyz", "oppai-str.shoujo-h.org"
+        "shinobu-str.rorikon-h.xyz", "oppai-str.shoujo-h.org", "komako-b-str.musume-h.xyz"
+    )
+    private val trustedCdnHostRegex = Regex(
+        "^[a-z0-9-]+\\.(?:[a-z0-9-]+-h\\.(?:xyz|org|com|net)|hstream\\.moe)$",
+        RegexOption.IGNORE_CASE
     )
     private val assetSegment = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]*")
-    private val slugEpisodeRegex = Regex("^/hentai/([a-z0-9]+(?:-[a-z0-9]+)*)-(\\d{1,3})/?$", RegexOption.IGNORE_CASE)
-    private val videoEpisodeSuffixRegex = Regex("^(.*?)\\s+Episode\\s+(\\d{1,3})$", RegexOption.IGNORE_CASE)
-    private val cardEpisodeSuffix = Regex("\\s*(?:-|Episode)\\s*\\d{1,3}$", RegexOption.IGNORE_CASE)
+    private val slugEpisodeRegex = Regex("^/hentai/([a-z0-9]+(?:-[a-z0-9]+)*)-0*(\\d{1,3})/?$", RegexOption.IGNORE_CASE)
+    private val videoEpisodeSuffixRegex = Regex("^(.*?)\\s+Episode\\s+0*(\\d{1,3})$", RegexOption.IGNORE_CASE)
+    private val cardEpisodeSuffix = Regex("\\s*(?:-|Episode)\\s*0*\\d{1,3}$", RegexOption.IGNORE_CASE)
 
     private data class Series(val slug: String, val title: String, val episodes: Int)
+    private data class SlugMatch(val slug: String, val matchedTitle: String, val score: Int)
 
     private val verifiedByAniListId = mapOf(
         10851 to Series("euphoria", "Euphoria", 6),
@@ -80,24 +94,53 @@ internal object HstreamResolver {
         }
 
         val attemptedSlugs = mutableSetOf<String>()
-        for (queries in buildSearchQueries(candidateTitles).take(24).chunked(6)) {
-            val slugs = coroutineScope {
+
+        // 1. Search Hstream pages (with page-2 fallback when page 1 misses older episodes of multi-entry franchises)
+        for (queries in buildSearchQueries(candidateTitles).take(18).chunked(6)) {
+            val matches = coroutineScope {
                 queries.map { query -> async { searchEpisodeSlugs(query, candidateTitles, episode, lookupHealth) } }
-                    .awaitAll().flatten().distinct()
+                    .awaitAll().flatten()
             }
-            if (slugs.size > 1) {
-                lookupHealth?.recordUnverifiedMatch()
-                return@withContext emptyList()
+            val rankedSlugs = matches
+                .groupBy { it.slug }
+                .mapValues { (_, group) -> group.maxOf { it.score } }
+                .entries
+                .sortedByDescending { it.value }
+                .map { it.key }
+
+            for (slug in rankedSlugs.take(3)) {
+                if (!attemptedSlugs.add(slug)) continue
+                val streams = resolveEpisodeSlug(slug, episode, candidateTitles, lookupHealth)
+                if (streams.isNotEmpty()) {
+                    discoveredSlugByAniListId[anilistId] = slug
+                    return@withContext streams
+                }
             }
-            val slug = slugs.singleOrNull() ?: continue
-            if (!attemptedSlugs.add(slug)) continue
+        }
+
+        // 2. Direct slug probe fallback (handles franchises where episode 1 was pushed off search page 1-2)
+        val directCandidates = candidateTitles
+            .mapNotNull(::toSlugCandidate)
+            .distinct()
+            .filter { it !in attemptedSlugs }
+            .take(4)
+        for (slug in directCandidates) {
+            attemptedSlugs.add(slug)
             val streams = resolveEpisodeSlug(slug, episode, candidateTitles, lookupHealth)
             if (streams.isNotEmpty()) {
                 discoveredSlugByAniListId[anilistId] = slug
                 return@withContext streams
             }
         }
+
         emptyList()
+    }
+
+    private fun toSlugCandidate(title: String): String? {
+        val slug = title.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+        return slug.takeIf { it.length in 3..80 }
     }
 
     private suspend fun searchEpisodeSlugs(
@@ -105,16 +148,35 @@ internal object HstreamResolver {
         aliases: List<String>,
         episode: Int,
         lookupHealth: StreamLookupHealth?
-    ): List<String> {
-        val url = site.newBuilder().addPathSegment("search").addQueryParameter("search", query).build()
-        val request = Request.Builder().url(url).header("User-Agent", StremioAddonClient.BROWSER_UA).build()
+    ): List<SlugMatch> {
+        val page1 = fetchSearchPageMatches(query, page = 1, aliases = aliases, episode = episode, lookupHealth = lookupHealth)
+        if (page1.first.isNotEmpty() || !page1.second) return page1.first
+        // Page 1 had cards (and pagination link) but missed this episode (e.g. older Episode 1 pushed to page 2)
+        return fetchSearchPageMatches(query, page = 2, aliases = aliases, episode = episode, lookupHealth = lookupHealth).first
+    }
+
+    private suspend fun fetchSearchPageMatches(
+        query: String,
+        page: Int,
+        aliases: List<String>,
+        episode: Int,
+        lookupHealth: StreamLookupHealth?
+    ): Pair<List<SlugMatch>, Boolean> {
+        val urlBuilder = site.newBuilder().addPathSegment("search").addQueryParameter("search", query)
+        if (page > 1) urlBuilder.addQueryParameter("page", page.toString())
+        val request = Request.Builder().url(urlBuilder.build()).header("User-Agent", StremioAddonClient.BROWSER_UA).build()
         val html = try {
             client.fetch(request, lookupHealth)
         } catch (_: IOException) {
             lookupHealth?.recordFailure()
             null
-        } ?: return emptyList()
-        return Jsoup.parse(html, site.toString()).select("a[href*='/hentai/']").mapNotNull { anchor ->
+        } ?: return emptyList<SlugMatch>() to false
+
+        val doc = Jsoup.parse(html, site.toString())
+        val hasNextPage = doc.selectFirst("a[href*='page=${page + 1}']") != null
+        val normalizedAliases = aliases.map { it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), " ").trim() }.toSet()
+
+        val found = doc.select("a[href*='/hentai/']").mapNotNull { anchor ->
             val episodeUrl = site.resolve(anchor.attr("href")) ?: return@mapNotNull null
             if (episodeUrl.host != site.host || !episodeUrl.isHttps) return@mapNotNull null
             val match = slugEpisodeRegex.matchEntire(episodeUrl.encodedPath) ?: return@mapNotNull null
@@ -122,13 +184,20 @@ internal object HstreamResolver {
             val slug = match.groupValues[1].lowercase(Locale.ROOT)
             val imageLabel = anchor.selectFirst("img[alt]")?.attr("alt").orEmpty()
             val title = cardEpisodeSuffix.replace(imageLabel, "").trim()
-            if (matchesHstreamSeriesTitle(title, aliases) || matchesHstreamSeriesTitle(slug, aliases)) {
-                slug
+            val titleMatched = matchesHstreamSeriesTitle(title, aliases)
+            val slugMatched = matchesHstreamSeriesTitle(slug, aliases)
+            if (titleMatched || slugMatched) {
+                val normTitle = title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), " ").trim()
+                val normSlug = slug.replace('-', ' ').trim()
+                val exactBonus = if (normTitle in normalizedAliases || normSlug in normalizedAliases) 100 else 0
+                val score = exactBonus + (if (titleMatched) 40 else 0) + (if (slugMatched) 20 else 0) - slug.length.coerceAtMost(40)
+                SlugMatch(slug, title, score)
             } else {
                 lookupHealth?.recordUnverifiedMatch()
                 null
             }
         }
+        return found to hasNextPage
     }
 
     internal fun buildSearchQueries(candidateTitles: List<String>): List<String> = sourceTitleQueries(candidateTitles)
@@ -138,6 +207,14 @@ internal object HstreamResolver {
 
     internal fun validatedAssetPath(raw: String): String? =
         raw.trim('/').takeIf { path -> path.split('/').all(assetSegment::matches) }
+
+    internal fun isTrustedMediaHost(host: HttpUrl): Boolean {
+        if (!host.isHttps || host.port != 443 || host.encodedPath != "/" ||
+            host.username.isNotEmpty() || host.password.isNotEmpty() || host.query != null || host.fragment != null
+        ) return false
+        val h = host.host.lowercase(Locale.ROOT)
+        return h in knownMediaHosts || trustedCdnHostRegex.matches(h)
+    }
 
     private suspend fun resolveEpisodeSlug(
         seriesSlug: String,
@@ -150,12 +227,19 @@ internal object HstreamResolver {
         val session = client.newBuilder().cookieJar(cookieJar).build()
         return try {
             val pageRequest = Request.Builder().url(episodeUrl).header("User-Agent", StremioAddonClient.BROWSER_UA).build()
-            val html = session.fetch(pageRequest, lookupHealth) ?: return emptyList()
-            val document = Jsoup.parse(html, episodeUrl.toString())
+            val fetched = session.fetchWithFinalUrl(pageRequest, lookupHealth) ?: return emptyList()
+            val finalUrl = fetched.first
+            if (!finalUrl.isHttps || finalUrl.host != site.host) return emptyList()
+            val html = fetched.second
+            val document = Jsoup.parse(html, finalUrl.toString())
+            val expectedPath = finalUrl.encodedPath.trimEnd('/')
             val exactEpisode = document.select("script[type='application/ld+json']").any { node ->
                 val metadata = runCatching { JSONObject(node.data()) }.getOrNull() ?: return@any false
                 if (metadata.optString("@type") != "VideoObject") return@any false
-                if (metadata.optString("url").toHttpUrlOrNull() != episodeUrl) return@any false
+                val metaUrl = metadata.optString("url").toHttpUrlOrNull() ?: return@any false
+                if (!metaUrl.isHttps || metaUrl.host != site.host || metaUrl.encodedPath.trimEnd('/') != expectedPath) {
+                    return@any false
+                }
                 val videoName = metadata.optString("name").trim()
                 val match = videoEpisodeSuffixRegex.matchEntire(videoName) ?: return@any false
                 val seriesName = match.groupValues[1].trim()
@@ -173,7 +257,7 @@ internal object HstreamResolver {
             val request = Request.Builder().url(playbackEndpoint)
                 .header("User-Agent", StremioAddonClient.BROWSER_UA)
                 .header("Origin", "https://hstream.moe")
-                .header("Referer", episodeUrl.toString())
+                .header("Referer", finalUrl.toString())
                 .header("Accept", "application/json")
                 .header("X-Requested-With", "XMLHttpRequest")
                 .header("X-XSRF-TOKEN", URLDecoder.decode(csrf.value, "UTF-8"))
@@ -181,25 +265,73 @@ internal object HstreamResolver {
                 .build()
             val payload = session.fetch(request, lookupHealth)?.let(::JSONObject) ?: return emptyList()
             val path = validatedAssetPath(payload.optString("stream_url")) ?: return emptyList()
-            val domains = payload.optJSONArray("stream_domains") ?: return emptyList()
-            (0 until domains.length()).mapNotNull { index ->
-                val host = domains.optString(index).toHttpUrlOrNull() ?: return@mapNotNull null
-                if (!host.isHttps || host.port != 443 || host.host !in mediaHosts || host.encodedPath != "/" ||
-                    host.username.isNotEmpty() || host.password.isNotEmpty() || host.query != null || host.fragment != null
-                ) return@mapNotNull null
+
+            // Prefer Asia CDN mirrors first (significantly faster in SEA/Asia), then standard stream_domains
+            val orderedDomains = buildList {
+                fun appendDomains(arr: JSONArray?) {
+                    if (arr == null) return
+                    for (i in 0 until arr.length()) {
+                        val host = arr.optString(i).toHttpUrlOrNull() ?: continue
+                        if (isTrustedMediaHost(host)) add(host)
+                    }
+                }
+                appendDomains(payload.optJSONArray("asia_stream_domains"))
+                appendDomains(payload.optJSONArray("stream_domains"))
+            }.distinctBy { it.host.lowercase(Locale.ROOT) }
+            if (orderedDomains.isEmpty()) return emptyList()
+
+            // Probe subtitle availability once on the primary mirror so missing ASS files do not cause 404 errors
+            val primaryBase = orderedDomains.first().newBuilder().addPathSegments(path).build()
+            val hasAss = session.headOk(primaryBase.newBuilder().addPathSegment("eng.ass").build())
+            val hasVtt = !hasAss && session.headOk(primaryBase.newBuilder().addPathSegment("eng.vtt").build())
+            val has1080Dash = session.headOk(primaryBase.newBuilder().addPathSegments("1080/manifest.mpd").build())
+            val hasDirectMp4 = session.headOk(primaryBase.newBuilder().addPathSegment("x264.720p.mp4").build())
+
+            val links = mutableListOf<StreamLink>()
+            orderedDomains.forEachIndexed { domainIndex, host ->
                 val base = host.newBuilder().addPathSegments(path).build()
-                val streamPath = if (payload.optInt("legacy") != 0) "x264.720p.mp4" else "720/manifest.mpd"
-                StreamLink(
-                    url = base.newBuilder().addPathSegments(streamPath).build().toString(),
+                val mirrorPenalty = domainIndex * 8
+                val subs = buildList {
+                    if (hasAss) add(SubtitleTrack(base.newBuilder().addPathSegment("eng.ass").build().toString(), "en", isDefault = true))
+                    else if (hasVtt) add(SubtitleTrack(base.newBuilder().addPathSegment("eng.vtt").build().toString(), "en", isDefault = true))
+                }
+                if (has1080Dash) {
+                    links += StreamLink(
+                        url = base.newBuilder().addPathSegments("1080/manifest.mpd").build().toString(),
+                        quality = "1080p",
+                        sourceName = SOURCE_NAME,
+                        methodType = "DIRECT",
+                        headers = videoHeaders,
+                        subtitles = subs,
+                        score = 840 - mirrorPenalty,
+                        verifiedAdultEpisode = true
+                    )
+                }
+                // Direct progressive MP4 works for BOTH streaming AND offline downloads (live-verified HTTP 200!)
+                if (hasDirectMp4 || payload.optInt("legacy") != 0) {
+                    links += StreamLink(
+                        url = base.newBuilder().addPathSegment("x264.720p.mp4").build().toString(),
+                        quality = "720p",
+                        sourceName = SOURCE_NAME,
+                        methodType = "DIRECT",
+                        headers = videoHeaders,
+                        subtitles = subs,
+                        score = 815 - mirrorPenalty,
+                        verifiedAdultEpisode = true
+                    )
+                }
+                links += StreamLink(
+                    url = base.newBuilder().addPathSegments("720/manifest.mpd").build().toString(),
                     quality = "720p",
                     sourceName = SOURCE_NAME,
                     methodType = "DIRECT",
                     headers = videoHeaders,
-                    subtitles = listOf(SubtitleTrack(base.newBuilder().addPathSegment("eng.ass").build().toString(), "en")),
-                    score = 780,
+                    subtitles = subs,
+                    score = 790 - mirrorPenalty,
                     verifiedAdultEpisode = true
                 )
-            }.distinctBy { it.url }
+            }
+            links.distinctBy { it.url }
         } catch (e: CancellationException) {
             throw e
         } catch (_: IOException) {
@@ -212,6 +344,29 @@ internal object HstreamResolver {
             emptyList()
         }
     }
+
+    private suspend fun OkHttpClient.headOk(url: HttpUrl): Boolean {
+        val req = Request.Builder()
+            .url(url)
+            .head()
+            .header("User-Agent", StremioAddonClient.BROWSER_UA)
+            .header("Referer", site.toString())
+            .build()
+        return runCatching {
+            newCall(req).readResponse { resp -> resp.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    private suspend fun OkHttpClient.fetchWithFinalUrl(request: Request, lookupHealth: StreamLookupHealth?): Pair<HttpUrl, String>? =
+        newCall(request).readResponse { response ->
+            if (response.isSuccessful) {
+                val body = response.body?.string() ?: return@readResponse null
+                response.request.url to body
+            } else {
+                if (response.code != 404) lookupHealth?.recordFailure()
+                null
+            }
+        }
 
     private suspend fun OkHttpClient.fetch(request: Request, lookupHealth: StreamLookupHealth?): String? =
         newCall(request).readResponse { response ->

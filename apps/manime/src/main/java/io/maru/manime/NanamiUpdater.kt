@@ -25,7 +25,9 @@ internal data class NanamiRelease(
     val code: Long,
     val sha256: String,
     val bytes: Long,
-    val apkFileName: String = "nanami-anime-$version.apk"
+    val apkFileName: String = "nanami-anime-$version.apk",
+    val headline: String? = null,
+    val notes: List<String> = emptyList()
 )
 
 class NanamiUpdateFileProvider : FileProvider()
@@ -77,7 +79,16 @@ internal object NanamiUpdater {
         check(version.isNotBlank() && code > 0 && bytes in 1..MAX_APK_BYTES && sha256Pattern.matches(hash)) {
             "The published update information is invalid."
         }
-        return NanamiRelease(tag, version, code, hash, bytes, apkFileName)
+        val headline = data.optString("headline").trim().takeIf { it.isNotEmpty() }
+        val notesArr = data.optJSONArray("notes")
+        val notes = buildList {
+            if (notesArr != null) {
+                for (i in 0 until notesArr.length()) {
+                    notesArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                }
+            }
+        }
+        return NanamiRelease(tag, version, code, hash, bytes, apkFileName, headline, notes)
     }
 
     suspend fun latestStable(): NanamiRelease? = withContext(Dispatchers.IO) {
@@ -107,7 +118,16 @@ internal object NanamiUpdater {
         check(data.getString("versionName") == version && code > 0 && bytes in 1..MAX_APK_BYTES && sha256Pattern.matches(hash)) {
             "The published update information is invalid."
         }
-        return NanamiRelease(tag, version, code, hash, bytes)
+        val headline = data.optString("headline").trim().takeIf { it.isNotEmpty() }
+        val notesArr = data.optJSONArray("notes")
+        val notes = buildList {
+            if (notesArr != null) {
+                for (i in 0 until notesArr.length()) {
+                    notesArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                }
+            }
+        }
+        return NanamiRelease(tag, version, code, hash, bytes, headline = headline, notes = notes)
     }
 
     private fun versionOrder(tag: String): Long {

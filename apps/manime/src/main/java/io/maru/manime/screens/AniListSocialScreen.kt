@@ -24,6 +24,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -58,6 +61,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.maru.manime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -301,6 +305,7 @@ fun AniListPostComposerOverlay(
     var showYouTubeDialog by remember { mutableStateOf(false) }
     var youtubeInput by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
+    val editorFocusRequester = remember { FocusRequester() }
 
     fun startUpload(item: PendingPostPhoto) {
         scope.launch {
@@ -313,12 +318,14 @@ fun AniListPostComposerOverlay(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val msg = e.message?.take(60) ?: "Upload failed"
                 attachments = attachments.map {
                     if (it.id == item.id) it.copy(
                         isUploading = false,
-                        errorMessage = e.message?.take(60) ?: "Upload failed"
+                        errorMessage = msg
                     ) else it
                 }
+                Toast.makeText(context, "Image upload failed: $msg", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -552,6 +559,12 @@ fun AniListPostComposerOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = if (attachments.isEmpty()) 160.dp else 96.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    runCatching { editorFocusRequester.requestFocus() }
+                                }
                         ) {
                             if (draft.text.isEmpty()) {
                                 Text(
@@ -574,7 +587,9 @@ fun AniListPostComposerOverlay(
                                     lineHeight = 24.sp
                                 ),
                                 cursorBrush = SolidColor(CrunchyOrange),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(editorFocusRequester)
                             )
                         }
 
@@ -1369,6 +1384,7 @@ fun AniListSocialScreen(
     var feed by remember { mutableStateOf<List<AniListActivity>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var loadMoreJob by remember { mutableStateOf<Job?>(null) }
     var hasMore by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
 
@@ -1389,6 +1405,9 @@ fun AniListSocialScreen(
     androidx.activity.compose.BackHandler(enabled = !isTabMode) { onBack() }
 
     LaunchedEffect(selectedScope, selectedType, anilistToken, reloadNonce) {
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        isLoadingMore = false
         isLoading = true
         loadFailed = false
         page = 1
@@ -1622,6 +1641,16 @@ fun AniListSocialScreen(
             }
         }
 
+        if (isLoading && visibleFeed.isNotEmpty()) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = CrunchyOrange,
+                trackColor = Color.Transparent
+            )
+        }
+
         val miniBottom = LocalNanamiMiniplayerBottomPadding.current
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -1808,20 +1837,24 @@ fun AniListSocialScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                if (isLoadingMore) return@OutlinedButton
+                                if (isLoadingMore || isLoading) return@OutlinedButton
                                 isLoadingMore = true
                                 val nextPage = page + 1
-                                scope.launch {
+                                val reqScope = selectedScope
+                                val reqType = selectedType
+                                loadMoreJob?.cancel()
+                                loadMoreJob = scope.launch {
                                     try {
                                         val more = withContext(Dispatchers.IO) {
                                             AniListClient.getActivities(
                                                 page = nextPage,
                                                 perPage = 25,
-                                                isFollowing = selectedScope.isFollowing,
+                                                isFollowing = reqScope.isFollowing,
                                                 token = anilistToken.ifBlank { null },
-                                                typeFilter = selectedType.apiValue
+                                                typeFilter = reqType.apiValue
                                             )
                                         }
+                                        if (reqScope != selectedScope || reqType != selectedType) return@launch
                                         if (more.isEmpty()) {
                                             hasMore = false
                                         } else {

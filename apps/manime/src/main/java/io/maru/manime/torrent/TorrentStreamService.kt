@@ -7,7 +7,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -108,7 +110,9 @@ internal fun selectDownloadCandidates(
     }
 
     val eligibleStreams = if (requireVerifiedAdultEpisode) {
-        streams.filter { it.verifiedAdultEpisode && !it.isTorrent }
+        val verifiedDirect = streams.filter { it.verifiedAdultEpisode && !it.isTorrent }
+        val verifiedTorrent = streams.filter { it.verifiedAdultEpisode && it.isTorrent }
+        verifiedDirect + verifiedTorrent
     } else streams
     val matchingAudio = eligibleStreams.filter {
         it.audioType == preferredAudio || it.audioType == "DUAL_AUDIO"
@@ -134,6 +138,7 @@ internal fun selectDownloadCandidates(
                     fileIdx = s.fileIdx,
                     audioType = s.audioType,
                     quality = s.quality,
+                    verifiedAdultEpisode = s.verifiedAdultEpisode,
                     subtitles = s.subtitles
                 )
             else -> null
@@ -225,7 +230,15 @@ internal fun decodeOfflineCandidates(rawJson: String?): List<OfflineDownloadCand
     }
 }
 
+internal enum class DownloadNetworkPolicyResult {
+    ALLOWED,
+    NO_NETWORK,
+    CELLULAR_BLOCKED
+}
+
 private class OfflineDownloadException(message: String) : Exception(message)
+private class OfflineStorageException(message: String) : Exception(message)
+private class OfflineWaitException(val waitState: OfflineDownloadState, val statusMessage: String) : Exception(statusMessage)
 
 class TorrentStreamService : Service() {
 
@@ -323,9 +336,17 @@ class TorrentStreamService : Service() {
         val offlineEpisodes = OfflineVault.episodes
         private val offlineJobs = ConcurrentHashMap<Pair<Int, Int>, Job>()
         private val seedingJobs = ConcurrentHashMap<Pair<Int, Int>, Job>()
+        private val userPausedKeys = ConcurrentHashMap.newKeySet<Pair<Int, Int>>()
+        private val pendingCandidatesByKey = ConcurrentHashMap<Pair<Int, Int>, String>()
+        private val savedBatchRequestsByKey = ConcurrentHashMap<Pair<Int, Int>, OfflineBatchRequest>()
         // Accessed under OfflineVault.lock to preserve request order across service jobs.
         private var offlineDownloadTail = CompletableDeferred(Unit)
         private val wifiSeedSemaphore = Semaphore(2)
+        @Volatile
+        private var networkWatcherRegistered = false
+        private val networkResumeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        @Volatile
+        private var resumeDebounceJob: Job? = null
 
         fun isWifiOrEthernetActive(context: Context): Boolean {
             return try {
@@ -353,11 +374,197 @@ class TorrentStreamService : Service() {
             }
         }
 
+        fun hasActiveInternetConnection(context: Context): Boolean {
+            return try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+                val network = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(network) ?: return false
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                if (!hasInternet) return false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                } else true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        internal fun checkNetworkPolicy(context: Context, allowCellular: Boolean): DownloadNetworkPolicyResult {
+            if (!hasActiveInternetConnection(context)) return DownloadNetworkPolicyResult.NO_NETWORK
+            if (!allowCellular && isCellularNetworkActive(context)) return DownloadNetworkPolicyResult.CELLULAR_BLOCKED
+            return DownloadNetworkPolicyResult.ALLOWED
+        }
+
         fun canDownloadWithNetworkPolicy(context: Context, allowCellular: Boolean): Boolean =
-            allowCellular || !isCellularNetworkActive(context)
+            checkNetworkPolicy(context, allowCellular) == DownloadNetworkPolicyResult.ALLOWED
+
+        /**
+         * Registers a lightweight app-level NetworkCallback so queued/waiting downloads
+         * automatically resume the moment Wi-Fi or valid internet connectivity returns.
+         */
+        fun ensureNetworkWatcher(context: Context) {
+            if (networkWatcherRegistered || isAndroidTv(context)) return
+            val appCtx = context.applicationContext
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            synchronized(this) {
+                if (networkWatcherRegistered) return
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        scheduleResumeWaitingDownloads(appCtx)
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                        if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                            scheduleResumeWaitingDownloads(appCtx)
+                        }
+                    }
+                }
+                runCatching {
+                    cm.registerNetworkCallback(request, callback)
+                    networkWatcherRegistered = true
+                }.onFailure { err ->
+                    Log.w("TorrentStreamService", "Could not register download network watcher", err)
+                }
+            }
+        }
+
+        private fun scheduleResumeWaitingDownloads(appCtx: Context) {
+            resumeDebounceJob?.cancel()
+            resumeDebounceJob = networkResumeScope.launch {
+                delay(1_200L)
+                resumeWaitingDownloads(appCtx)
+            }
+        }
+
+        fun onNetworkPolicyChanged(context: Context) {
+            val appCtx = context.applicationContext
+            ensureNetworkWatcher(appCtx)
+            networkResumeScope.launch {
+                resumeWaitingDownloads(appCtx)
+            }
+        }
+
+        fun resumeWaitingDownloads(context: Context) {
+            if (isAndroidTv(context)) return
+            val appCtx = context.applicationContext
+            networkResumeScope.launch {
+                val allowCellular = runCatching { MAnimePrefs(appCtx).allowCellularDownload.first() }.getOrDefault(false)
+                if (checkNetworkPolicy(appCtx, allowCellular) != DownloadNetworkPolicyResult.ALLOWED) return@launch
+                val waiting = synchronized(OfflineVault.lock) {
+                    OfflineVault.load(appCtx).filter { entry ->
+                        !entry.isCompleted &&
+                            (entry.state == OfflineDownloadState.WAITING_FOR_NETWORK ||
+                                entry.state == OfflineDownloadState.WAITING_FOR_WIFI) &&
+                            offlineJobs[entry.mediaId to entry.episodeNumber]?.isActive != true
+                    }
+                }
+                for (entry in waiting) {
+                    resumeOfflineDownload(appCtx, entry)
+                }
+            }
+        }
+
+        fun pauseOfflineDownload(context: Context, mediaId: Int, episodeNum: Int) {
+            val appCtx = context.applicationContext
+            val key = mediaId to episodeNum
+            synchronized(OfflineVault.lock) {
+                userPausedKeys.add(key)
+                pendingBatchQueue.removeIf { it.anime.mediaId == mediaId && it.episodeNum == episodeNum }
+                offlineJobs[key]?.cancel()
+                val existing = OfflineVault.load(appCtx).firstOrNull {
+                    it.mediaId == mediaId && it.episodeNumber == episodeNum && !it.isCompleted
+                }
+                if (existing != null) {
+                    OfflineVault.update(
+                        appCtx,
+                        existing.copy(
+                            state = OfflineDownloadState.PAUSED,
+                            failure = null,
+                            downloadSpeedKbps = 0,
+                            connectedPeers = 0,
+                            statusText = "Paused • Tap Resume"
+                        ),
+                        forcePersistQueue = true
+                    )
+                }
+            }
+        }
+
+        fun resumeOfflineDownload(context: Context, entry: OfflineEpisodeEntry): Boolean {
+            if (isAndroidTv(context) || entry.isCompleted) return false
+            val appCtx = context.applicationContext
+            val key = entry.mediaId to entry.episodeNumber
+            userPausedKeys.remove(key)
+            ensureNetworkWatcher(appCtx)
+
+            val savedBatch = savedBatchRequestsByKey[key]
+            val candidates = decodeOfflineCandidates(entry.retryCandidatesJson)
+            if (candidates.isNotEmpty()) {
+                val first = candidates.first()
+                startOfflineDownload(
+                    context = appCtx,
+                    magnetUri = first.url,
+                    fileIdx = first.fileIdx,
+                    mediaId = entry.mediaId,
+                    animeTitle = entry.animeTitle,
+                    episodeNum = entry.episodeNumber,
+                    episodeTitle = entry.episodeTitle,
+                    coverUrl = entry.coverUrl,
+                    thumbnailUrl = entry.thumbnailUrl,
+                    audioType = entry.audioType,
+                    quality = entry.quality,
+                    candidates = candidates,
+                    isAdultContent = entry.isAdultContent
+                )
+                return true
+            }
+            if (savedBatch != null) {
+                return enqueueOfflineBatch(appCtx, listOf(savedBatch)) > 0
+            }
+            // Fallback: reconstruct a batch request from saved OfflineVault series metadata so process-restarted items still resume!
+            val snap = OfflineVault.getSeriesMetadata(appCtx, entry.mediaId)
+            if (snap != null) {
+                val rebuilt = OfflineBatchRequest(
+                    anime = snap.media,
+                    episodeNum = entry.episodeNumber,
+                    episodeTitle = entry.episodeTitle,
+                    thumbnailUrl = entry.thumbnailUrl,
+                    preferredAudio = entry.audioType.ifBlank { "SUB" },
+                    preferredQuality = entry.quality.ifBlank { "1080p" }
+                )
+                return enqueueOfflineBatch(appCtx, listOf(rebuilt)) > 0
+            }
+            return false
+        }
+
+        fun retryAllFailedDownloads(context: Context): Int {
+            val appCtx = context.applicationContext
+            val targets = synchronized(OfflineVault.lock) {
+                OfflineVault.load(appCtx).filter {
+                    !it.isCompleted && (it.state == OfflineDownloadState.FAILED || it.state.isWaitingOrPaused)
+                }
+            }
+            var resumed = 0
+            for (entry in targets) {
+                if (resumeOfflineDownload(appCtx, entry)) resumed++
+            }
+            return resumed
+        }
 
         suspend fun loadOfflineVault(context: Context) = withContext(Dispatchers.IO) {
-            OfflineVault.load(context)
+            val appCtx = context.applicationContext
+            ensureNetworkWatcher(appCtx)
+            val loaded = OfflineVault.load(appCtx)
+            if (loaded.any { !it.isCompleted && (it.state == OfflineDownloadState.WAITING_FOR_NETWORK || it.state == OfflineDownloadState.WAITING_FOR_WIFI) }) {
+                scheduleResumeWaitingDownloads(appCtx)
+            }
+            loaded
         }
 
         internal suspend fun applyOfflineAdultRatings(context: Context, ratings: Map<Int, Boolean>) =
@@ -369,9 +576,13 @@ class TorrentStreamService : Service() {
         suspend fun deleteOfflineEpisode(context: Context, mediaId: Int, episodeNum: Int): Boolean =
             withContext(Dispatchers.IO) {
                 synchronized(OfflineVault.lock) {
+                    val key = mediaId to episodeNum
+                    userPausedKeys.remove(key)
+                    pendingCandidatesByKey.remove(key)
+                    savedBatchRequestsByKey.remove(key)
                     pendingBatchQueue.removeIf { it.anime.mediaId == mediaId && it.episodeNum == episodeNum }
-                    offlineJobs[mediaId to episodeNum]?.cancel()
-                    seedingJobs.remove(mediaId to episodeNum)?.cancel()
+                    offlineJobs[key]?.cancel()
+                    seedingJobs.remove(key)?.cancel()
                     OfflineVault.delete(context, mediaId, episodeNum)
                 }
             }
@@ -379,6 +590,9 @@ class TorrentStreamService : Service() {
         suspend fun deleteOfflineSeries(context: Context, mediaId: Int): Int =
             withContext(Dispatchers.IO) {
                 synchronized(OfflineVault.lock) {
+                    userPausedKeys.removeIf { it.first == mediaId }
+                    pendingCandidatesByKey.keys.removeIf { it.first == mediaId }
+                    savedBatchRequestsByKey.keys.removeIf { it.first == mediaId }
                     pendingBatchQueue.removeIf { it.anime.mediaId == mediaId }
                     offlineJobs.keys.filter { it.first == mediaId }.forEach { key ->
                         offlineJobs[key]?.cancel()
@@ -440,17 +654,23 @@ class TorrentStreamService : Service() {
         ): Int {
             if (isAndroidTv(context) || requests.isEmpty()) return 0
             val appCtx = context.applicationContext
+            ensureNetworkWatcher(appCtx)
             val queued = mutableListOf<OfflineBatchRequest>()
             synchronized(OfflineVault.lock) {
                 OfflineVault.load(appCtx)
                 for (req in requests) {
                     val key = req.anime.mediaId to req.episodeNum
+                    userPausedKeys.remove(key)
+                    savedBatchRequestsByKey[key] = req
                     if (offlineJobs[key]?.isActive == true) continue
                     if (OfflineVault.getCompleted(appCtx, req.anime.mediaId, req.episodeNum) != null) continue
                     val alreadyQueued = pendingBatchQueue.any {
                         it.anime.mediaId == req.anime.mediaId && it.episodeNum == req.episodeNum
                     }
                     if (alreadyQueued) continue
+                    val prev = OfflineVault.episodes.value.firstOrNull {
+                        it.mediaId == req.anime.mediaId && it.episodeNumber == req.episodeNum && !it.isCompleted
+                    }
                     val finalFile = OfflineVault.episodeFile(appCtx, req.anime.mediaId, req.episodeNum)
                     val isExplicitAdult = isExplicitAdultAnime(req.anime.isAdult, req.anime.genres)
                     OfflineVault.update(
@@ -465,14 +685,17 @@ class TorrentStreamService : Service() {
                             audioType = req.preferredAudio,
                             quality = req.preferredQuality,
                             vaultFilePath = finalFile.absolutePath,
-                            sizeBytes = 0,
-                            downloadedBytes = 0,
-                            progressPercent = 0,
+                            sizeBytes = prev?.sizeBytes ?: 0L,
+                            downloadedBytes = prev?.downloadedBytes ?: 0L,
+                            progressPercent = prev?.progressPercent ?: 0,
                             isCompleted = false,
-                            addedAt = System.currentTimeMillis(),
+                            addedAt = prev?.addedAt ?: System.currentTimeMillis(),
                             statusText = "Queued for download…",
-                            isAdultContent = isExplicitAdult.takeIf { req.anime.hasKnownAdultRating }
-                        )
+                            retryCandidatesJson = prev?.retryCandidatesJson,
+                            isAdultContent = isExplicitAdult.takeIf { req.anime.hasKnownAdultRating },
+                            state = OfflineDownloadState.QUEUED
+                        ),
+                        forcePersistQueue = true
                     )
                     pendingBatchQueue.add(req)
                     queued.add(req)
@@ -529,6 +752,10 @@ class TorrentStreamService : Service() {
             isAdultContent: Boolean? = null
         ) {
             if (isAndroidTv(context)) return
+            val appCtx = context.applicationContext
+            ensureNetworkWatcher(appCtx)
+            val key = mediaId to episodeNum
+            userPausedKeys.remove(key)
             val effectiveCandidates = candidates.ifEmpty {
                 listOf(
                     OfflineDownloadCandidate(
@@ -542,7 +769,43 @@ class TorrentStreamService : Service() {
             }
             val encodedCandidates = encodeOfflineCandidates(effectiveCandidates)
             val primary = effectiveCandidates.first()
-            val intent = Intent(context, TorrentStreamService::class.java).apply {
+            pendingCandidatesByKey[key] = encodedCandidates
+
+            // Immediately publish QUEUED entry so UI responds on the very first frame (no flash back to "Download")
+            synchronized(OfflineVault.lock) {
+                OfflineVault.load(appCtx)
+                val prev = OfflineVault.episodes.value.firstOrNull {
+                    it.mediaId == mediaId && it.episodeNumber == episodeNum && !it.isCompleted
+                }
+                val finalFile = OfflineVault.episodeFile(appCtx, mediaId, episodeNum)
+                OfflineVault.update(
+                    appCtx,
+                    OfflineEpisodeEntry(
+                        mediaId = mediaId,
+                        animeTitle = animeTitle,
+                        episodeNumber = episodeNum,
+                        episodeTitle = episodeTitle,
+                        coverUrl = coverUrl,
+                        thumbnailUrl = thumbnailUrl,
+                        audioType = primary.audioType,
+                        quality = primary.quality,
+                        vaultFilePath = finalFile.absolutePath,
+                        sizeBytes = prev?.sizeBytes ?: 0L,
+                        downloadedBytes = prev?.downloadedBytes ?: 0L,
+                        progressPercent = prev?.progressPercent ?: 0,
+                        isCompleted = false,
+                        addedAt = prev?.addedAt ?: System.currentTimeMillis(),
+                        failure = null,
+                        statusText = "Queued for download…",
+                        retryCandidatesJson = encodedCandidates,
+                        isAdultContent = isAdultContent,
+                        state = OfflineDownloadState.QUEUED
+                    ),
+                    forcePersistQueue = true
+                )
+            }
+
+            val intent = Intent(appCtx, TorrentStreamService::class.java).apply {
                 action = ACTION_DOWNLOAD_OFFLINE
                 putExtra(EXTRA_MAGNET, primary.url)
                 putExtra(EXTRA_FILE_IDX, primary.fileIdx ?: -1)
@@ -554,20 +817,19 @@ class TorrentStreamService : Service() {
                 putExtra(EXTRA_THUMB_URL, thumbnailUrl ?: "")
                 putExtra(EXTRA_AUDIO_TYPE, primary.audioType)
                 putExtra(EXTRA_QUALITY, primary.quality)
-                putExtra(EXTRA_CANDIDATES_JSON, encodedCandidates)
                 isAdultContent?.let { putExtra(EXTRA_IS_ADULT_CONTENT, it) }
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
+                    appCtx.startForegroundService(intent)
                 } else {
-                    context.startService(intent)
+                    appCtx.startService(intent)
                 }
             } catch (e: Exception) {
                 Log.w("TorrentStreamService", "Could not start offline download service", e)
-                val finalFile = OfflineVault.episodeFile(context, mediaId, episodeNum)
+                val finalFile = OfflineVault.episodeFile(appCtx, mediaId, episodeNum)
                 OfflineVault.update(
-                    context,
+                    appCtx,
                     OfflineEpisodeEntry(
                         mediaId = mediaId,
                         animeTitle = animeTitle,
@@ -585,33 +847,16 @@ class TorrentStreamService : Service() {
                         addedAt = System.currentTimeMillis(),
                         failure = "Background download service was blocked. Open the app and tap Retry.",
                         retryCandidatesJson = encodedCandidates,
-                        isAdultContent = isAdultContent
-                    )
+                        isAdultContent = isAdultContent,
+                        state = OfflineDownloadState.FAILED
+                    ),
+                    forcePersistQueue = true
                 )
             }
         }
 
-        fun retryOfflineDownload(context: Context, entry: OfflineEpisodeEntry): Boolean {
-            val candidates = decodeOfflineCandidates(entry.retryCandidatesJson)
-            if (candidates.isEmpty()) return false
-            val first = candidates.first()
-            startOfflineDownload(
-                context = context,
-                magnetUri = first.url,
-                fileIdx = first.fileIdx,
-                mediaId = entry.mediaId,
-                animeTitle = entry.animeTitle,
-                episodeNum = entry.episodeNumber,
-                episodeTitle = entry.episodeTitle,
-                coverUrl = entry.coverUrl,
-                thumbnailUrl = entry.thumbnailUrl,
-                audioType = entry.audioType,
-                quality = entry.quality,
-                candidates = candidates,
-                isAdultContent = entry.isAdultContent
-            )
-            return true
-        }
+        fun retryOfflineDownload(context: Context, entry: OfflineEpisodeEntry): Boolean =
+            resumeOfflineDownload(context, entry)
 
         fun stopStream(requestId: String) {
             _streamStatus.update { current ->
@@ -646,6 +891,11 @@ class TorrentStreamService : Service() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Nanami Anime Playback Engine"))
+        ensureNetworkWatcher(applicationContext)
+        serviceScope.launch {
+            OfflineVault.load(applicationContext)
+            OfflineVault.sweepOrphanedTempDirs(applicationContext, offlineJobs.keys.toSet())
+        }
         serviceScope.launch(Dispatchers.Main.immediate) {
             streamStatus.collect { status ->
                 if (streamRequestId != null && streamRequestId != status.requestId) {
@@ -661,9 +911,10 @@ class TorrentStreamService : Service() {
 
     private fun stopIfIdle() {
         val status = _streamStatus.value
-        val noDownloads = offlineJobs.values.none { !it.isCompleted }
+        val noDownloads = offlineJobs.values.none { !it.isCompleted } && pendingBatchQueue.isEmpty()
         val noSeeds = seedingJobs.values.none { !it.isCompleted }
-        if ((status.requestId == null || status.error != null) && noDownloads && noSeeds &&
+        val noCast = activeOfflineCast.get() == null
+        if ((status.requestId == null || status.error != null) && noDownloads && noSeeds && noCast &&
             !_diagnosticState.value.isRunning
         ) {
             stopSelfResult(latestStartId)
@@ -711,7 +962,8 @@ class TorrentStreamService : Service() {
                 val thumbUrl = intent.getStringExtra(EXTRA_THUMB_URL)?.takeIf { it.isNotBlank() }
                 val audioType = intent.getStringExtra(EXTRA_AUDIO_TYPE) ?: "SUB"
                 val quality = intent.getStringExtra(EXTRA_QUALITY) ?: "1080p"
-                val candidatesJson = intent.getStringExtra(EXTRA_CANDIDATES_JSON)
+                val candidatesJson = pendingCandidatesByKey.remove(mediaId to epNum)
+                    ?: intent.getStringExtra(EXTRA_CANDIDATES_JSON)
                 val isAdultContent = if (intent.hasExtra(EXTRA_IS_ADULT_CONTENT)) {
                     intent.getBooleanExtra(EXTRA_IS_ADULT_CONTENT, false)
                 } else null
@@ -1139,6 +1391,9 @@ class TorrentStreamService : Service() {
 
                 var session: SessionManager? = null
                 val finalFile = OfflineVault.episodeFile(context, mediaId, episodeNum)
+                val prevEntry = OfflineVault.episodes.value.firstOrNull {
+                    it.mediaId == mediaId && it.episodeNumber == episodeNum && !it.isCompleted
+                }
                 var entry = OfflineEpisodeEntry(
                     mediaId = mediaId,
                     animeTitle = animeTitle,
@@ -1149,21 +1404,36 @@ class TorrentStreamService : Service() {
                     audioType = audioType,
                     quality = quality,
                     vaultFilePath = finalFile.absolutePath,
-                    sizeBytes = 0,
-                    downloadedBytes = 0,
-                    progressPercent = 0,
+                    sizeBytes = prevEntry?.sizeBytes ?: 0L,
+                    downloadedBytes = prevEntry?.downloadedBytes ?: 0L,
+                    progressPercent = prevEntry?.progressPercent ?: 0,
                     isCompleted = false,
-                    addedAt = System.currentTimeMillis(),
-                    statusText = "Connecting to source…",
-                    retryCandidatesJson = persistedCandidatesJson,
-                    isAdultContent = isAdultContent
+                    addedAt = prevEntry?.addedAt ?: System.currentTimeMillis(),
+                    statusText = "Queued for download…",
+                    retryCandidatesJson = persistedCandidatesJson ?: prevEntry?.retryCandidatesJson,
+                    isAdultContent = isAdultContent,
+                    state = OfflineDownloadState.QUEUED
                 )
 
-                fun publishEntry(next: OfflineEpisodeEntry) {
+                fun publishEntry(next: OfflineEpisodeEntry, forcePersist: Boolean = false) {
                     synchronized(OfflineVault.lock) {
                         ensureActive()
-                        OfflineVault.update(context, next)
+                        OfflineVault.update(context, next, forcePersistQueue = forcePersist)
                         entry = next
+                    }
+                }
+
+                suspend fun requireNetworkOrThrowWait(prefsStore: MAnimePrefs) {
+                    when (checkNetworkPolicy(context, prefsStore.allowCellularDownload.first())) {
+                        DownloadNetworkPolicyResult.ALLOWED -> Unit
+                        DownloadNetworkPolicyResult.NO_NETWORK -> throw OfflineWaitException(
+                            OfflineDownloadState.WAITING_FOR_NETWORK,
+                            "Waiting for internet connection… (will resume automatically)"
+                        )
+                        DownloadNetworkPolicyResult.CELLULAR_BLOCKED -> throw OfflineWaitException(
+                            OfflineDownloadState.WAITING_FOR_WIFI,
+                            "Waiting for Wi-Fi… (or enable cellular downloads)"
+                        )
                     }
                 }
 
@@ -1177,7 +1447,7 @@ class TorrentStreamService : Service() {
                                 entry.copy(
                                     audioType = candidate.audioType,
                                     quality = candidate.quality,
-                                    verifiedAdultEpisode = candidate.verifiedAdultEpisode && !candidate.isTorrent,
+                                    verifiedAdultEpisode = candidate.verifiedAdultEpisode,
                                     sizeBytes = totalBytes,
                                     downloadedBytes = totalBytes,
                                     progressPercent = 100,
@@ -1185,8 +1455,10 @@ class TorrentStreamService : Service() {
                                     failure = null,
                                     downloadSpeedKbps = 0,
                                     connectedPeers = 0,
-                                    statusText = null
-                                )
+                                    statusText = null,
+                                    state = OfflineDownloadState.COMPLETE
+                                ),
+                                forcePersist = true
                             )
                         } catch (e: Exception) {
                             finalFile.delete()
@@ -1197,7 +1469,11 @@ class TorrentStreamService : Service() {
 
                 suspend fun finalizeStagingFile(stagingFile: File, totalBytes: Long, candidate: OfflineDownloadCandidate) {
                     if (!commitFile(stagingFile, totalBytes, candidate)) {
-                        val copy = File.createTempFile("episode_", ".tmp", finalFile.parentFile)
+                        val destParent = finalFile.parentFile
+                        if (destParent != null && destParent.usableSpace < totalBytes) {
+                            throw OfflineStorageException("There is not enough storage to save this episode.")
+                        }
+                        val copy = File.createTempFile("episode_", ".tmp", destParent)
                         try {
                             stagingFile.copyTo(copy, overwrite = true)
                             check(copy.length() == totalBytes && commitFile(copy, totalBytes, candidate)) {
@@ -1207,6 +1483,7 @@ class TorrentStreamService : Service() {
                             copy.delete()
                         }
                     }
+                    OfflineVault.deleteStagingDirectory(context, mediaId, episodeNum)
                     val subsToSave = if (candidate.subtitles.isNotEmpty()) {
                         candidate.subtitles
                     } else {
@@ -1224,44 +1501,49 @@ class TorrentStreamService : Service() {
                 }
 
                 try {
-                    publishEntry(entry.copy(statusText = "Queued for download…"))
+                    publishEntry(entry.copy(state = OfflineDownloadState.QUEUED, statusText = "Queued for download…"))
                     previousDownload.await()
                     ensureActive()
                     OfflineVault.preparedDirectory(context)
                     val prefsStore = MAnimePrefs(context)
-                    if (!canDownloadWithNetworkPolicy(context, prefsStore.allowCellularDownload.first())) {
-                        throw OfflineDownloadException(
-                            "Cellular downloads are disabled. Connect to Wi-Fi or allow cellular downloads, then tap Retry."
-                        )
-                    }
+                    requireNetworkOrThrowWait(prefsStore)
+
                     val candidates = if (initialCandidates.isNotEmpty()) {
                         initialCandidates
                     } else if (batchRequest != null) {
-                        publishEntry(entry.copy(statusText = "Finding download sources…"))
+                        publishEntry(entry.copy(state = OfflineDownloadState.DOWNLOADING, statusText = "Finding download sources…"))
                         updateNotification("Finding sources: $animeTitle • Ep $episodeNum", progressPercent = 0)
                         val anime = batchRequest.anime
                         val isExplicitAdult = isExplicitAdultAnime(anime.isAdult, anime.genres)
-                        val streams = CrunchyrollStreamEngine.resolveRankedStreams(
-                            anilistId = anime.mediaId,
-                            animeTitle = anime.title,
-                            episodeNum = episodeNum,
-                            preferredAudio = batchRequest.preferredAudio,
-                            preferredQuality = batchRequest.preferredQuality,
-                            isMovie = anime.format == "MOVIE",
-                            altTitles = anime.candidateTitlesForStream,
-                            isStandalone = anime.isStandaloneFeature,
-                            isAdult = anime.isAdult,
-                            genres = anime.genres,
-                            isMusicOrConcert = anime.isMusicOrConcert,
-                            trailerYoutubeId = anime.trailerYoutubeId,
-                            externalLinks = anime.externalLinks
-                        )
+                        val streams = try {
+                            CrunchyrollStreamEngine.resolveRankedStreams(
+                                anilistId = anime.mediaId,
+                                animeTitle = anime.title,
+                                episodeNum = episodeNum,
+                                preferredAudio = batchRequest.preferredAudio,
+                                preferredQuality = batchRequest.preferredQuality,
+                                isMovie = anime.format == "MOVIE",
+                                altTitles = anime.candidateTitlesForStream,
+                                isStandalone = anime.isStandaloneFeature,
+                                isAdult = anime.isAdult,
+                                genres = anime.genres,
+                                isMusicOrConcert = anime.isMusicOrConcert,
+                                trailerYoutubeId = anime.trailerYoutubeId,
+                                externalLinks = anime.externalLinks
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            requireNetworkOrThrowWait(prefsStore)
+                            throw OfflineDownloadException("Couldn't find sources right now. Tap Retry.")
+                        }
                         val resolved = selectDownloadCandidates(
                             streams = streams,
                             preferredAudio = batchRequest.preferredAudio,
                             requireVerifiedAdultEpisode = isExplicitAdult
                         )
                         if (resolved.isEmpty()) {
+                            requireNetworkOrThrowWait(prefsStore)
                             val audioLabel = if (batchRequest.preferredAudio == "DUB") "English dub" else "playable"
                             throw OfflineDownloadException("No $audioLabel download source found right now. Tap Retry.")
                         }
@@ -1272,46 +1554,52 @@ class TorrentStreamService : Service() {
                                 audioType = primary.audioType,
                                 quality = primary.quality,
                                 retryCandidatesJson = encoded,
+                                state = OfflineDownloadState.DOWNLOADING,
                                 statusText = "Connecting to source…"
-                            )
+                            ),
+                            forcePersist = true
                         )
                         resolved
                     } else {
                         throw OfflineDownloadException("No downloadable source found right now. Tap Retry.")
                     }
-                    publishEntry(entry.copy(statusText = "Connecting to source…"))
+                    publishEntry(entry.copy(state = OfflineDownloadState.DOWNLOADING, statusText = "Connecting to source…"))
                     updateNotification("Preparing download: $animeTitle • Ep $episodeNum", progressPercent = 0)
                     val speedLimitKbps = prefsStore.torrentMaxSpeed.first()
 
                     var lastFailureMessage = "Could not connect to any download source. Try again."
                     var succeeded = false
+                    val stagingDir = OfflineVault.stagingDirectory(context, mediaId, episodeNum)
 
                     for ((index, candidate) in candidates.withIndex()) {
                         ensureActive()
+                        requireNetworkOrThrowWait(prefsStore)
                         val hasMoreCandidates = index < candidates.lastIndex
                         val sourceTag = if (candidates.size > 1) " (source ${index + 1}/${candidates.size})" else ""
-                        val tempDir = Files.createTempDirectory(cacheDir.toPath(), "offline_staging_").toFile()
-                        runCatching { File(tempDir, ".nomedia").createNewFile() }
+                        var wipeStagingOnCandidateFailure = false
 
                         try {
                             publishEntry(
                                 entry.copy(
                                     audioType = candidate.audioType,
                                     quality = candidate.quality,
-                                    progressPercent = 0,
-                                    downloadedBytes = 0,
                                     downloadSpeedKbps = 0,
                                     connectedPeers = 0,
                                     failure = null,
-                                    statusText = "Connecting$sourceTag…"
+                                    state = OfflineDownloadState.DOWNLOADING,
+                                    statusText = if (entry.downloadedBytes > 0L) "Resuming$sourceTag…" else "Connecting$sourceTag…"
                                 )
                             )
 
                             if (!candidate.isTorrent) {
-                                val stagingFile = File(tempDir, "direct_ep_${episodeNum}.nanami.tmp")
+                                val stagingFile = File(stagingDir, "direct_ep_${episodeNum}_src_${index}.nanami.part")
+                                val existingLen = if (stagingFile.isFile) stagingFile.length().coerceAtLeast(0L) else 0L
                                 val reqBuilder = Request.Builder()
                                     .url(candidate.url)
                                     .header("User-Agent", StremioAddonClient.BROWSER_UA)
+                                if (existingLen > 0L) {
+                                    reqBuilder.header("Range", "bytes=$existingLen-")
+                                }
                                 for ((hk, hv) in candidate.headers) reqBuilder.header(hk, hv)
 
                                 val call = downloadHttpClient.newCall(reqBuilder.build())
@@ -1320,6 +1608,11 @@ class TorrentStreamService : Service() {
                                 }
                                 try {
                                     call.execute().use { response ->
+                                        if (response.code == 416 && existingLen > 0L) {
+                                            // Partial file already past server range -> reset and retry cleanly next pass
+                                            stagingFile.delete()
+                                            throw OfflineDownloadException("Restarting partial transfer…")
+                                        }
                                         if (!response.isSuccessful) {
                                             throw OfflineDownloadException("Direct source returned HTTP ${response.code}.")
                                         }
@@ -1328,19 +1621,34 @@ class TorrentStreamService : Service() {
                                             throw OfflineDownloadException("Direct source did not return a video file.")
                                         }
                                         val body = response.body ?: throw OfflineDownloadException("Direct source was empty.")
-                                        val expectedTotal = body.contentLength().takeIf { it > 0L } ?: 0L
-                                        if (expectedTotal > 0L && tempDir.usableSpace < expectedTotal) {
-                                            throw OfflineDownloadException("There is not enough storage for this episode.")
+                                        val isResumed = response.code == 206 && existingLen > 0L
+                                        val bodyLen = body.contentLength().takeIf { it > 0L } ?: 0L
+                                        val contentRangeTotal = response.header("Content-Range")
+                                            ?.substringAfter('/', "")
+                                            ?.trim()
+                                            ?.toLongOrNull()
+                                            ?.takeIf { it > 0L }
+                                        val expectedTotal = when {
+                                            contentRangeTotal != null -> contentRangeTotal
+                                            isResumed && bodyLen > 0L -> existingLen + bodyLen
+                                            bodyLen > 0L -> bodyLen
+                                            else -> 0L
+                                        }
+                                        val remainingNeeded = if (expectedTotal > 0L) {
+                                            (expectedTotal - (if (isResumed) existingLen else 0L)).coerceAtLeast(0L)
+                                        } else 0L
+                                        if (remainingNeeded > 0L && stagingDir.usableSpace < remainingNeeded) {
+                                            throw OfflineStorageException("There is not enough storage for this episode.")
                                         }
 
                                         val buffer = ByteArray(64 * 1024)
-                                        var downloaded = 0L
+                                        var downloaded = if (isResumed) existingLen else 0L
                                         var windowStartMs = SystemClock.elapsedRealtime()
-                                        var windowStartBytes = 0L
+                                        var windowStartBytes = downloaded
                                         var lastUiUpdateMs = 0L
 
                                         body.byteStream().use { input ->
-                                            FileOutputStream(stagingFile).use { out ->
+                                            FileOutputStream(stagingFile, isResumed).use { out ->
                                                 while (true) {
                                                     ensureActive()
                                                     val read = input.read(buffer)
@@ -1350,11 +1658,7 @@ class TorrentStreamService : Service() {
 
                                                     val now = SystemClock.elapsedRealtime()
                                                     if (now - lastUiUpdateMs >= 800L) {
-                                                        if (!canDownloadWithNetworkPolicy(context, prefsStore.allowCellularDownload.first())) {
-                                                            throw OfflineDownloadException(
-                                                                "Paused on cellular data. Connect to Wi-Fi or allow cellular downloads, then tap Retry."
-                                                            )
-                                                        }
+                                                        requireNetworkOrThrowWait(prefsStore)
                                                         val elapsedSec = ((now - windowStartMs) / 1000.0).coerceAtLeast(0.25)
                                                         val speedKbps = (((downloaded - windowStartBytes) / 1024.0) / elapsedSec).toInt().coerceAtLeast(0)
                                                         windowStartMs = now
@@ -1363,18 +1667,27 @@ class TorrentStreamService : Service() {
 
                                                         val pct = if (expectedTotal > 0L) {
                                                             ((downloaded.toDouble() / expectedTotal) * 100).toInt().coerceIn(1, 99)
-                                                        } else 50
+                                                        } else 0
                                                         val speedLabel = formatSpeed(speedKbps)
+                                                        val dlMb = String.format(java.util.Locale.US, "%.1f MB", downloaded / (1024.0 * 1024.0))
                                                         publishEntry(
                                                             entry.copy(
                                                                 sizeBytes = expectedTotal.coerceAtLeast(downloaded),
                                                                 downloadedBytes = downloaded,
                                                                 progressPercent = pct,
                                                                 downloadSpeedKbps = speedKbps,
-                                                                statusText = if (expectedTotal > 0L) "Downloading $pct% • $speedLabel" else "Downloading • $speedLabel"
+                                                                state = OfflineDownloadState.DOWNLOADING,
+                                                                statusText = if (expectedTotal > 0L) {
+                                                                    "Downloading $pct% • $speedLabel"
+                                                                } else {
+                                                                    "Downloading $dlMb • $speedLabel"
+                                                                }
                                                             )
                                                         )
-                                                        updateNotification("Downloading $animeTitle Ep $episodeNum ($pct%)", progressPercent = pct)
+                                                        updateNotification(
+                                                            if (pct > 0) "Downloading $animeTitle Ep $episodeNum ($pct%)" else "Downloading $animeTitle Ep $episodeNum ($dlMb)",
+                                                            progressPercent = pct
+                                                        )
                                                     }
                                                 }
                                                 out.fd.sync()
@@ -1382,6 +1695,7 @@ class TorrentStreamService : Service() {
                                         }
 
                                         if (downloaded < 512 * 1024L || (expectedTotal > 0L && downloaded != expectedTotal)) {
+                                            requireNetworkOrThrowWait(prefsStore)
                                             throw OfflineDownloadException("Direct download ended early.")
                                         }
                                         finalizeStagingFile(stagingFile, downloaded, candidate)
@@ -1397,28 +1711,27 @@ class TorrentStreamService : Service() {
                                     applyDownloadLimit(it, speedLimitKbps)
                                 }
 
-                                val handle = addLiveTorrent(torrentSession, candidate.url, tempDir)
+                                val handle = addLiveTorrent(torrentSession, candidate.url, stagingDir)
                                 try {
-                                    publishEntry(entry.copy(statusText = "Fetching episode metadata$sourceTag…"))
+                                    publishEntry(entry.copy(state = OfflineDownloadState.DOWNLOADING, statusText = "Fetching episode metadata$sourceTag…"))
                                     val info = try {
                                         awaitMetadata(handle, timeoutMs = if (hasMoreCandidates) 30_000L else 50_000L)
                                     } catch (_: TimeoutCancellationException) {
+                                        requireNetworkOrThrowWait(prefsStore)
                                         throw OfflineDownloadException("Timed out connecting to peers.")
                                     }
 
                                     val targetIdx = pickVideoFileIndex(info, candidate.fileIdx, episodeNum)
                                     val files = info.files()
                                     val totalBytes = files.fileSize(targetIdx)
-                                    val stagingFile = File(tempDir, files.filePath(targetIdx)).canonicalFile
-                                    check(totalBytes > 0 && stagingFile.path.startsWith(tempDir.canonicalPath + File.separator))
-                                    if (tempDir.usableSpace < totalBytes) {
-                                        // Storage full cannot be fixed by trying another source; abort immediately.
-                                        lastFailureMessage = "There is not enough storage for this episode."
-                                        break
+                                    val stagingFile = File(stagingDir, files.filePath(targetIdx)).canonicalFile
+                                    check(totalBytes > 0 && stagingFile.path.startsWith(stagingDir.canonicalPath + File.separator))
+                                    val existingPartial = if (stagingFile.isFile) stagingFile.length().coerceAtMost(totalBytes) else 0L
+                                    if (stagingDir.usableSpace < (totalBytes - existingPartial).coerceAtLeast(0L)) {
+                                        throw OfflineStorageException("There is not enough storage for this episode.")
                                     }
 
                                     selectLiveFile(handle, info.numFiles(), targetIdx)
-                                    // Unset UPLOAD_MODE and SEQUENTIAL_DOWNLOAD so rarest-first swarm downloading runs at max speed!
                                     handle.unsetFlags(
                                         TorrentFlags.AUTO_MANAGED
                                             .or_(TorrentFlags.UPLOAD_MODE)
@@ -1436,11 +1749,7 @@ class TorrentStreamService : Service() {
 
                                     while (isActive) {
                                         check(handle.isValid) { "Download handle expired" }
-                                        if (!canDownloadWithNetworkPolicy(context, prefsStore.allowCellularDownload.first())) {
-                                            throw OfflineDownloadException(
-                                                "Paused on cellular data. Connect to Wi-Fi or allow cellular downloads, then tap Retry."
-                                            )
-                                        }
+                                        requireNetworkOrThrowWait(prefsStore)
                                         val status = handle.status()
                                         check(!status.errorCode().isError) { "Torrent download failed" }
                                         val done = status.totalWantedDone().coerceIn(0L, totalBytes)
@@ -1455,18 +1764,20 @@ class TorrentStreamService : Service() {
                                         }
 
                                         val now = SystemClock.elapsedRealtime()
-                                        if (done > mostDownloaded) {
-                                            mostDownloaded = done
+                                        // Count live payload transfer as progress too so slow links downloading 8-16MB pieces aren't falsely killed!
+                                        if (done > mostDownloaded || speedKbps >= 5) {
+                                            if (done > mostDownloaded) mostDownloaded = done
                                             lastProgress = now
                                         }
 
-                                        // Fail over quickly if 0 bytes arrived on this torrent and another source is waiting!
                                         val zeroByteTimeoutMs = if (hasMoreCandidates) 35_000L else 75_000L
                                         val stallTimeoutMs = if (hasMoreCandidates) 75_000L else 150_000L
-                                        if (mostDownloaded == 0L && now - startedTransferAt > zeroByteTimeoutMs) {
+                                        if (mostDownloaded == 0L && speedKbps < 5 && now - startedTransferAt > zeroByteTimeoutMs) {
+                                            requireNetworkOrThrowWait(prefsStore)
                                             throw OfflineDownloadException("No active peers responded for this source.")
                                         }
                                         if (now - lastProgress > stallTimeoutMs) {
+                                            requireNetworkOrThrowWait(prefsStore)
                                             throw OfflineDownloadException("The download stalled. Try again when more peers are online.")
                                         }
 
@@ -1486,6 +1797,7 @@ class TorrentStreamService : Service() {
                                                 progressPercent = percent,
                                                 downloadSpeedKbps = speedKbps,
                                                 connectedPeers = peers,
+                                                state = OfflineDownloadState.DOWNLOADING,
                                                 statusText = statusMsg
                                             )
                                         )
@@ -1513,13 +1825,27 @@ class TorrentStreamService : Service() {
                             }
                         } catch (e: CancellationException) {
                             throw e
+                        } catch (e: OfflineWaitException) {
+                            throw e
+                        } catch (e: OfflineStorageException) {
+                            throw e
                         } catch (e: Throwable) {
                             if (e !is Exception && e !is LinkageError) throw e
+                            // If connectivity dropped mid-transfer, pause & preserve partial bytes instead of failing!
+                            if (checkNetworkPolicy(context, prefsStore.allowCellularDownload.first()) != DownloadNetworkPolicyResult.ALLOWED) {
+                                requireNetworkOrThrowWait(prefsStore)
+                            }
                             Log.w("TorrentStreamService", "Candidate ${index + 1}/${candidates.size} failed", e)
+                            wipeStagingOnCandidateFailure = !candidate.isTorrent && hasMoreCandidates
                             lastFailureMessage = (e as? OfflineDownloadException)?.message
-                                ?: "Source ${index + 1} failed. Retrying…"
+                                ?: if (hasMoreCandidates) "Trying backup source…" else "The episode could not be downloaded from available sources."
                         } finally {
-                            tempDir.deleteRecursively()
+                            // Never wipe staging on network wait or final failure so partial bytes remain resumable!
+                            if (wipeStagingOnCandidateFailure) {
+                                runCatching {
+                                    File(stagingDir, "direct_ep_${episodeNum}_src_${index}.nanami.part").delete()
+                                }
+                            }
                         }
 
                         if (succeeded) break
@@ -1528,19 +1854,50 @@ class TorrentStreamService : Service() {
                     if (!succeeded) {
                         throw OfflineDownloadException(lastFailureMessage)
                     }
+                    savedBatchRequestsByKey.remove(key)
                     updateNotification("Download complete: $animeTitle • Ep $episodeNum")
+                } catch (e: OfflineWaitException) {
+                    ensureNetworkWatcher(context)
+                    publishEntry(
+                        entry.copy(
+                            state = e.waitState,
+                            failure = null,
+                            downloadSpeedKbps = 0,
+                            connectedPeers = 0,
+                            statusText = e.statusMessage
+                        ),
+                        forcePersist = true
+                    )
+                    updateNotification(
+                        if (e.waitState == OfflineDownloadState.WAITING_FOR_WIFI) "Waiting for Wi-Fi: $animeTitle • Ep $episodeNum"
+                        else "Waiting for internet: $animeTitle • Ep $episodeNum"
+                    )
+                } catch (e: OfflineStorageException) {
+                    publishEntry(
+                        entry.copy(
+                            state = OfflineDownloadState.FAILED,
+                            failure = e.message ?: "Not enough storage for this episode.",
+                            downloadSpeedKbps = 0,
+                            connectedPeers = 0,
+                            statusText = null
+                        ),
+                        forcePersist = true
+                    )
+                    updateNotification("Download paused (storage full): $animeTitle • Ep $episodeNum")
                 } catch (e: CancellationException) {
                     synchronized(OfflineVault.lock) {
-                        if (offlineJobs[key] === coroutineContext.job && OfflineVault.episodes.value.contains(entry) &&
-                            !entry.isCompleted
-                        ) {
+                        val wasUserPaused = userPausedKeys.contains(key)
+                        if (offlineJobs[key] === coroutineContext.job && OfflineVault.episodes.value.any { it.mediaId == mediaId && it.episodeNumber == episodeNum && !it.isCompleted }) {
                             OfflineVault.update(
                                 context,
                                 entry.copy(
-                                    failure = "Download paused or interrupted. Tap Retry to resume.",
+                                    state = if (wasUserPaused) OfflineDownloadState.PAUSED else OfflineDownloadState.WAITING_FOR_NETWORK,
+                                    failure = null,
                                     downloadSpeedKbps = 0,
-                                    statusText = null
-                                )
+                                    connectedPeers = 0,
+                                    statusText = if (wasUserPaused) "Paused • Tap Resume" else "Waiting for connection to resume…"
+                                ),
+                                forcePersistQueue = true
                             )
                         }
                     }
@@ -1551,7 +1908,16 @@ class TorrentStreamService : Service() {
                     if (entry.isCompleted) return@launch
                     val message = (e as? OfflineDownloadException)?.message
                         ?: "The episode could not be saved. Tap Retry to try again."
-                    publishEntry(entry.copy(failure = message, downloadSpeedKbps = 0, statusText = null))
+                    publishEntry(
+                        entry.copy(
+                            state = OfflineDownloadState.FAILED,
+                            failure = message,
+                            downloadSpeedKbps = 0,
+                            connectedPeers = 0,
+                            statusText = null
+                        ),
+                        forcePersist = true
+                    )
                     updateNotification("Download failed: $animeTitle • Ep $episodeNum")
                 } finally {
                     runCatching { session?.stop() }

@@ -127,7 +127,9 @@ object CrunchyrollStreamEngine {
         animeTitle: String,
         episodeNum: Int = 1,
         isMovie: Boolean = false,
-        altTitles: List<String> = emptyList()
+        altTitles: List<String> = emptyList(),
+        isAdult: Boolean = false,
+        genres: List<String> = emptyList()
     ): StreamDubStatus = withContext(Dispatchers.IO) {
         val cacheKey = anilistId to episodeNum
         dubStatusCache[cacheKey]?.let { (cachedAt, status) ->
@@ -140,7 +142,9 @@ object CrunchyrollStreamEngine {
                 episodeNum = episodeNum,
                 preferredAudio = "DUB",
                 isMovie = isMovie,
-                altTitles = altTitles
+                altTitles = altTitles,
+                isAdult = isAdult,
+                genres = genres
             )
             val dubStreams = streams.filter {
                 (it.audioType == "DUAL_AUDIO" || it.audioType == "DUB") &&
@@ -810,7 +814,6 @@ object CrunchyrollStreamEngine {
                             val fileLine = s.filename ?: s.title?.substringAfterLast('\n') ?: ""
                             val directUrl = s.url?.toHttpUrlOrNull()
                             if (isExplicitAdult) {
-                                if (directUrl?.isHttps != true) continue
                                 if (!matchesAdultEpisodeLabel(
                                         label = fileLine,
                                         candidateTitles = candidateTitles,
@@ -880,7 +883,8 @@ object CrunchyrollStreamEngine {
                                         formatBadge = quality,
                                         subtitles = s.subtitles,
                                         sizeBytes = s.sizeBytes,
-                                        score = score
+                                        score = score,
+                                        verifiedAdultEpisode = isExplicitAdult
                                     )
                                 )
                             }
@@ -916,10 +920,41 @@ object CrunchyrollStreamEngine {
 
         val initial = if (jobs.isEmpty()) emptyList() else collectRankedStreams(jobs, onStreamsUpdated)
         if (isExplicitAdult) {
-            if (initial.isNotEmpty()) return@coroutineScope initial
-            val adultFallback = AdultStreamFallback.resolve(anilistId, episodeNum, candidateTitles, lookupHealth)
-            if (adultFallback.isNotEmpty()) onStreamsUpdated(adultFallback)
-            return@coroutineScope lookupHealth.checkResult(adultFallback)
+            val adultDirect = AdultStreamFallback.resolve(anilistId, episodeNum, candidateTitles, lookupHealth)
+            val combinedDirectAndInitial = (adultDirect + initial)
+                .distinctBy { it.playbackIdentity }
+                .sortedByDescending { it.score }
+            if (combinedDirectAndInitial.isNotEmpty()) {
+                onStreamsUpdated(combinedDirectAndInitial)
+                return@coroutineScope combinedDirectAndInitial
+            }
+            val verifiedAdultFallback = FallbackStreamResolvers.resolveFallbackStreams(
+                titles = candidateTitles,
+                episodeNum = episodeNum,
+                isStandalone = isStandalone,
+                isEcchi = true,
+                isMusicOrConcert = false,
+                preferredAudio = preferredAudio,
+                preferredQuality = preferredQuality,
+                trailerYoutubeId = null,
+                externalLinks = emptyList(),
+                lookupHealth = lookupHealth
+            ).filter { link ->
+                val label = link.filename ?: link.sourceName
+                matchesAdultEpisodeLabel(
+                    label = label,
+                    candidateTitles = candidateTitles,
+                    episode = episodeNum,
+                    expectedSeason = expectedSeason,
+                    expectedAbsoluteEpisode = expectedAbsoluteEp,
+                    isVerifiedStandalone = isVerifiedStandalone
+                )
+            }.map { it.copy(verifiedAdultEpisode = true) }
+            if (verifiedAdultFallback.isNotEmpty()) {
+                onStreamsUpdated(verifiedAdultFallback)
+                return@coroutineScope verifiedAdultFallback
+            }
+            return@coroutineScope lookupHealth.checkResult(emptyList())
         }
         val needsFallback = initial.isEmpty() || initial.all { it.isTorrent && it.seeders == 0 }
         if (!runFallbackImmediately && needsFallback) {

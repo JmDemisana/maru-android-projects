@@ -1,5 +1,11 @@
 package io.maru.manime.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,8 +42,8 @@ import org.jsoup.Jsoup
 
 /**
  * Clean Portrait Watch Layout displayed directly underneath the 16:9 video player.
- * Top pinned deck holds the interactive seekbar and playback transport controls (so zero controls
- * ever cover the portrait video frame), followed by a calm, uncrowded scrollable info & episode list.
+ * Top pinned deck holds the interactive seekbar, playback transport controls, and a pinned +85s
+ * OP skip pill so quick controls never scroll away, followed by a calm scrollable info & episode list.
  */
 @Composable
 internal fun AnimeWatchInfoSheet(
@@ -68,12 +75,21 @@ internal fun AnimeWatchInfoSheet(
     onClipClick: (() -> Unit)?,
     onEnterPip: (() -> Unit)?,
     onEnterFullscreen: () -> Unit,
-    onOpenSeriesDetail: (() -> Unit)?
+    onOpenSeriesDetail: (() -> Unit)?,
+    slowBufferMessage: String? = null,
+    downloadProgressLabel: String? = null,
+    isOfflineCopyReady: Boolean = false,
+    onDownloadInstead: (() -> Unit)? = null,
+    onPlayOfflineCopy: (() -> Unit)? = null,
+    onSwitchSource: (() -> Unit)? = null,
+    onDismissSlowBuffer: () -> Unit = {},
+    subFallbackNote: String? = null
 ) {
     val context = LocalContext.current
     var detailedMedia by remember(media.mediaId) { mutableStateOf(media) }
     var resolvedEpisodes by remember(media.mediaId, episodes) { mutableStateOf(episodes) }
     var expandSynopsis by remember(media.mediaId) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(media.mediaId, isOffline) {
         val offlineSnap = withContext(Dispatchers.IO) { OfflineVault.getSeriesMetadata(context, media.mediaId) }
@@ -106,14 +122,18 @@ internal fun AnimeWatchInfoSheet(
         }
     }
 
-    val cleanSynopsis = remember(detailedMedia.description) {
-        detailedMedia.description
-            ?.takeIf { it.isNotBlank() }
-            ?.let { raw ->
-                Jsoup.parse(raw.replace("<br>", "\n", ignoreCase = true).replace("<br/>", "\n", ignoreCase = true)).text()
+    // Parse HTML synopsis off the main thread
+    val cleanSynopsis by produceState(initialValue = "", key1 = detailedMedia.description) {
+        val raw = detailedMedia.description?.takeIf { it.isNotBlank() }
+        value = if (raw == null) {
+            ""
+        } else {
+            withContext(Dispatchers.Default) {
+                Jsoup.parse(raw.replace("<br>", "\n", ignoreCase = true).replace("<br/>", "\n", ignoreCase = true))
+                    .text()
                     .trim()
             }
-            .orEmpty()
+        }
     }
 
     val displayEpisodes = remember(resolvedEpisodes, detailedMedia.episodes, detailedMedia.latestAiredEpisode, episodeNum) {
@@ -122,7 +142,7 @@ internal fun AnimeWatchInfoSheet(
         } else {
             val total = detailedMedia.latestAiredEpisode ?: detailedMedia.episodes ?: episodeNum
             if (total > 1) {
-                (1..total.coerceAtMost(200)).map { n ->
+                (1..total.coerceAtMost(2000)).map { n ->
                     CrunchyEpisodeMeta(
                         episodeNumber = n,
                         title = "Episode $n",
@@ -162,7 +182,7 @@ internal fun AnimeWatchInfoSheet(
             .fillMaxSize()
             .background(CrunchyBgBlack)
     ) {
-        // 1. Pinned Portrait Playback Control Deck (directly beneath the 16:9 video, zero overlay clutter!)
+        // 1. Pinned Portrait Playback Control Deck (always reachable right below the 16:9 video!)
         Surface(
             color = CrunchySurface,
             modifier = Modifier.fillMaxWidth()
@@ -188,7 +208,7 @@ internal fun AnimeWatchInfoSheet(
                     showQualityBadge = false
                 )
 
-                // Clean, Spacious Transport Row: Minimize | [Prev] -10s Play/Pause +10s [Next] | Settings
+                // Clean Transport Row: Minimize | [Prev] -10s Play/Pause +10s [Next] | Settings
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -232,7 +252,8 @@ internal fun AnimeWatchInfoSheet(
                             label = if (isPlaying) "Pause" else "Play",
                             onClick = onTogglePlayPause,
                             primary = true,
-                            compact = true
+                            compact = true,
+                            isLoading = isBuffering
                         )
                         PlayerTransportButton(
                             icon = Icons.Default.Forward10,
@@ -264,34 +285,96 @@ internal fun AnimeWatchInfoSheet(
                     }
                 }
 
-                // Contextual banner ONLY when Up Next or Skip Intro is active
-                if (autoPlayCountdown != null) {
-                    Box(
+                // Pinned Quick Skip Strip (+85s always accessible without scrolling, plus Skip Intro/ED!)
+                AnimatedVisibility(
+                    visible = autoPlayCountdown == null && isSeekable,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PlayerUpNext(
-                            episodeNum = episodeNum + 1,
-                            seconds = autoPlayCountdown,
-                            onPlay = { onSwitchEpisode(episodeNum + 1) },
-                            onDismiss = onCancelAutoPlay
-                        )
+                        if (!subFallbackNote.isNullOrBlank()) {
+                            Text(
+                                text = subFallbackNote,
+                                color = CrunchyGold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            QuickSkip85Button(
+                                onClick = { onJumpBy(85_000L) },
+                                label = "+85s OP",
+                                compact = true
+                            )
+                            if (activeSkipInterval != null && !isBuffering) {
+                                val skipLabel = if (activeSkipInterval.skipType.equals("ed", true)) "Skip ending" else "Skip intro"
+                                CrunchySkipButton(
+                                    label = skipLabel,
+                                    onClick = { onSeek((activeSkipInterval.endTimeSeconds * 1000).toLong()) }
+                                )
+                            }
+                        }
                     }
-                } else if (activeSkipInterval != null && isSeekable && !isBuffering) {
-                    val skipLabel = if (activeSkipInterval.skipType.equals("ed", true)) "Skip ending" else "Skip intro"
-                    Box(
+                }
+
+                // Animated Up Next Banner
+                AnimatedVisibility(
+                    visible = autoPlayCountdown != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    if (autoPlayCountdown != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PlayerUpNext(
+                                episodeNum = episodeNum + 1,
+                                seconds = autoPlayCountdown,
+                                onPlay = { onSwitchEpisode(episodeNum + 1) },
+                                onDismiss = onCancelAutoPlay
+                            )
+                        }
+                    }
+                }
+
+                // Animated Slow-Buffering -> Recommend Download Instead Banner
+                val showSlowBanner = isOfflineCopyReady ||
+                    !downloadProgressLabel.isNullOrBlank() ||
+                    (!slowBufferMessage.isNullOrBlank() && onDownloadInstead != null)
+                AnimatedVisibility(
+                    visible = showSlowBanner,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    SlowBufferRecommendationBanner(
+                        message = slowBufferMessage ?: "Streaming slowly",
+                        downloadProgressLabel = downloadProgressLabel,
+                        isOfflineCopyReady = isOfflineCopyReady,
+                        onDownloadInstead = onDownloadInstead,
+                        onPlayOfflineCopy = onPlayOfflineCopy,
+                        onSwitchSource = onSwitchSource,
+                        onDismiss = onDismissSlowBuffer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
-                        CrunchySkipButton(
-                            label = skipLabel,
-                            onClick = { onSeek((activeSkipInterval.endTimeSeconds * 1000).toLong()) }
-                        )
-                    }
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
                 }
             }
         }
@@ -299,6 +382,7 @@ internal fun AnimeWatchInfoSheet(
 
         // 2. Calm, Uncrowded Scrollable Info & Episodes Area
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -337,8 +421,8 @@ internal fun AnimeWatchInfoSheet(
                 }
             }
 
-            // Quiet secondary tools row (+85s OP skip + Clip, PiP, Series Page)
-            if (isSeekable || onClipClick != null || onEnterPip != null || onOpenSeriesDetail != null) {
+            // Quiet secondary tools row (Clip, PiP, Series Page)
+            if (onClipClick != null || onEnterPip != null || onOpenSeriesDetail != null) {
                 item(key = "secondary_tools") {
                     Row(
                         modifier = Modifier
@@ -347,13 +431,6 @@ internal fun AnimeWatchInfoSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isSeekable) {
-                            WatchQuietAction(
-                                icon = Icons.Default.FastForward,
-                                label = "+85s",
-                                onClick = { onJumpBy(85_000L) }
-                            )
-                        }
                         if (onClipClick != null) {
                             WatchQuietAction(
                                 icon = Icons.Default.ContentCut,
@@ -379,7 +456,7 @@ internal fun AnimeWatchInfoSheet(
                 }
             }
 
-            // Expandable Synopsis + Genres Card
+            // Expandable Synopsis + Genres Card with smooth animateContentSize()
             if (cleanSynopsis.isNotBlank() || detailedMedia.genres.isNotEmpty()) {
                 item(key = "synopsis") {
                     Surface(
@@ -388,6 +465,7 @@ internal fun AnimeWatchInfoSheet(
                         border = BorderStroke(1.dp, CrunchyBorder),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateContentSize()
                             .clickable { expandSynopsis = !expandSynopsis }
                     ) {
                         Column(

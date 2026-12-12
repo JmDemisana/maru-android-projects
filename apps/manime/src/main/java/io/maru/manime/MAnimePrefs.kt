@@ -89,6 +89,9 @@ class MAnimePrefs(private val context: Context) {
         val KEY_SUBTITLE_SIZE       = stringPreferencesKey("subtitle_size") // "SMALL" | "MEDIUM" | "LARGE" | "EXTRA_LARGE"
         val KEY_PERSISTENT_DURATION_LINE = booleanPreferencesKey("persistent_duration_line")
         val KEY_MY_LISTS_SORT_OPTION = stringPreferencesKey("my_lists_sort_option")
+        val KEY_AUTO_FALLBACK_SUB_WHEN_UNDUBBED = booleanPreferencesKey("auto_fallback_sub_when_undubbed")
+        val KEY_LAST_SEEN_VERSION_CODE = longPreferencesKey("last_seen_version_code")
+        val KEY_DISMISSED_NOTICE_IDS = stringSetPreferencesKey("dismissed_notice_ids")
 
         const val EXT_CLOUDSTREAM = "CLOUDSTREAM"
         const val EXT_ANIYOMI     = "ANIYOMI"
@@ -106,7 +109,7 @@ class MAnimePrefs(private val context: Context) {
     }
 
     // --- Flows ---
-    val anilistToken: Flow<String> = context.dataStore.data.map { it[KEY_ANILIST_TOKEN] ?: "" }
+    val anilistToken: Flow<String> = context.dataStore.data.map { it[KEY_ANILIST_TOKEN] ?: "" }.distinctUntilChanged()
     internal val anilistSession: Flow<AniListSession> = context.dataStore.data.map {
         AniListSession(
             token = it[KEY_ANILIST_TOKEN].orEmpty(),
@@ -114,7 +117,7 @@ class MAnimePrefs(private val context: Context) {
             avatarUrl = it[KEY_ANILIST_AVATAR]?.takeIf(String::isNotBlank),
             contentOptions = it.readAniListContentOptions()
         )
-    }
+    }.distinctUntilChanged()
     val savedAnilistAccounts: Flow<List<SavedAniListAccount>> = context.dataStore.data.map { prefs ->
         val parsed = parseAccountsJson(prefs[KEY_ANILIST_ACCOUNTS]).toMutableList()
         val activeToken = prefs[KEY_ANILIST_TOKEN].orEmpty()
@@ -136,7 +139,7 @@ class MAnimePrefs(private val context: Context) {
             )
         }
         parsed
-    }
+    }.distinctUntilChanged()
     val nsfwAnilistAccountId: Flow<Int?> = context.dataStore.data.map { it[KEY_NSFW_ANILIST_ACCOUNT_ID] }
         .distinctUntilChanged()
     internal val trackingAccounts: Flow<AniListTrackingAccounts> = context.dataStore.data.map { prefs ->
@@ -166,17 +169,17 @@ class MAnimePrefs(private val context: Context) {
             prefs[KEY_NSFW_ANILIST_ACCOUNT_ID] = accountId
         }
     }
-    val anilistScoreFormat: Flow<String> = context.dataStore.data.map { it[KEY_ANILIST_SCORE_FMT] ?: "POINT_100" }
-    val extensionType: Flow<String> = context.dataStore.data.map { it[KEY_EXT_TYPE] ?: EXT_STREMIO }
-    val stremioUrl: Flow<String> = context.dataStore.data.map { it[KEY_STREMIO_URL] ?: DEFAULT_STREMIO_URL }
-    val stremioAddons: Flow<Set<String>> = context.dataStore.data.map { it[KEY_STREMIO_ADDONS] ?: DEFAULT_STREMIO_ADDONS }
-    val cloudstreamRepos: Flow<Set<String>> = context.dataStore.data.map { it[KEY_CS_REPOS] ?: DEFAULT_CS_REPOS }
-    val cloudstreamInstalled: Flow<Set<String>> = context.dataStore.data.map { it[KEY_CS_INSTALLED] ?: emptySet() }
-    val reportProgress: Flow<Boolean> = context.dataStore.data.map { it[KEY_REPORT_PROGRESS] ?: true }
+    val anilistScoreFormat: Flow<String> = context.dataStore.data.map { it[KEY_ANILIST_SCORE_FMT] ?: "POINT_100" }.distinctUntilChanged()
+    val extensionType: Flow<String> = context.dataStore.data.map { it[KEY_EXT_TYPE] ?: EXT_STREMIO }.distinctUntilChanged()
+    val stremioUrl: Flow<String> = context.dataStore.data.map { it[KEY_STREMIO_URL] ?: DEFAULT_STREMIO_URL }.distinctUntilChanged()
+    val stremioAddons: Flow<Set<String>> = context.dataStore.data.map { it[KEY_STREMIO_ADDONS] ?: DEFAULT_STREMIO_ADDONS }.distinctUntilChanged()
+    val cloudstreamRepos: Flow<Set<String>> = context.dataStore.data.map { it[KEY_CS_REPOS] ?: DEFAULT_CS_REPOS }.distinctUntilChanged()
+    val cloudstreamInstalled: Flow<Set<String>> = context.dataStore.data.map { it[KEY_CS_INSTALLED] ?: emptySet() }.distinctUntilChanged()
+    val reportProgress: Flow<Boolean> = context.dataStore.data.map { it[KEY_REPORT_PROGRESS] ?: true }.distinctUntilChanged()
     val trackWatchedPercent: Flow<Int> = context.dataStore.data
         .map { (it[KEY_TRACK_WATCHED_PERCENT] ?: 80).coerceIn(10, 100) }
         .distinctUntilChanged()
-    val rememberPosition: Flow<Boolean> = context.dataStore.data.map { it[KEY_REMEMBER_POSITION] ?: true }
+    val rememberPosition: Flow<Boolean> = context.dataStore.data.map { it[KEY_REMEMBER_POSITION] ?: true }.distinctUntilChanged()
     val playbackSpeed: Flow<Float> = context.dataStore.data
         .map { (it[KEY_PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 3.0f) }
         .distinctUntilChanged()
@@ -189,19 +192,28 @@ class MAnimePrefs(private val context: Context) {
     val confirmDeleteDownloads: Flow<Boolean> = context.dataStore.data
         .map { it[KEY_CONFIRM_DELETE_DOWNLOADS] ?: true }
         .distinctUntilChanged()
-    val torrentMaxSpeed: Flow<Int> = context.dataStore.data.map { it[KEY_TORRENT_MAX_SPEED] ?: 0 }
-    val preferredAudio: Flow<String> = context.dataStore.data.map { it[KEY_PREFERRED_AUDIO] ?: "SUB" }
-    val preferredQuality: Flow<String> = context.dataStore.data.map { it[KEY_PREFERRED_QUALITY] ?: "1080p" }
-    val autoSkipIntro: Flow<Boolean> = context.dataStore.data.map { it[KEY_AUTO_SKIP_INTRO] ?: false }
-    val autoplayNextEpisode: Flow<Boolean> = context.dataStore.data.map { it[KEY_AUTOPLAY_NEXT_EP] ?: true }
-    val swipeGesturesEnabled: Flow<Boolean> = context.dataStore.data.map { it[KEY_SWIPE_GESTURES] ?: true }
-    val subtitleBlackFill: Flow<Boolean> = context.dataStore.data.map { it[KEY_SUBTITLE_BLACK_FILL] ?: true }
-    val subtitleSize: Flow<String> = context.dataStore.data.map { it[KEY_SUBTITLE_SIZE] ?: "MEDIUM" }
-    val persistentDurationLine: Flow<Boolean> = context.dataStore.data.map { it[KEY_PERSISTENT_DURATION_LINE] ?: false }
-    val myListsSortOption: Flow<String> = context.dataStore.data.map { it[KEY_MY_LISTS_SORT_OPTION] ?: "RECENTLY_ADDED" }
-    val hideNsfwContent: Flow<Boolean> = context.dataStore.data.map { it[KEY_HIDE_NSFW_CONTENT] ?: true }
+    val torrentMaxSpeed: Flow<Int> = context.dataStore.data.map { it[KEY_TORRENT_MAX_SPEED] ?: 0 }.distinctUntilChanged()
+    val preferredAudio: Flow<String> = context.dataStore.data.map { it[KEY_PREFERRED_AUDIO] ?: "SUB" }.distinctUntilChanged()
+    val preferredQuality: Flow<String> = context.dataStore.data.map { it[KEY_PREFERRED_QUALITY] ?: "1080p" }.distinctUntilChanged()
+    val autoSkipIntro: Flow<Boolean> = context.dataStore.data.map { it[KEY_AUTO_SKIP_INTRO] ?: false }.distinctUntilChanged()
+    val autoplayNextEpisode: Flow<Boolean> = context.dataStore.data.map { it[KEY_AUTOPLAY_NEXT_EP] ?: true }.distinctUntilChanged()
+    val swipeGesturesEnabled: Flow<Boolean> = context.dataStore.data.map { it[KEY_SWIPE_GESTURES] ?: true }.distinctUntilChanged()
+    val subtitleBlackFill: Flow<Boolean> = context.dataStore.data.map { it[KEY_SUBTITLE_BLACK_FILL] ?: true }.distinctUntilChanged()
+    val subtitleSize: Flow<String> = context.dataStore.data.map { it[KEY_SUBTITLE_SIZE] ?: "MEDIUM" }.distinctUntilChanged()
+    val persistentDurationLine: Flow<Boolean> = context.dataStore.data.map { it[KEY_PERSISTENT_DURATION_LINE] ?: false }.distinctUntilChanged()
+    val myListsSortOption: Flow<String> = context.dataStore.data.map { it[KEY_MY_LISTS_SORT_OPTION] ?: "RECENTLY_ADDED" }.distinctUntilChanged()
+    val hideNsfwContent: Flow<Boolean> = context.dataStore.data.map { it[KEY_HIDE_NSFW_CONTENT] ?: true }.distinctUntilChanged()
     val doNotTrackNsfw: Flow<Boolean> = context.dataStore.data
         .map { it[KEY_DO_NOT_TRACK_NSFW] ?: false }
+        .distinctUntilChanged()
+    val autoFallbackSubWhenUndubbed: Flow<Boolean> = context.dataStore.data
+        .map { it[KEY_AUTO_FALLBACK_SUB_WHEN_UNDUBBED] ?: false }
+        .distinctUntilChanged()
+    val lastSeenVersionCode: Flow<Long> = context.dataStore.data
+        .map { it[KEY_LAST_SEEN_VERSION_CODE] ?: 0L }
+        .distinctUntilChanged()
+    val dismissedNoticeIds: Flow<Set<String>> = context.dataStore.data
+        .map { it[KEY_DISMISSED_NOTICE_IDS] ?: emptySet() }
         .distinctUntilChanged()
 
     // --- Suspend setters ---
@@ -357,6 +369,16 @@ class MAnimePrefs(private val context: Context) {
     suspend fun setMyListsSortOption(value: String) = context.dataStore.edit { it[KEY_MY_LISTS_SORT_OPTION] = value }
     suspend fun setHideNsfwContent(value: Boolean) = context.dataStore.edit { it[KEY_HIDE_NSFW_CONTENT] = value }
     suspend fun setDoNotTrackNsfw(value: Boolean) = context.dataStore.edit { it[KEY_DO_NOT_TRACK_NSFW] = value }
+    suspend fun setAutoFallbackSubWhenUndubbed(value: Boolean) = context.dataStore.edit {
+        it[KEY_AUTO_FALLBACK_SUB_WHEN_UNDUBBED] = value
+    }
+    suspend fun setLastSeenVersionCode(code: Long) = context.dataStore.edit {
+        it[KEY_LAST_SEEN_VERSION_CODE] = code
+    }
+    suspend fun dismissNoticeId(id: String) = context.dataStore.edit { prefs ->
+        val existing = prefs[KEY_DISMISSED_NOTICE_IDS] ?: emptySet()
+        prefs[KEY_DISMISSED_NOTICE_IDS] = existing + id
+    }
 
     // Episode watch position cache: "mediaId:ep" -> seconds
     private fun posKey(mediaId: Int, ep: Int) = longPreferencesKey("pos_${mediaId}_$ep")

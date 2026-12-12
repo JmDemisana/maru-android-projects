@@ -30,11 +30,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,14 +98,14 @@ internal fun PlayerHeader(
                 fontWeight = FontWeight.Bold,
                 style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
                 maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = episode,
                 color = Color(0xFFD0D3DC),
                 style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
                 maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis
             )
         }
         if (onClipClick != null) {
@@ -177,11 +181,20 @@ internal fun PlayerLoading(
     onBack: () -> Unit,
     onSettings: () -> Unit,
     isMinimizeChevron: Boolean = false,
-    compact: Boolean = false
+    compact: Boolean = false,
+    slowBufferMessage: String? = null,
+    downloadProgressLabel: String? = null,
+    isOfflineCopyReady: Boolean = false,
+    onDownloadInstead: (() -> Unit)? = null,
+    onPlayOfflineCopy: (() -> Unit)? = null
 ) {
     PlayerStatusLayout(title, episode, onBack, onSettings, isMinimizeChevron, compact) {
         val status = if (torrentRequest == null) null
         else serviceStatus.value.takeIf { it.requestId == torrentRequest && !it.isReady }
+        val speedNote = status?.takeIf { it.downloadSpeedKbps > 0 }?.let { s ->
+            val spd = if (s.downloadSpeedKbps >= 1024) String.format(java.util.Locale.US, "%.1f MB/s", s.downloadSpeedKbps / 1024.0) else "${s.downloadSpeedKbps} KB/s"
+            if (s.connectedPeers > 0) "$spd • ${s.connectedPeers} peers" else spd
+        }
         val stateLabel = when {
             status?.phase == "prebuffer" && status.connectedPeers > 0 ->
                 status.statusMessage
@@ -202,6 +215,14 @@ internal fun PlayerLoading(
             style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
             textAlign = TextAlign.Center
         )
+        if (!speedNote.isNullOrBlank()) {
+            Text(
+                text = speedNote,
+                color = MaruTextMuted,
+                fontSize = if (compact) 11.sp else 12.sp,
+                textAlign = TextAlign.Center
+            )
+        }
         if (status?.phase == "prebuffer" && status.progressPercent > 0) {
             val animProgress by animateFloatAsState(
                 targetValue = (status.progressPercent / 100f).coerceIn(0f, 1f),
@@ -218,6 +239,60 @@ internal fun PlayerLoading(
                 trackColor = CrunchyBorder
             )
         }
+        if (isOfflineCopyReady && onPlayOfflineCopy != null) {
+            Spacer(Modifier.height(4.dp))
+            Button(
+                onClick = onPlayOfflineCopy,
+                colors = ButtonDefaults.buttonColors(containerColor = CrunchyTeal, contentColor = Color.Black),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.DownloadDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Play Offline Copy", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+            }
+        } else if (!downloadProgressLabel.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = downloadProgressLabel,
+                color = CrunchyTeal,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+        } else if (!slowBufferMessage.isNullOrBlank() && onDownloadInstead != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = slowBufferMessage,
+                color = CrunchyGold,
+                fontSize = if (compact) 11.sp else 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onDownloadInstead,
+                    colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Download Instead", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                }
+                OutlinedButton(
+                    onClick = onSettings,
+                    border = BorderStroke(1.dp, Color(0x55FFFFFF)),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text("Switch Source", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                }
+            }
+        }
     }
 }
 
@@ -230,6 +305,7 @@ internal fun PlayerProblem(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onSettings: (() -> Unit)? = null,
+    onDownloadInstead: (() -> Unit)? = null,
     isMinimizeChevron: Boolean = false,
     compact: Boolean = false
 ) {
@@ -247,16 +323,112 @@ internal fun PlayerProblem(
             style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
         )
         Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-        Button(
-            onClick = onRetry,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = CrunchyOrange,
-                contentColor = Color.Black
-            ),
-            shape = RoundedCornerShape(6.dp),
-            contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(retryLabel, fontWeight = FontWeight.ExtraBold, fontSize = if (compact) 12.sp else 14.sp)
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CrunchyOrange,
+                    contentColor = Color.Black
+                ),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding
+            ) {
+                Text(retryLabel, fontWeight = FontWeight.ExtraBold, fontSize = if (compact) 12.sp else 14.sp)
+            }
+            if (onDownloadInstead != null) {
+                OutlinedButton(
+                    onClick = onDownloadInstead,
+                    border = BorderStroke(1.dp, CrunchyTeal),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, tint = CrunchyTeal, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Download Instead", color = CrunchyTeal, fontWeight = FontWeight.Bold, fontSize = if (compact) 11.5.sp else 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SlowBufferRecommendationBanner(
+    message: String,
+    downloadProgressLabel: String?,
+    isOfflineCopyReady: Boolean,
+    onDownloadInstead: (() -> Unit)?,
+    onPlayOfflineCopy: (() -> Unit)?,
+    onSwitchSource: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = Color(0xF0141720),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, if (isOfflineCopyReady) CrunchyTeal else CrunchyOrange.copy(alpha = 0.8f)),
+        shadowElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (isOfflineCopyReady) Icons.Default.DownloadDone else Icons.Default.DownloadForOffline,
+                contentDescription = null,
+                tint = if (isOfflineCopyReady) CrunchyTeal else CrunchyOrange,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = if (isOfflineCopyReady) "Offline copy ready!" else (downloadProgressLabel ?: message),
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (isOfflineCopyReady && onPlayOfflineCopy != null) {
+                Button(
+                    onClick = onPlayOfflineCopy,
+                    colors = ButtonDefaults.buttonColors(containerColor = CrunchyTeal, contentColor = Color.Black),
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("Play Offline", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                }
+            } else if (downloadProgressLabel == null && onDownloadInstead != null) {
+                Button(
+                    onClick = onDownloadInstead,
+                    colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("Download", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                }
+            }
+            if (!isOfflineCopyReady && onSwitchSource != null) {
+                TextButton(
+                    onClick = onSwitchSource,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("Source", color = Color(0xFFD5D8E4), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MaruTextMuted, modifier = Modifier.size(16.dp))
+            }
         }
     }
 }
@@ -308,7 +480,8 @@ internal fun PlayerTransportButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     primary: Boolean = false,
-    compact: Boolean = false
+    compact: Boolean = false,
+    isLoading: Boolean = false
 ) {
     val size = when {
         primary && compact -> 48.dp
@@ -327,29 +500,37 @@ internal fun PlayerTransportButton(
             )
             .pressableClick(enabled = enabled, pressedScale = 0.90f, onClick = onClick)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = when {
-                primary -> Color.Black
-                enabled -> Color.White
-                else -> Color(0x55FFFFFF)
-            },
-            modifier = Modifier.size(
-                when {
-                    primary && compact -> 26.dp
-                    primary -> 34.dp
-                    compact -> 20.dp
-                    else -> 24.dp
-                }
+        if (isLoading && primary) {
+            CircularProgressIndicator(
+                color = Color.Black,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(if (compact) 22.dp else 28.dp)
             )
-        )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = when {
+                    primary -> Color.Black
+                    enabled -> Color.White
+                    else -> Color(0x55FFFFFF)
+                },
+                modifier = Modifier.size(
+                    when {
+                        primary && compact -> 26.dp
+                        primary -> 34.dp
+                        compact -> 20.dp
+                        else -> 24.dp
+                    }
+                )
+            )
+        }
     }
 }
 
 /**
  * Custom 60fps Crunchyroll Seekbar with immediate touch-down scrub lock, tap-to-seek,
- * settled seek target holding (no thumb snap-back!), floating time preview bubble, and AniSkip OP/ED markers.
+ * cancelled-touch protection, dynamic measured preview bubble, haptic ticks, and AniSkip OP/ED markers.
  */
 @Composable
 internal fun PlayerTimeline(
@@ -373,12 +554,14 @@ internal fun PlayerTimeline(
     var settledTargetMs by remember { mutableLongStateOf(-1L) }
     var showRemaining by remember { mutableStateOf(false) }
     var barWidthPx by remember { mutableIntStateOf(0) }
+    var bubbleWidthPx by remember { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
 
     val latestEnd by rememberUpdatedState(end)
+    val latestSkipIntervals by rememberUpdatedState(skipIntervals)
     val latestOnScrub by rememberUpdatedState(onScrub)
     val latestOnSeek by rememberUpdatedState(onSeek)
 
-    // Release settledTargetMs once ExoPlayer catches up within 1.5s or after timeout
     LaunchedEffect(settledTargetMs) {
         val target = settledTargetMs
         if (target < 0L) return@LaunchedEffect
@@ -437,19 +620,20 @@ internal fun PlayerTimeline(
         Box(
             modifier = Modifier.fillMaxWidth()
         ) {
-            // Floating timestamp bubble above thumb while scrubbing
+            // Dynamically measured floating timestamp bubble above thumb while scrubbing
             androidx.compose.animation.AnimatedVisibility(
                 visible = isScrubbingNow && end > 0L && barWidthPx > 0,
                 enter = fadeIn(tween(110)) + scaleIn(tween(110), initialScale = 0.88f),
                 exit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.88f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
+                    .onSizeChanged { bubbleWidthPx = it.width }
                     .offset {
                         val usable = (barWidthPx - horizontalInsetPx * 2f).coerceAtLeast(1f)
                         val thumbX = horizontalInsetPx + usable * activeFraction
-                        val bubbleHalfPx = with(density) { 34.dp.toPx() }
+                        val bubbleHalfPx = if (bubbleWidthPx > 0) bubbleWidthPx / 2f else with(density) { 38.dp.toPx() }
                         val clampedX = thumbX.coerceIn(bubbleHalfPx, (barWidthPx - bubbleHalfPx).coerceAtLeast(bubbleHalfPx))
-                        IntOffset((clampedX - bubbleHalfPx).roundToInt(), with(density) { (-26).dp.roundToPx() })
+                        IntOffset((clampedX - bubbleHalfPx).roundToInt(), with(density) { (-30).dp.roundToPx() })
                     }
             ) {
                 Surface(
@@ -462,12 +646,14 @@ internal fun PlayerTimeline(
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            // Generous 40dp touch target for effortless seeking & scrubbing
+            // Generous 38dp touch target for effortless seeking & scrubbing
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -486,26 +672,44 @@ internal fun PlayerTimeline(
                             }
 
                             latestOnScrub(true)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scrubFraction = xToFraction(down.position.x)
+                            var lastIntervalHit: String? = null
+                            var cancelled = false
 
                             var pointerId = down.id
                             while (true) {
                                 val event = awaitPointerEvent()
+                                if (event.type == PointerEventType.Cancel) {
+                                    cancelled = true
+                                    break
+                                }
                                 val change = event.changes.firstOrNull { it.id == pointerId }
                                     ?: event.changes.firstOrNull()
-                                    ?: break
+                                if (change == null) {
+                                    cancelled = true
+                                    break
+                                }
                                 pointerId = change.id
                                 if (!change.pressed) {
+                                    if (change.isConsumed) cancelled = true
                                     change.consume()
                                     break
                                 }
-                                scrubFraction = xToFraction(change.position.x)
+                                val nextFrac = xToFraction(change.position.x)
+                                scrubFraction = nextFrac
+                                val sec = (nextFrac * latestEnd) / 1000.0
+                                val hit = latestSkipIntervals.firstOrNull { sec in it.startTimeSeconds..it.endTimeSeconds }?.skipType
+                                if (hit != lastIntervalHit) {
+                                    if (hit != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    lastIntervalHit = hit
+                                }
                                 change.consume()
                             }
 
                             val finalFraction = scrubFraction
                             val dur = latestEnd
-                            if (finalFraction >= 0f && dur > 0L) {
+                            if (!cancelled && finalFraction >= 0f && dur > 0L) {
                                 val targetMs = (finalFraction * dur).toLong().coerceIn(0L, dur)
                                 settledTargetMs = targetMs
                                 latestOnSeek(targetMs)
@@ -524,7 +728,6 @@ internal fun PlayerTimeline(
                     val top = (size.height - trackH) / 2f
                     val corner = CornerRadius(trackH / 2f, trackH / 2f)
 
-                    // 1. Unplayed background track
                     drawRoundRect(
                         color = Color(0x42FFFFFF),
                         topLeft = Offset(left, top),
@@ -532,7 +735,6 @@ internal fun PlayerTimeline(
                         cornerRadius = corner
                     )
 
-                    // 2. Buffered range
                     if (bufferedFraction > 0f) {
                         drawRoundRect(
                             color = Color(0x85FFFFFF),
@@ -542,7 +744,6 @@ internal fun PlayerTimeline(
                         )
                     }
 
-                    // 3. AniSkip OP/ED chapter markers in Crunchyroll Gold
                     if (end > 0L && skipIntervals.isNotEmpty()) {
                         val endSec = end / 1000.0
                         for (interval in skipIntervals) {
@@ -559,7 +760,6 @@ internal fun PlayerTimeline(
                         }
                     }
 
-                    // 4. Active played range
                     if (activeFraction > 0f) {
                         drawRoundRect(
                             color = CrunchyOrange,
@@ -569,7 +769,6 @@ internal fun PlayerTimeline(
                         )
                     }
 
-                    // 5. Glowing circular thumb
                     val radius = thumbDiameter.toPx() / 2f
                     if (radius > 0f) {
                         val cx = left + usableWidth * activeFraction
@@ -683,6 +882,47 @@ internal fun CrunchySkipButton(
 }
 
 @Composable
+internal fun QuickSkip85Button(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "+85s OP",
+    compact: Boolean = false,
+    ambient: Boolean = false
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .heightIn(min = if (compact) 34.dp else 40.dp)
+            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp),
+        shape = RoundedCornerShape(6.dp),
+        color = if (ambient) Color(0xCC161922) else Color(0xE01A1D26),
+        border = BorderStroke(1.dp, if (ambient) CrunchyOrange.copy(alpha = 0.72f) else Color(0x66FFFFFF)),
+        shadowElevation = 4.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 10.dp else 13.dp, vertical = if (compact) 6.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.FastForward,
+                contentDescription = null,
+                tint = CrunchyOrange,
+                modifier = Modifier.size(if (compact) 15.dp else 17.dp)
+            )
+            Text(
+                text = label,
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = if (compact) 11.5.sp else 12.5.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
 internal fun PlayerGestureHud(
     isBrightness: Boolean,
     fraction: Float,
@@ -740,6 +980,41 @@ internal fun PlayerGestureHud(
                     fontSize = 12.sp,
                     modifier = Modifier.widthIn(min = 34.dp),
                     textAlign = TextAlign.End
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlayerStatusPillHud(
+    icon: ImageVector,
+    text: String,
+    visible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible && text.isNotBlank(),
+        enter = fadeIn(tween(110)) + scaleIn(tween(110), initialScale = 0.9f),
+        exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.9f),
+        modifier = modifier
+    ) {
+        Surface(
+            color = Color(0xE812141A),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.75f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(18.dp))
+                Text(
+                    text = text,
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.5.sp
                 )
             }
         }
@@ -898,9 +1173,9 @@ internal fun formatPlayerTime(ms: Long): String {
 
 @Composable
 internal fun PersistentMiniProgressBar(
-    position: Long,
-    bufferedPosition: Long,
-    duration: Long,
+    positionState: LongState,
+    bufferedState: LongState,
+    durationState: LongState,
     visible: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -915,25 +1190,21 @@ internal fun PersistentMiniProgressBar(
                 .fillMaxWidth()
                 .height(2.5.dp)
         ) {
-            val total = duration.coerceAtLeast(1L).toFloat()
-            val playedFraction = (position.toFloat() / total).coerceIn(0f, 1f)
-            val bufferedFraction = (bufferedPosition.toFloat() / total).coerceIn(0f, 1f)
+            // Read LongState inside DrawScope so 150ms ticks invalidate draw ONLY (zero recomposition!)
+            val total = durationState.longValue.coerceAtLeast(1L).toFloat()
+            val playedFraction = (positionState.longValue.toFloat() / total).coerceIn(0f, 1f)
+            val bufferedFraction = (bufferedState.longValue.toFloat() / total).coerceIn(0f, 1f)
 
-            // Dark semi-transparent background track
             drawRect(
                 color = Color.Black.copy(alpha = 0.50f),
                 size = size
             )
-
-            // Buffered line
             if (bufferedFraction > 0f) {
                 drawRect(
                     color = Color.White.copy(alpha = 0.35f),
                     size = size.copy(width = size.width * bufferedFraction)
                 )
             }
-
-            // Played orange progress line
             if (playedFraction > 0f) {
                 drawRect(
                     color = CrunchyOrange,

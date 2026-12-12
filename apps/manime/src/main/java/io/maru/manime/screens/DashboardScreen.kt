@@ -423,9 +423,17 @@ fun DashboardScreen(
             .filter { it.hasEnglishDub || it.mediaId in knownDubIds }
     }
 
+    var isUserRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(isLoading, isLoadingShelves, isUserRefreshing) {
+        if (isUserRefreshing && !isLoading && !isLoadingShelves) {
+            isUserRefreshing = false
+        }
+    }
+
     PullToRefreshBox(
-        isRefreshing = isLoading,
+        isRefreshing = isUserRefreshing,
         onRefresh = {
+            isUserRefreshing = true
             AnimeHomeShelfCache.clear()
             shelvesRefreshTick++
             onRefresh()
@@ -475,22 +483,24 @@ fun DashboardScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         HorizontalPager(
                             state = pagerState,
+                            key = { page -> spotlightItems[page].mediaId },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 290.dp)
+                                .height(300.dp)
                         ) { page ->
                             val hero = spotlightItems[page]
                             val heroIsDubbed = hero.hasEnglishDub || hero.mediaId in knownDubIds
-                            val cleanHeroDesc = remember(hero.description) {
+                            val cleanHeroDesc by produceState(initialValue = "", key1 = hero.description) {
                                 val raw = hero.description
-                                if (raw.isNullOrBlank()) ""
-                                else runCatching { Jsoup.parse(raw).text() }.getOrDefault(raw)
+                                value = if (raw.isNullOrBlank()) ""
+                                else withContext(Dispatchers.Default) {
+                                    runCatching { Jsoup.parse(raw).text() }.getOrDefault(raw)
+                                }
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 290.dp)
+                                    .fillMaxSize()
                                     .clickable { onAnimeClick(hero) }
                             ) {
                                 CrossfadeImage(

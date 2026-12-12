@@ -3,6 +3,7 @@
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -50,6 +51,7 @@ import io.maru.manime.cast.NanamiCastUiTheme
 import io.maru.manime.cast.rememberNanamiDownloadedCastController
 import io.maru.manime.disguise.AppDisguiseManager
 import io.maru.manime.extensions.CrunchyEpisodeMeta
+import io.maru.manime.player.ActiveMediaKeyBridge
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.player.LocalNanamiPipController
 import io.maru.manime.player.NanamiPipController
@@ -147,6 +149,11 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (ActiveMediaKeyBridge.dispatch(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun dispatchIncomingAuth(uri: Uri?) {
         if (uri != null && uri.scheme == "nanamianime" && uri.host == "anilist-auth") {
             authRedirects.trySend(uri)
@@ -233,6 +240,7 @@ fun AppNavigation(
     val persistentDurationLine by prefs.persistentDurationLine.collectAsStateWithLifecycle(initialValue = false)
     val hideNsfwPreference by prefs.hideNsfwContent.collectAsStateWithLifecycle(initialValue = true)
     val doNotTrackNsfw by prefs.doNotTrackNsfw.collectAsStateWithLifecycle(initialValue = false)
+    val autoFallbackSubWhenUndubbed by prefs.autoFallbackSubWhenUndubbed.collectAsStateWithLifecycle(initialValue = false)
     val nsfwAnilistAccountId by prefs.nsfwAnilistAccountId.collectAsStateWithLifecycle(initialValue = null)
     val contentOptions = session?.contentOptions
     val canShowNsfwContent = anilistToken.isNotBlank() && contentOptions?.displayAdultContent == true
@@ -259,14 +267,30 @@ fun AppNavigation(
         context.applicationContext.getSharedPreferences("manime_oauth", android.content.Context.MODE_PRIVATE)
     }
     var showTopAccountMenu by remember { mutableStateOf(false) }
-    var isOfflinePlaybackVisible by remember { mutableStateOf(false) }
     var activePlayback by remember { mutableStateOf<ActiveAnimePlayback?>(null) }
     var isPlayerMinimized by remember { mutableStateOf(false) }
     val composerHost = remember { AniListComposerHost() }
 
+    val installedVersionName = remember(context) {
+        runCatching { NanamiUpdater.installedVersionName(context) }.getOrDefault("")
+    }
+    val installedVersionCode = remember(context) {
+        runCatching { NanamiUpdater.installedCode(context) }.getOrDefault(0L)
+    }
+    var showWhatsNewDialog by remember { mutableStateOf(false) }
+    var activeRemoteNotice by remember { mutableStateOf<RemoteNotice?>(null) }
+    var checkedRemoteNoticeOnline by remember { mutableStateOf(false) }
+    var isRemoteUpdating by remember { mutableStateOf(false) }
+    var remoteUpdateStatus by remember { mutableStateOf<String?>(null) }
+
     fun startPlayback(request: ActiveAnimePlayback) {
         val current = activePlayback
-        if (current != null && current.media.mediaId == request.media.mediaId && current.episodeNum == request.episodeNum) {
+        if (current != null &&
+            current.media.mediaId == request.media.mediaId &&
+            current.episodeNum == request.episodeNum &&
+            current.initialAudioMode.equals(request.initialAudioMode, ignoreCase = true) &&
+            current.offlineOnly == request.offlineOnly
+        ) {
             isPlayerMinimized = false
             return
         }
@@ -275,8 +299,7 @@ fun AppNavigation(
     }
 
     val isExpandedPlayer = activePlayback != null && !isPlayerMinimized
-    val showNavigationBars = currentRoute is ScreenRoute.Tab &&
-        !(currentRoute.screen == NavigationScreen.PROFILE && isOfflinePlaybackVisible)
+    val showNavigationBars = currentRoute is ScreenRoute.Tab
 
     fun openAuthDialog(clearCookies: Boolean = false) {
         if (formFactor == NanamiDeviceFormFactor.TV) {
@@ -350,6 +373,26 @@ fun AppNavigation(
         LocalLibraryStore.ensureLoaded(context)
         KnownDubRegistry.ensureLoaded(context)
         TorrentStreamService.loadOfflineVault(context)
+        if (installedVersionCode > 0L) {
+            val seenCode = prefs.lastSeenVersionCode.first()
+            if (seenCode == 0L) {
+                prefs.setLastSeenVersionCode(installedVersionCode)
+            } else if (seenCode < installedVersionCode) {
+                showWhatsNewDialog = true
+            }
+        }
+    }
+
+    // Fail-open remote announcement & force-update check (offline-safe, retries once if opened offline then reconnected)
+    LaunchedEffect(isOnline) {
+        if (isOnline && !checkedRemoteNoticeOnline) {
+            val dismissed = prefs.dismissedNoticeIds.first()
+            val notice = RemoteNoticeManager.fetchActiveNotice(context, dismissed)
+            checkedRemoteNoticeOnline = true
+            if (notice != null) {
+                activeRemoteNotice = notice
+            }
+        }
     }
 
     val accountKey = anilistToken to anilistUsername
@@ -503,9 +546,6 @@ fun AppNavigation(
     var isDashboardLoading by remember { mutableStateOf(true) }
     var dashboardLoadFailed by remember { mutableStateOf(false) }
     var dashboardRefresh by remember { mutableIntStateOf(0) }
-    var activitiesList by remember(anilistToken) { mutableStateOf<List<AniListActivity>>(emptyList()) }
-    var isActivityLoading by remember(anilistToken) { mutableStateOf(anilistToken.isNotBlank()) }
-    var activityLoadFailed by remember(anilistToken) { mutableStateOf(false) }
 
     var selectedRecCategory by rememberSaveable { mutableStateOf("For You") }
     LaunchedEffect(hideNsfwContent, selectedRecCategory) {
@@ -560,18 +600,6 @@ fun AppNavigation(
         isDashboardLoading = false
     }
 
-    LaunchedEffect(anilistToken, dashboardRefresh) {
-        if (anilistToken.isBlank()) return@LaunchedEffect
-        isActivityLoading = true
-        activityLoadFailed = false
-        val result = loadAniList {
-            AniListClient.getActivities(page = 1, perPage = 20, isFollowing = true, token = anilistToken)
-        }
-        result.onSuccess { activitiesList = it.distinctBy(AniListActivity::id) }
-        activityLoadFailed = result.isFailure
-        isActivityLoading = false
-    }
-
     val isSearchTabActive = selectedScreen == NavigationScreen.SEARCH
     LaunchedEffect(isSearchTabActive, accountKey, selectedRecCategory, recommendationSeeds, hentaiRecommendationSeeds, waitingForSeeds, recRefresh, hideNsfwContent) {
         if (!isSearchTabActive || waitingForSeeds) return@LaunchedEffect
@@ -618,8 +646,11 @@ fun AppNavigation(
     val completedDownloads = remember(offlineEpisodes, hideNsfwContent) {
         offlineEpisodes.filter { it.isCompleted && (!hideNsfwContent || it.isAdultContent == false) }
     }
-    val offlineTotalMb = remember(completedDownloads) {
-        completedDownloads.sumOf { it.sizeBytes } / (1024L * 1024L)
+    val offlineTotalBytes = remember(completedDownloads) {
+        completedDownloads.sumOf { it.sizeBytes }
+    }
+    val offlineTotalMb = remember(offlineTotalBytes) {
+        offlineTotalBytes / (1024L * 1024L)
     }
 
     androidx.activity.compose.BackHandler(enabled = !isExpandedPlayer && (detailStack.isNotEmpty() || selectedScreen != NavigationScreen.DASHBOARD)) {
@@ -1012,26 +1043,26 @@ fun AppNavigation(
                             AniListSocialScreen(
                                 user = effectiveUser,
                                 anilistToken = anilistToken,
-                                hideNsfwContent = hideNsfwContent,
+                                hideNsfwContent = hideNsfwActivities,
                                 onBack = { closeRoute(route) },
                                 onAnimeClick = { if (route == currentRoute) openAnime(it) },
-                                onUserClick = { if (route == currentRoute) openUser(it) },
-                                onActivityPosted = { posted ->
-                                    activitiesList = listOf(posted) + activitiesList.filterNot { it.id == posted.id }
-                                },
-                                onActivityDeleted = { deletedId ->
-                                    activitiesList = activitiesList.filterNot { it.id == deletedId }
-                                }
+                                onUserClick = { if (route == currentRoute) openUser(it) }
                             )
                         }
                         is ScreenRoute.Tab -> screenStateHolder.SaveableStateProvider(route.stateKey) {
                             when (route.screen) {
                                 NavigationScreen.DASHBOARD -> {
                                     val homeLibrarySeeds = remember(watchingList, visibleLists) {
+                                        val completed = visibleLists.entries
+                                            .filter { (k, _) -> k.equals("Completed", ignoreCase = true) || k.startsWith("Completed", ignoreCase = true) }
+                                            .flatMap { it.value }
+                                        val planning = visibleLists.entries
+                                            .filter { (k, _) -> k.equals("Planning", ignoreCase = true) || k.startsWith("Planning", ignoreCase = true) }
+                                            .flatMap { it.value }
                                         buildList {
                                             addAll(watchingList.map { it.mediaId })
-                                            addAll(visibleLists["COMPLETED"].orEmpty().take(8).map { it.mediaId })
-                                            addAll(visibleLists["PLANNING"].orEmpty().take(4).map { it.mediaId })
+                                            addAll(completed.take(8).map { it.mediaId })
+                                            addAll(planning.take(4).map { it.mediaId })
                                         }.distinct().take(12)
                                     }
                                     DashboardScreen(
@@ -1040,21 +1071,13 @@ fun AppNavigation(
                                         watchingList = watchingList,
                                         trendingList = trendingList.filterNsfw(hideNsfwContent),
                                         simulcastList = simulcastList.filterNsfw(hideNsfwContent),
-                                        activitiesList = if (hideNsfwActivities) activitiesList.filter {
-                                            it.type == "TEXT" || it.rawMedia?.isVisibleWithNsfwHidden == true
-                                        } else activitiesList,
+                                        activitiesList = emptyList(),
                                         isLoading = isDashboardLoading,
                                         loadFailed = dashboardLoadFailed,
-                                        isActivityLoading = isActivityLoading,
-                                        activityLoadFailed = activityLoadFailed,
+                                        isActivityLoading = false,
+                                        activityLoadFailed = false,
                                         onLoginClick = { openAuthDialog(clearCookies = false) },
                                         onOpenSocial = ::openSocial,
-                                        onActivityPosted = { posted ->
-                                            activitiesList = listOf(posted) + activitiesList.filterNot { it.id == posted.id }
-                                        },
-                                        onActivityDeleted = { deletedId ->
-                                            activitiesList = activitiesList.filterNot { it.id == deletedId }
-                                        },
                                         onRefresh = {
                                             dashboardRefresh++
                                             profileRefresh++
@@ -1078,7 +1101,7 @@ fun AppNavigation(
                                     onLoginClick = { openAuthDialog(clearCookies = false) },
                                     onAnimeClick = ::openAnime,
                                     onMediaUpdated = { profileRefresh++ },
-                                    onPlaybackVisibilityChange = { isOfflinePlaybackVisible = it },
+                                    onStartPlayback = ::startPlayback,
                                     onCastOffline = castOfflineAnime,
                                     activeCastKey = currentActiveCastKey
                                 )
@@ -1102,18 +1125,12 @@ fun AppNavigation(
                                 NavigationScreen.SOCIAL -> AniListSocialScreen(
                                     user = effectiveUser,
                                     anilistToken = anilistToken,
-                                    hideNsfwContent = hideNsfwContent,
+                                    hideNsfwContent = hideNsfwActivities,
                                     isTabMode = true,
                                     onLoginClick = { openAuthDialog(clearCookies = false) },
                                     onBack = { selectedScreen = NavigationScreen.DASHBOARD },
                                     onAnimeClick = ::openAnime,
-                                    onUserClick = ::openUser,
-                                    onActivityPosted = { posted ->
-                                        activitiesList = listOf(posted) + activitiesList.filterNot { it.id == posted.id }
-                                    },
-                                    onActivityDeleted = { deletedId ->
-                                        activitiesList = activitiesList.filterNot { it.id == deletedId }
-                                    }
+                                    onUserClick = ::openUser
                                 )
                                 NavigationScreen.SETTINGS -> SettingsScreen(
                                     user = effectiveUser,
@@ -1137,14 +1154,22 @@ fun AppNavigation(
                                     },
                                     offlineCount = completedDownloads.size,
                                     offlineTotalMb = offlineTotalMb,
+                                    offlineTotalBytes = offlineTotalBytes,
                                     allowCellularDownload = allowCellularDownload,
-                                    onToggleAllowCellularDownload = { scope.launch { prefs.setAllowCellularDownload(it) } },
+                                    onToggleAllowCellularDownload = { enabled ->
+                                        scope.launch {
+                                            prefs.setAllowCellularDownload(enabled)
+                                            TorrentStreamService.onNetworkPolicyChanged(context)
+                                        }
+                                    },
                                     seedDownloadOnWifi = seedDownloadOnWifi,
                                     onToggleSeedDownloadOnWifi = { scope.launch { prefs.setSeedDownloadOnWifi(it) } },
                                     confirmDeleteDownloads = confirmDeleteDownloads,
                                     onToggleConfirmDeleteDownloads = { scope.launch { prefs.setConfirmDeleteDownloads(it) } },
                                     preferredAudio = preferredAudio,
                                     onSelectPreferredAudio = { scope.launch { prefs.setPreferredAudio(it) } },
+                                    autoFallbackSubWhenUndubbed = autoFallbackSubWhenUndubbed,
+                                    onToggleAutoFallbackSubWhenUndubbed = { scope.launch { prefs.setAutoFallbackSubWhenUndubbed(it) } },
                                     preferredQuality = preferredQuality,
                                     onSelectPreferredQuality = { scope.launch { prefs.setPreferredQuality(it) } },
                                     playbackSpeed = playbackSpeed,
@@ -1167,6 +1192,7 @@ fun AppNavigation(
                                     onSelectTrackWatchedPercent = { scope.launch { prefs.setTrackWatchedPercent(it) } },
                                     rememberPosition = rememberPosition,
                                     onToggleRememberPosition = { scope.launch { prefs.setRememberPosition(it) } },
+                                    onShowWhatsNew = { showWhatsNewDialog = true },
                                     onLoginClick = { openAuthDialog(clearCookies = false) },
                                     onOpenQrAuth = { showQrAuthDialog = true },
                                     onAddAccountClick = { openAuthDialog(clearCookies = true) },
@@ -1251,15 +1277,35 @@ fun AppNavigation(
         if (playing != null) {
             val isCastBarVisible = formFactor != NanamiDeviceFormFactor.TV &&
                 showNavigationBars &&
-                (castController.activeMedia != null || castController.pendingMedia != null)
+                (castController.isCastingActive || castController.isPreparing)
             val miniBottomClearance = when {
                 !useSideRail && showNavigationBars && isCastBarVisible -> 150.dp
                 !useSideRail && showNavigationBars -> 88.dp
                 else -> 12.dp
             }
-            val lastPlayable = playing.episodes.lastOrNull()?.episodeNumber
-                ?: playing.lastPlayableEpisode
-                ?: playing.episodeNum
+            val offlineSeriesEps = remember(offlineEpisodes, playing.media.mediaId, playing.offlineOnly) {
+                if (!playing.offlineOnly) emptyList()
+                else offlineEpisodes
+                    .filter { it.mediaId == playing.media.mediaId && it.isCompleted }
+                    .sortedBy { it.episodeNumber }
+            }
+            val lastPlayable = if (playing.offlineOnly) {
+                offlineSeriesEps.lastOrNull()?.episodeNumber ?: playing.episodeNum
+            } else {
+                playing.episodes.lastOrNull()?.episodeNumber
+                    ?: playing.lastPlayableEpisode
+                    ?: playing.episodeNum
+            }
+            val hasPrev = if (playing.offlineOnly) {
+                offlineSeriesEps.any { it.episodeNumber < playing.episodeNum }
+            } else {
+                !playing.isSingleStandalone && playing.episodeNum > 1
+            }
+            val hasNext = if (playing.offlineOnly) {
+                offlineSeriesEps.any { it.episodeNumber > playing.episodeNum }
+            } else {
+                !playing.isSingleStandalone && playing.episodeNum < lastPlayable
+            }
             PlayerScreen(
                 media = playing.media,
                 episodeNum = playing.episodeNum,
@@ -1290,17 +1336,39 @@ fun AppNavigation(
                 },
                 onSwitchEpisode = { targetNum ->
                     activePlayback = activePlayback?.let { cur ->
-                        val epMeta = cur.episodes.firstOrNull { it.episodeNumber == targetNum }
-                        cur.copy(
-                            episodeNum = targetNum,
-                            episodeTitle = epMeta?.title ?: "Episode $targetNum"
-                        )
+                        if (cur.offlineOnly) {
+                            val match = offlineSeriesEps.firstOrNull { it.episodeNumber == targetNum }
+                                ?: if (targetNum < cur.episodeNum) {
+                                    offlineSeriesEps.lastOrNull { it.episodeNumber < cur.episodeNum }
+                                } else {
+                                    offlineSeriesEps.firstOrNull { it.episodeNumber > cur.episodeNum }
+                                }
+                            if (match != null) {
+                                cur.copy(
+                                    episodeNum = match.episodeNumber,
+                                    episodeTitle = match.episodeTitle
+                                )
+                            } else cur
+                        } else {
+                            val epMeta = cur.episodes.firstOrNull { it.episodeNumber == targetNum }
+                            cur.copy(
+                                episodeNum = targetNum,
+                                episodeTitle = epMeta?.title ?: "Episode $targetNum"
+                            )
+                        }
                     }
                 },
-                hasPrevEpisode = !playing.isSingleStandalone && playing.episodeNum > 1,
-                hasNextEpisode = !playing.isSingleStandalone && playing.episodeNum < lastPlayable,
+                hasPrevEpisode = hasPrev,
+                hasNextEpisode = hasNext,
                 offlineOnly = playing.offlineOnly,
                 lastPlayableEpisode = lastPlayable,
+                onAudioModeChanged = { newMode ->
+                    activePlayback = activePlayback?.let { cur ->
+                        if (cur.media.mediaId == playing.media.mediaId) {
+                            cur.copy(initialAudioMode = newMode)
+                        } else cur
+                    }
+                },
                 onBack = {
                     activePlayback = null
                     isPlayerMinimized = false
@@ -1321,6 +1389,78 @@ fun AppNavigation(
                 },
                 onSubmit = req.onSubmit
             )
+        }
+
+        // Modal priority: Force Update > What's New > Soft Update / Announcement (never stack two modals!)
+        val remoteNotice = activeRemoteNotice
+        val launchRemoteUpdate: () -> Unit = {
+            if (!isRemoteUpdating) {
+                scope.launch {
+                    isRemoteUpdating = true
+                    remoteUpdateStatus = "Checking latest release…"
+                    try {
+                        val release = NanamiUpdater.checkUpdate(context)
+                        if (release == null || release.code <= installedVersionCode) {
+                            remoteUpdateStatus = "No newer APK published yet. You can check the Releases page."
+                        } else {
+                            remoteUpdateStatus = "Downloading v${release.version}…"
+                            val apk = NanamiUpdater.download(context, release)
+                            remoteUpdateStatus = "Opening installer…"
+                            val opened = NanamiUpdater.openInstaller(context, apk)
+                            if (!opened) {
+                                remoteUpdateStatus = "Allow app installs in Settings, then tap Update again."
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        remoteUpdateStatus = e.message?.takeIf { it.isNotBlank() }
+                            ?: "Couldn't download update right now. Try Releases page."
+                    } finally {
+                        isRemoteUpdating = false
+                    }
+                }
+            }
+        }
+        when {
+            remoteNotice != null && remoteNotice.isForceUpdate -> {
+                RemoteNoticeDialog(
+                    notice = remoteNotice,
+                    isUpdating = isRemoteUpdating,
+                    updateStatus = remoteUpdateStatus,
+                    onTriggerUpdate = launchRemoteUpdate,
+                    onOpenUrl = { url -> RemoteNoticeManager.openSafeHttpsUrl(context, url) },
+                    onDismiss = {}
+                )
+            }
+            showWhatsNewDialog -> {
+                WhatsNewDialog(
+                    versionName = installedVersionName,
+                    onDismiss = {
+                        showWhatsNewDialog = false
+                        if (installedVersionCode > 0L) {
+                            scope.launch { prefs.setLastSeenVersionCode(installedVersionCode) }
+                        }
+                    }
+                )
+            }
+            remoteNotice != null -> {
+                RemoteNoticeDialog(
+                    notice = remoteNotice,
+                    isUpdating = isRemoteUpdating,
+                    updateStatus = remoteUpdateStatus,
+                    onTriggerUpdate = launchRemoteUpdate,
+                    onOpenUrl = { url -> RemoteNoticeManager.openSafeHttpsUrl(context, url) },
+                    onDismiss = {
+                        val dismissedId = remoteNotice.id
+                        val rememberDismiss = remoteNotice.showOnce
+                        activeRemoteNotice = null
+                        if (rememberDismiss) {
+                            scope.launch { prefs.dismissNoticeId(dismissedId) }
+                        }
+                    }
+                )
+            }
         }
         }
     }
