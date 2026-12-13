@@ -490,8 +490,8 @@ internal fun MoviePlayerChrome(
                                     trackColor = NetflixBorder,
                                 )
                             }
-                            // Inline slow-buffer actions on loading overlay
-                            if (slowBufferUi.visible) {
+                            // Inline slow-buffer actions on loading overlay (Fullscreen only; Portrait shows cleanly below controls)
+                            if (!compact && slowBufferUi.visible) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1138,7 +1138,8 @@ internal fun MovieSlowBufferBanner(
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
-                    maxLines = 1,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!ui.isOfflineReady && !ui.isDownloading) {

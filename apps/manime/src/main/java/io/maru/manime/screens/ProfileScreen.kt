@@ -1169,10 +1169,15 @@ private fun OfflineEpisodeDownloadCard(
                             item.statusText ?: "Paused (${item.progressPercent}%) • Tap Resume"
                         item.state == OfflineDownloadState.QUEUED ->
                             item.statusText ?: "Queued…"
-                        !item.statusText.isNullOrBlank() ->
-                            if (item.downloadSpeedKbps > 0 && !item.statusText.contains("KB/s") && !item.statusText.contains("MB/s")) {
-                                "${item.statusText}$speedSuffix$peersSuffix"
-                            } else item.statusText
+                        !item.statusText.isNullOrBlank() -> {
+                            val needsSpeed = item.downloadSpeedKbps > 0 && !item.statusText.contains("KB/s") && !item.statusText.contains("MB/s")
+                            val needsPeers = item.connectedPeers > 0 && !item.statusText.contains("peer", ignoreCase = true)
+                            buildString {
+                                append(item.statusText)
+                                if (needsSpeed) append(speedSuffix)
+                                if (needsPeers) append(peersSuffix)
+                            }
+                        }
                         item.progressPercent == 0 -> "Connecting to source…"
                         else -> "Downloading ${item.progressPercent}%$speedSuffix$peersSuffix"
                     }

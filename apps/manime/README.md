@@ -4,6 +4,11 @@ Nanami Anime is an Android anime player and AniList companion.
 
 [Download the latest stable APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-latest/nanami-anime-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-rotator/nanami-anime-rotator.apk)
 
+## What's new in 2.2.3
+
+- **Cleaner portrait loading & buffering UI.** Kept the 16:9 portrait video box uncluttered while loading by placing the single Download Instead / Switch Source banner cleanly below portrait controls, hiding the duplicate Play-button spinner and dead `0:00 / 0:00` timeline while preparing a stream.
+- **No duplicate speed or false slow-stream alerts.** Stream buffering now displays speed once cleanly underneath the progress line, formats fast speeds in `MB/s`, and avoids falsely flagging fast (`>= 1 MB/s`) downloads as slow buffering.
+
 ## What's new in 2.2.2
 
 - **Fixed black status bar icons and edge-to-edge cutout styling.** Enforced explicit dark-mode transparent system bars with light/white status and navigation icons across Light and Dark device themes, Android 15/16 OEM skins, dialogs, and fullscreen player exits.

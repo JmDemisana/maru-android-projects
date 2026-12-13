@@ -2768,6 +2768,7 @@ private fun EpisodePlayerScreen(
                 isPlaying = wantsPlayback && exoPlayer.playbackState != Player.STATE_ENDED,
                 isBuffering = resolveError == null && (!hasRenderedFrame || showRebuffering),
                 isLoadingOrError = !hasRenderedFrame || resolveError != null,
+                hasError = resolveError != null,
                 skipIntervals = skipIntervals,
                 activeSkipInterval = activeSkipInterval,
                 autoPlayCountdown = autoPlayCountdown,

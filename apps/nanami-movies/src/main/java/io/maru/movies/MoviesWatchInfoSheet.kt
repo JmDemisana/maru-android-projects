@@ -73,6 +73,7 @@ internal fun MoviesWatchInfoSheet(
     onTitleHydrated: ((MovieTitle) -> Unit)? = null,
     rebuffering: Boolean = false,
     isLoadingOrError: Boolean = false,
+    hasError: Boolean = false,
     isTv: Boolean = false,
     slowBufferUi: MovieSlowBufferUi = MovieSlowBufferUi(),
     onDownloadInstead: (() -> Unit)? = null,
@@ -406,7 +407,7 @@ internal fun MoviesWatchInfoSheet(
 
                 // Animated Slow-Buffering "Download Instead" Banner in Portrait Deck
                 AnimatedVisibility(
-                    visible = !isLoadingOrError && slowBufferUi.visible && nextCountdown == null,
+                    visible = !hasError && slowBufferUi.visible && nextCountdown == null,
                     enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(140)) + shrinkVertically(tween(140)),
                 ) {

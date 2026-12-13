@@ -1723,6 +1723,7 @@ private fun MoviePlaybackSession(
                 onTitleHydrated = onTitleHydrated,
                 rebuffering = showRebuffering,
                 isLoadingOrError = loading != null || problem != null,
+                hasError = problem != null,
                 isTv = isTv,
                 slowBufferUi = slowBufferUi,
                 onDownloadInstead = triggerDownloadInstead,

@@ -1246,10 +1246,9 @@ class TorrentStreamService : Service() {
                         val speedKbps = (status.downloadPayloadRate() / 1024).coerceAtLeast(0)
                         val peers = status.numPeers()
                         val pct = ((status.totalWantedDone().toDouble() / minPrebufferBytes) * 100).toInt().coerceIn(5, 99)
-                        val speedLabel = if (speedKbps >= 1024) String.format("%.1f MB/s", speedKbps / 1024.0) else "$speedKbps KB/s"
                         updateStreamStatus(requestId) {
                             it.copy(phase = phase, progressPercent = pct, downloadSpeedKbps = speedKbps, connectedPeers = peers,
-                                statusMessage = if (peers > 0) "Buffering Episode $episodeNum ($pct% • $speedLabel)"
+                                statusMessage = if (peers > 0) "Buffering Episode $episodeNum ($pct%)"
                                     else "Connecting to Episode $episodeNum stream...")
                         }
                         delay(75)

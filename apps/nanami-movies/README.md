@@ -2,7 +2,17 @@
 
 Nanami Movies is an Android movie, series, and cartoon player with SIMKL synchronization.
 
-[Download the latest stable APK (v1.0.2)](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-latest/nanami-movies-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-rotator/nanami-movies-rotator.apk)
+[Download the latest stable APK (v1.1.0)](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-latest/nanami-movies-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-movies-rotator/nanami-movies-rotator.apk)
+
+## What's new in 1.1.0
+
+* **Bluetooth earbuds & headset media controls.** Full Media3 `MediaSessionService` and activity media key bridge so Play/Pause, Next, and Previous buttons on Bluetooth earbuds, wired headsets, lockscreen, and Quick Settings work reliably across fullscreen, portrait, miniplayer, and PiP.
+* **`+85s` quick-skip & modern player gestures.** Pinned `+85s` button in the portrait deck and inside fullscreen media controls (fading cleanly when controls hide), plus long-press `2x` speed hold, fullscreen horizontal drag-to-scrub, pinch-to-zoom (`Fit` / `Crop`), accumulating double-tap seeks, silky `VelocityTracker` miniplayer flings, real video PiP aspect ratio, and fixed `Skip Credits` at end of file.
+* **Docked Clip Studio over live video.** Upgraded Clip Studio to a docked bottom overlay directly over the live ExoPlayer in both Portrait and Fullscreen with dual-handle range trimming, looping preview, `-1s`/`+1s` nudges, subtitle burn-in, and clean MP4 exports to `Movies/Nanami Movies`.
+* **Resilient offline downloads & queue manager.** Downloads pause cleanly into `Waiting for Internet` or `Waiting for Wi-Fi` on disconnects, preserve partial files, and auto-resume via HTTP `Range` or torrent resume when connectivity returns. Added an **Active & Queued** section in **My List → Downloads** with Pause, Resume, Retry, Cancel, and **Resume All**.
+* **Slow buffering detection & Download Instead.** Recommends downloading the movie or episode with one tap when streams stall or buffer slowly, and switches directly to **Play Offline Copy** once ready.
+* **Status bar fix, What's New & remote notices.** Fixed black status bar icons and edge-to-edge cutout styling across Light and Dark themes and Android 15/16; added a first-launch **What's New in This Update** dialog, offline-safe remote update/announcement notices, and a muted **Install Latest Rotator (Testing)** option in **Account → About**.
+* **Major performance, 2-in-1 sets & UI polish.** Eliminated permanent 120Hz poster shimmer drain on loaded cards, fixed offline Search Hub freezes, enabled offline Details tabs, recovered gracefully from external subtitle errors, unified 2-in-1 / 3-in-1 season sets and slot resume, and safely removed App Disguise (automatically restoring the default Nanami Movies launcher icon on upgrade).
 
 ## What's new in 1.0.2
 

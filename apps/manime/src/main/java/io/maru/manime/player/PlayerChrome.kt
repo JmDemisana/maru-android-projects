@@ -239,57 +239,59 @@ internal fun PlayerLoading(
                 trackColor = CrunchyBorder
             )
         }
-        if (isOfflineCopyReady && onPlayOfflineCopy != null) {
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = onPlayOfflineCopy,
-                colors = ButtonDefaults.buttonColors(containerColor = CrunchyTeal, contentColor = Color.Black),
-                shape = RoundedCornerShape(6.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.DownloadDone, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Play Offline Copy", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-            }
-        } else if (!downloadProgressLabel.isNullOrBlank()) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = downloadProgressLabel,
-                color = CrunchyTeal,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-        } else if (!slowBufferMessage.isNullOrBlank() && onDownloadInstead != null) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = slowBufferMessage,
-                color = CrunchyGold,
-                fontSize = if (compact) 11.sp else 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        if (!compact) {
+            if (isOfflineCopyReady && onPlayOfflineCopy != null) {
+                Spacer(Modifier.height(4.dp))
                 Button(
-                    onClick = onDownloadInstead,
-                    colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                    onClick = onPlayOfflineCopy,
+                    colors = ButtonDefaults.buttonColors(containerColor = CrunchyTeal, contentColor = Color.Black),
                     shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Download Instead", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                    Icon(Icons.Default.DownloadDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Play Offline Copy", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                 }
-                OutlinedButton(
-                    onClick = onSettings,
-                    border = BorderStroke(1.dp, Color(0x55FFFFFF)),
-                    shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+            } else if (!downloadProgressLabel.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = downloadProgressLabel,
+                    color = CrunchyTeal,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            } else if (!slowBufferMessage.isNullOrBlank() && onDownloadInstead != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = slowBufferMessage,
+                    color = CrunchyGold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Switch Source", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    Button(
+                        onClick = onDownloadInstead,
+                        colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Download Instead", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onSettings,
+                        border = BorderStroke(1.dp, Color(0x55FFFFFF)),
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("Switch Source", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    }
                 }
             }
         }
@@ -383,13 +385,14 @@ internal fun SlowBufferRecommendationBanner(
                 tint = if (isOfflineCopyReady) CrunchyTeal else CrunchyOrange,
                 modifier = Modifier.size(18.dp)
             )
-            Column(modifier = Modifier.weight(1f, fill = false)) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (isOfflineCopyReady) "Offline copy ready!" else (downloadProgressLabel ?: message),
                     color = Color.White,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

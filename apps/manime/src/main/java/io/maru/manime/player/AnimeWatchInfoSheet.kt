@@ -60,6 +60,7 @@ internal fun AnimeWatchInfoSheet(
     isPlaying: Boolean,
     isBuffering: Boolean,
     isLoadingOrError: Boolean = false,
+    hasError: Boolean = false,
     skipIntervals: List<AniSkipInterval>,
     activeSkipInterval: AniSkipInterval?,
     autoPlayCountdown: Int?,
@@ -358,8 +359,8 @@ internal fun AnimeWatchInfoSheet(
                 }
 
                 // Animated Slow-Buffering -> Recommend Download Instead Banner
-                // Hidden while PlayerLoading / PlayerProblem is already showing inline actions above
-                val showSlowBanner = !isLoadingOrError && (
+                // Shown cleanly below portrait controls during slow loading & rebuffering (hidden only on hard error)
+                val showSlowBanner = !hasError && (
                     isOfflineCopyReady ||
                         !downloadProgressLabel.isNullOrBlank() ||
                         (!slowBufferMessage.isNullOrBlank() && onDownloadInstead != null)
