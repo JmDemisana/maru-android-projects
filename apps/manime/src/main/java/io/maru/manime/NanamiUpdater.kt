@@ -61,11 +61,21 @@ internal object NanamiUpdater {
     fun isRotatorChannel(context: Context): Boolean =
         installedVersionName(context).contains("-rotator.", ignoreCase = true)
 
+    suspend fun checkStableUpdate(): NanamiRelease? = withContext(Dispatchers.IO) {
+        readChannelMetadata(LATEST_TAG, LATEST_APK) ?: latestStable()
+    }
+
+    suspend fun checkRotatorUpdate(): NanamiRelease? = withContext(Dispatchers.IO) {
+        readChannelMetadata(ROTATOR_TAG, ROTATOR_APK)
+    }
+
     suspend fun checkUpdate(context: Context): NanamiRelease? = withContext(Dispatchers.IO) {
         if (isRotatorChannel(context)) {
-            readChannelMetadata(ROTATOR_TAG, ROTATOR_APK)
+            val rotator = runCatching { readChannelMetadata(ROTATOR_TAG, ROTATOR_APK) }.getOrNull()
+            val stable = runCatching { readChannelMetadata(LATEST_TAG, LATEST_APK) }.getOrNull()
+            listOfNotNull(rotator, stable).maxByOrNull { it.code }
         } else {
-            readChannelMetadata(LATEST_TAG, LATEST_APK) ?: latestStable()
+            checkStableUpdate()
         }
     }
 
@@ -144,8 +154,15 @@ internal object NanamiUpdater {
         }
     }
 
-    suspend fun download(context: Context, release: NanamiRelease): File = withContext(Dispatchers.IO) {
-        require(release.code > installedCode(context)) { "This update is already installed." }
+    suspend fun download(
+        context: Context,
+        release: NanamiRelease,
+        allowSameCode: Boolean = false
+    ): File = withContext(Dispatchers.IO) {
+        val currentCode = installedCode(context)
+        require(if (allowSameCode) release.code >= currentCode else release.code > currentCode) {
+            "This update is already installed or older than your current build."
+        }
         val directory = File(context.cacheDir, "nanami-updates")
         check(directory.isDirectory || directory.mkdirs()) { "Couldn't prepare update storage." }
         val temporary = File.createTempFile("download-", ".apk", directory)
@@ -172,7 +189,7 @@ internal object NanamiUpdater {
                 val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
                 check(size == release.bytes && hash == release.sha256) { "The update checksum doesn't match." }
             }
-            verifyApk(context, temporary, release)
+            verifyApk(context, temporary, release, allowSameCode = allowSameCode)
             val verified = File(directory, "nanami-anime-${release.code}.apk")
             check(temporary.renameTo(verified)) { "Couldn't save the verified update." }
             directory.listFiles()?.filter { it != verified && it.name.startsWith("nanami-anime-") }?.forEach { it.delete() }
@@ -183,14 +200,20 @@ internal object NanamiUpdater {
     }
 
     @Suppress("DEPRECATION")
-    private fun verifyApk(context: Context, apk: File, release: NanamiRelease) {
+    private fun verifyApk(
+        context: Context,
+        apk: File,
+        release: NanamiRelease,
+        allowSameCode: Boolean = false
+    ) {
         val manager = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val current = manager.getPackageInfo(context.packageName, flags)
         val candidate = manager.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: error("Android couldn't read the update APK.")
+        val codeOk = if (allowSameCode) candidate.code() >= current.code() else candidate.code() > current.code()
         check(candidate.packageName == context.packageName &&
-            candidate.versionName == release.version && candidate.code() == release.code && candidate.code() > current.code()
+            candidate.versionName == release.version && candidate.code() == release.code && codeOk
         ) { "The APK doesn't match the advertised update." }
         val trusted = signers(current)
         check(trusted.isNotEmpty() && signers(candidate) == trusted) { "The update signing certificate doesn't match." }

@@ -28,7 +28,7 @@ internal object NanamiReleaseNotes {
 
     val HIGHLIGHTS: List<String> = listOf(
         "Bluetooth earbuds & headset Play/Pause, Next, and Previous buttons now work reliably in foreground, miniplayer, PiP, and lockscreen.",
-        "Always-accessible +85s OP skip button in portrait and fullscreen, plus ambient fullscreen skip and silky flingable miniplayer gestures.",
+        "Always-accessible +85s OP skip button in portrait and fullscreen controls (fading cleanly with media controls), plus silky flingable miniplayer gestures.",
         "New modern gestures: long-press for 2x speed, horizontal drag to scrub, and pinch-to-zoom Fit/Crop.",
         "Offline downloads now pause cleanly on disconnects and automatically resume with progress intact when you reconnect, plus full queue controls in Downloads.",
         "Slow buffering detection now recommends downloading the episode instead with one tap.",

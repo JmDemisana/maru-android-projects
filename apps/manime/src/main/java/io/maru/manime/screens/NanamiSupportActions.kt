@@ -5,10 +5,18 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.os.Build
 import android.os.PersistableBundle
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -20,16 +28,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.maru.manime.CrunchyBorder
+import io.maru.manime.CrunchyOrange
 import io.maru.manime.CrunchyTeal
 import io.maru.manime.MaruTextMuted
 import io.maru.manime.NanamiRelease
 import io.maru.manime.NanamiUpdater
 import io.maru.manime.torrent.TorrentStreamService
+import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
@@ -45,7 +57,9 @@ internal fun NanamiSupportActions() {
     var updateBusy by remember { mutableStateOf(false) }
     var updateText by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<NanamiRelease?>(null) }
+    var availableAllowSameCode by remember { mutableStateOf(false) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var downloadedLabel by remember { mutableStateOf<String?>(null) }
 
     fun install(apk: File) {
         try {
@@ -56,6 +70,31 @@ internal fun NanamiSupportActions() {
             }
         } catch (_: Exception) {
             updateText = "Couldn't open the Android installer. Check again to download a fresh update."
+        }
+    }
+
+    fun startDownloadAndInstall(release: NanamiRelease, allowSameCode: Boolean) {
+        updateBusy = true
+        downloadedApk = null
+        downloadedLabel = null
+        updateText = "Downloading and verifying ${release.version}…"
+        scope.launch {
+            try {
+                val apk = NanamiUpdater.download(context, release, allowSameCode = allowSameCode)
+                downloadedApk = apk
+                downloadedLabel = release.version
+                install(apk)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateText = if (e is IllegalStateException || e is IllegalArgumentException) {
+                    e.message ?: "Couldn't verify the update."
+                } else {
+                    "Couldn't download the update. Try again."
+                }
+            } finally {
+                updateBusy = false
+            }
         }
     }
 
@@ -123,9 +162,10 @@ internal fun NanamiSupportActions() {
                     install(apk)
                 } else {
                     downloadedApk = null
+                    downloadedLabel = null
                     updateBusy = true
                     updateText = if (NanamiUpdater.isRotatorChannel(context)) {
-                        "Checking Rotator updates…"
+                        "Checking Rotator & Stable updates…"
                     } else {
                         "Checking for updates…"
                     }
@@ -136,6 +176,7 @@ internal fun NanamiSupportActions() {
                                 release == null -> "No in-app update has been published yet."
                                 release.code <= NanamiUpdater.installedCode(context) -> "Nanami Anime is up to date."
                                 else -> {
+                                    availableAllowSameCode = false
                                     availableUpdate = release
                                     "Nanami Anime ${release.version} is available."
                                 }
@@ -150,9 +191,77 @@ internal fun NanamiSupportActions() {
                     }
                 }
             },
-            enabled = !updateBusy && !diagnostics.isRunning
+            enabled = !updateBusy && !diagnostics.isRunning,
+            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
         ) {
-            Text(if (downloadedApk?.isFile == true) "Install Update" else "Check for Updates")
+            Text(
+                if (downloadedApk?.isFile == true) {
+                    downloadedLabel?.let { "Install $it" } ?: "Install Update"
+                } else {
+                    "Check for Updates"
+                }
+            )
+        }
+
+        OutlinedButton(
+            onClick = {
+                downloadedApk = null
+                downloadedLabel = null
+                updateBusy = true
+                updateText = "Checking latest Rotator build…"
+                scope.launch {
+                    try {
+                        val release = NanamiUpdater.checkRotatorUpdate()
+                        val currentCode = NanamiUpdater.installedCode(context)
+                        when {
+                            release == null -> {
+                                updateBusy = false
+                                updateText = "No Rotator build has been published yet."
+                            }
+                            release.code < currentCode -> {
+                                updateBusy = false
+                                updateText = "Installed build (#$currentCode) is already newer than latest Rotator (${release.version}, #${release.code})."
+                            }
+                            else -> {
+                                // Download, verify SHA-256 + signing cert, and launch installer in 1 tap!
+                                updateBusy = false
+                                startDownloadAndInstall(release, allowSameCode = true)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        updateBusy = false
+                        updateText = "Couldn't fetch the latest Rotator build. Try again."
+                    }
+                }
+            },
+            enabled = !updateBusy && !diagnostics.isRunning,
+            border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.7f)),
+            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.SystemUpdate,
+                    contentDescription = null,
+                    tint = CrunchyOrange,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Install Latest Rotator",
+                    color = CrunchyOrange,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (updateBusy) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = CrunchyOrange,
+                trackColor = CrunchyBorder
+            )
         }
         updateText?.let { Text(it, color = MaruTextMuted) }
     }
@@ -182,26 +291,9 @@ internal fun NanamiSupportActions() {
             text = { Text("Download the signed update and open Android's installer?") },
             confirmButton = {
                 TextButton(onClick = {
+                    val allowSame = availableAllowSameCode
                     availableUpdate = null
-                    updateBusy = true
-                    updateText = "Downloading and verifying update…"
-                    scope.launch {
-                        try {
-                            val apk = NanamiUpdater.download(context, release)
-                            downloadedApk = apk
-                            install(apk)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            updateText = if (e is IllegalStateException) {
-                                e.message ?: "Couldn't verify the update."
-                            } else {
-                                "Couldn't download the update. Try again."
-                            }
-                        } finally {
-                            updateBusy = false
-                        }
-                    }
+                    startDownloadAndInstall(release, allowSameCode = allowSame)
                 }) { Text("Download Update") }
             },
             dismissButton = { TextButton(onClick = { availableUpdate = null }) { Text("Later") } }

@@ -346,8 +346,6 @@ private fun EpisodePlayerScreen(
     var dubScheduleInfo by remember(media.mediaId) { mutableStateOf<DubScheduleInfo?>(null) }
     var pendingUndubbedStreams by remember { mutableStateOf<List<StreamLink>?>(null) }
     var isTemporarySubFallback by remember { mutableStateOf(false) }
-    var dismissedAmbientSkip85 by remember { mutableStateOf(false) }
-    var inOpeningWindow by remember { mutableStateOf(true) }
     var videoAspectRatio by remember { mutableStateOf(Rational(16, 9)) }
 
     // Modern gesture HUD state (2x speed hold, horizontal drag-to-scrub, pinch zoom)
@@ -1356,7 +1354,6 @@ private fun EpisodePlayerScreen(
             val duration = totalDuration.longValue
 
             val posSec = position / 1000.0
-            inOpeningWindow = position in 1_000L..210_000L
             val matchedSkip = skipIntervals.firstOrNull { posSec >= it.startTimeSeconds && posSec < it.endTimeSeconds - 1.0 }
             activeSkipInterval = matchedSkip
 
@@ -2549,7 +2546,7 @@ private fun EpisodePlayerScreen(
                     }
                 }
 
-                // Ambient Overlays when Main Controls are Hidden (Rebuffering, Screen Unlock, Autoplay, Skip Intro, Ambient +85s, Slow Buffer)
+                // Ambient Overlays when Main Controls are Hidden (Rebuffering, Screen Unlock, Autoplay, AniSkip Intro, Slow Buffer)
                 if (!isMini && !isInPipMode && !showFullSettingsPage && hasRenderedFrame && resolveError == null) {
                     Box(
                         Modifier
@@ -2649,27 +2646,6 @@ private fun EpisodePlayerScreen(
                                     onClick = { performSeekTo((floatingSkip.endTimeSeconds * 1000).toLong()) }
                                 )
                             }
-                        }
-
-                        // Ambient +85s OP pill during opening window (first 3.5 min) when AniSkip has no timestamps
-                        AnimatedVisibility(
-                            visible = !isCompactPortrait && !controlsShowing && !isScreenLocked && next == null &&
-                                isSeekable && !isPlayerBuffering && floatingSkip == null &&
-                                inOpeningWindow && !dismissedAmbientSkip85,
-                            enter = slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(180)),
-                            exit = slideOutHorizontally(tween(180)) { it / 2 } + fadeOut(tween(150)),
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 22.dp, bottom = 24.dp)
-                        ) {
-                            QuickSkip85Button(
-                                onClick = {
-                                    dismissedAmbientSkip85 = true
-                                    jumpBy(85_000L)
-                                },
-                                label = "+85s OP",
-                                ambient = true
-                            )
                         }
                     }
                 }
