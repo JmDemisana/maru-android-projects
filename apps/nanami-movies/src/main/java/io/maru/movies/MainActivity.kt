@@ -1471,7 +1471,7 @@ private fun MoviesApp(
                     isUpdating = isRemoteUpdating,
                     updateStatus = remoteUpdateStatus,
                     onTriggerUpdate = launchRemoteUpdate,
-                    onOpenUrl = { url -> MoviesRemoteNoticeManager.openSafeUrl(activity, url) },
+                    onOpenUrl = { url -> MoviesRemoteNoticeManager.openSafeHttpsUrl(activity, url) },
                     onDismiss = dismissRemoteNotice,
                 )
             }
@@ -1492,7 +1492,7 @@ private fun MoviesApp(
                     isUpdating = isRemoteUpdating,
                     updateStatus = remoteUpdateStatus,
                     onTriggerUpdate = launchRemoteUpdate,
-                    onOpenUrl = { url -> MoviesRemoteNoticeManager.openSafeUrl(activity, url) },
+                    onOpenUrl = { url -> MoviesRemoteNoticeManager.openSafeHttpsUrl(activity, url) },
                     onDismiss = dismissRemoteNotice,
                 )
             }

@@ -1349,7 +1349,7 @@ internal fun MoviePlayerTimeline(
             .padding(horizontal = if (compact) 8.dp else 16.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isScrubbingNow && durationMs > 0L && barWidthPx > 0,
                 enter = fadeIn(tween(110)) + scaleIn(tween(110), initialScale = 0.88f),
                 exit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.88f),
