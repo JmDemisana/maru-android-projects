@@ -5,18 +5,10 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.os.Build
 import android.os.PersistableBundle
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,10 +20,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.maru.manime.CrunchyBorder
@@ -58,6 +48,7 @@ internal fun NanamiSupportActions() {
     var updateText by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<NanamiRelease?>(null) }
     var availableAllowSameCode by remember { mutableStateOf(false) }
+    var availableIsRotatorPrompt by remember { mutableStateOf(false) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
     var downloadedLabel by remember { mutableStateOf<String?>(null) }
 
@@ -177,6 +168,7 @@ internal fun NanamiSupportActions() {
                                 release.code <= NanamiUpdater.installedCode(context) -> "Nanami Anime is up to date."
                                 else -> {
                                     availableAllowSameCode = false
+                                    availableIsRotatorPrompt = false
                                     availableUpdate = release
                                     "Nanami Anime ${release.version} is available."
                                 }
@@ -203,7 +195,7 @@ internal fun NanamiSupportActions() {
             )
         }
 
-        OutlinedButton(
+        TextButton(
             onClick = {
                 downloadedApk = null
                 downloadedLabel = null
@@ -215,45 +207,35 @@ internal fun NanamiSupportActions() {
                         val currentCode = NanamiUpdater.installedCode(context)
                         when {
                             release == null -> {
-                                updateBusy = false
                                 updateText = "No Rotator build has been published yet."
                             }
                             release.code < currentCode -> {
-                                updateBusy = false
                                 updateText = "Installed build (#$currentCode) is already newer than latest Rotator (${release.version}, #${release.code})."
                             }
                             else -> {
-                                // Download, verify SHA-256 + signing cert, and launch installer in 1 tap!
-                                updateBusy = false
-                                startDownloadAndInstall(release, allowSameCode = true)
+                                availableAllowSameCode = true
+                                availableIsRotatorPrompt = true
+                                availableUpdate = release
+                                updateText = "Rotator ${release.version} is ready to install."
                             }
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        updateBusy = false
                         updateText = "Couldn't fetch the latest Rotator build. Try again."
+                    } finally {
+                        updateBusy = false
                     }
                 }
             },
             enabled = !updateBusy && !diagnostics.isRunning,
-            border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.7f)),
             modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.SystemUpdate,
-                    contentDescription = null,
-                    tint = CrunchyOrange,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Install Latest Rotator",
-                    color = CrunchyOrange,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            Text(
+                text = "Install Latest Rotator (Testing)",
+                color = MaruTextMuted,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         if (updateBusy) {
@@ -287,16 +269,35 @@ internal fun NanamiSupportActions() {
     availableUpdate?.let { release ->
         AlertDialog(
             onDismissRequest = { availableUpdate = null },
-            title = { Text("Nanami Anime ${release.version}") },
-            text = { Text("Download the signed update and open Android's installer?") },
+            title = {
+                Text(
+                    if (availableIsRotatorPrompt) "Install Rotator ${release.version}?"
+                    else "Nanami Anime ${release.version}"
+                )
+            },
+            text = {
+                Text(
+                    if (availableIsRotatorPrompt) {
+                        "Rotator builds are pre-release testing builds straight from the latest changes and may contain unfinished tweaks. Download and open Android's installer?"
+                    } else {
+                        "Download the signed update and open Android's installer?"
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     val allowSame = availableAllowSameCode
                     availableUpdate = null
                     startDownloadAndInstall(release, allowSameCode = allowSame)
-                }) { Text("Download Update") }
+                }) {
+                    Text(if (availableIsRotatorPrompt) "Install Rotator" else "Download Update")
+                }
             },
-            dismissButton = { TextButton(onClick = { availableUpdate = null }) { Text("Later") } }
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) {
+                    Text(if (availableIsRotatorPrompt) "Cancel" else "Later")
+                }
+            }
         )
     }
 }
