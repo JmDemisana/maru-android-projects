@@ -2,14 +2,20 @@ package io.maru.movies
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.AtomicFile
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.maru.manime.cast.NanamiCastSubtitleHelper
 import io.maru.manime.tv.isAndroidTv
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,8 +25,19 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal enum class MovieDownloadState { QUEUED, DOWNLOADING, COMPLETE, FAILED, CANCELLED }
+internal enum class MovieDownloadState {
+    QUEUED,
+    DOWNLOADING,
+    PAUSED,
+    WAITING_FOR_NETWORK,
+    WAITING_FOR_WIFI,
+    COMPLETE,
+    FAILED,
+    CANCELLED,
+}
 
 internal data class MovieDownloadProgress(val bytes: Long, val total: Long, val speed: Long = 0, val peers: Int = 0) {
     val fraction: Float? get() = total.takeIf { it > 0 }?.let { (bytes.toDouble() / it).toFloat().coerceIn(0f, 1f) }
@@ -60,30 +77,95 @@ internal data class MovieDownload(
             else -> "S${ep.season}:E${ep.episode} · $cleanTitle"
         }
     } ?: "Movie"
-    val isActive: Boolean get() = state == MovieDownloadState.DOWNLOADING || state == MovieDownloadState.QUEUED
+
+    val isActive: Boolean
+        get() = state == MovieDownloadState.DOWNLOADING || state == MovieDownloadState.QUEUED
+
+    val isWaiting: Boolean
+        get() = state == MovieDownloadState.WAITING_FOR_NETWORK || state == MovieDownloadState.WAITING_FOR_WIFI
+
+    val isPaused: Boolean
+        get() = state == MovieDownloadState.PAUSED
+
+    val isInProgressOrWaiting: Boolean
+        get() = isActive || isWaiting || isPaused
 }
 
 internal open class MovieDownloadException(message: String) : IOException(message)
 internal class DownloadStorageException : MovieDownloadException("There isn't enough room for this download.")
 internal class DownloadNetworkException(message: String) : MovieDownloadException(message)
+internal class DownloadWaitException(val wifiOnly: Boolean, message: String) : MovieDownloadException(message)
 
 internal object MoviesDownloadVault {
     private val lock = Any()
     private val entries = MutableStateFlow<List<MovieDownload>>(emptyList())
     val items = entries.asStateFlow()
     private var loaded = false
+    private val vaultScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val networkMonitorRegistered = AtomicBoolean(false)
+    private val episodeContextCache = ConcurrentHashMap<String, List<MovieEpisode>>()
+
+    fun ensureNetworkMonitor(context: Context) {
+        if (!networkMonitorRegistered.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        runCatching {
+            val cm = appCtx.getSystemService(ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if (hasNet) {
+                        val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        vaultScope.launch {
+                            onNetworkRestored(appCtx, isWifi)
+                        }
+                    }
+                }
+
+                override fun onAvailable(network: Network) {
+                    val caps = cm.getNetworkCapabilities(network) ?: return
+                    val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    if (hasNet) {
+                        val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        vaultScope.launch {
+                            onNetworkRestored(appCtx, isWifi)
+                        }
+                    }
+                }
+            })
+        }.onFailure {
+            networkMonitorRegistered.set(false)
+            Log.w("MoviesDownloads", "Could not register network monitor", it)
+        }
+    }
 
     suspend fun load(context: Context) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        ensureNetworkMonitor(appCtx)
         val pending = synchronized(lock) {
             if (loaded) return@synchronized emptyList()
-            loadLocked(context)
+            loadLocked(appCtx)
             entries.value.filter { it.state == MovieDownloadState.QUEUED }.map(MovieDownload::key)
         }
-        startQueue(context, pending)
+        startQueue(appCtx, pending)
+        // Also check if any persisted WAITING_* items can immediately resume on current network!
+        runCatching {
+            val cm = appCtx.getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                onNetworkRestored(appCtx, isWifi)
+            }
+        }
     }
 
     suspend fun enqueue(context: Context, title: MovieTitle, episodes: List<MovieEpisode?>): Int = withContext(Dispatchers.IO) {
         if (isAndroidTv(context)) return@withContext 0
+        val appCtx = context.applicationContext
+        ensureNetworkMonitor(appCtx)
         require(title.imdbId.matches(imdbIdPattern)) { "Invalid IMDb title ID." }
         require(episodes.all { episode ->
             if (title.kind == MovieKind.MOVIE) episode == null else
@@ -91,22 +173,40 @@ internal object MoviesDownloadVault {
                     episode.id == "${title.imdbId}:${episode.season}:${episode.episode}"
         }) { "Invalid episode for this title." }
 
+        if (title.episodes.isNotEmpty()) {
+            episodeContextCache[title.imdbId] = title.episodes
+        }
+
         val selected = synchronized(lock) {
-            loadLocked(context)
+            loadLocked(appCtx)
             val existing = entries.value.associateBy(MovieDownload::key)
             val requested = episodes.map { MovieDownload(title.copy(episodes = emptyList()), it) }
-                .distinctBy(MovieDownload::key).filter { existing[it.key]?.let { row ->
-                    row.state == MovieDownloadState.FAILED || row.state == MovieDownloadState.CANCELLED
-                } ?: true }
+                .distinctBy(MovieDownload::key).filter {
+                    val row = existing[it.key]
+                    row == null ||
+                        row.state == MovieDownloadState.FAILED ||
+                        row.state == MovieDownloadState.CANCELLED ||
+                        row.state == MovieDownloadState.PAUSED ||
+                        row.isWaiting
+                }
             if (requested.isNotEmpty()) {
                 val keys = requested.map(MovieDownload::key).toSet()
-                publishLocked(context, entries.value.filterNot { it.key in keys } + requested)
+                val preserved = requested.map { fresh ->
+                    val prev = existing[fresh.key]
+                    if (prev != null && (prev.isPaused || prev.isWaiting)) {
+                        prev.copy(state = MovieDownloadState.QUEUED, message = "Queued to resume…", attempt = null)
+                    } else fresh
+                }
+                publishLocked(appCtx, entries.value.filterNot { it.key in keys } + preserved)
             }
             requested
         }
-        startQueue(context, selected.map(MovieDownload::key))
+        startQueue(appCtx, selected.map(MovieDownload::key))
         selected.size
     }
+
+    fun knownEpisodesFor(imdbId: String): List<MovieEpisode> =
+        episodeContextCache[imdbId].orEmpty().ifEmpty { cachedTitle(imdbId)?.episodes.orEmpty() }
 
     fun cachedTitle(imdbId: String): MovieTitle? {
         val matching = items.value.filter { it.title.imdbId == imdbId }
@@ -116,13 +216,16 @@ internal object MoviesDownloadVault {
                 it.title.genres.size + it.title.cast.size +
                 (if (it.title.rating != null) 2 else 0)
         }?.title ?: return null
-        val savedEps = matching.mapNotNull(MovieDownload::episode)
+        val savedEps = (episodeContextCache[imdbId].orEmpty() + matching.mapNotNull(MovieDownload::episode))
             .distinctBy(MovieEpisode::id)
             .sortedWith(compareBy(MovieEpisode::season, MovieEpisode::episode))
         return if (best.kind == MovieKind.SERIES) best.copy(episodes = savedEps) else best
     }
 
     suspend fun refreshMetadata(context: Context, full: MovieTitle) = withContext(Dispatchers.IO) {
+        if (full.episodes.isNotEmpty()) {
+            episodeContextCache[full.imdbId] = full.episodes
+        }
         synchronized(lock) {
             loadLocked(context)
             val epById = full.episodes.associateBy(MovieEpisode::id)
@@ -142,13 +245,32 @@ internal object MoviesDownloadVault {
         }
     }
 
-    fun completedFile(context: Context, title: MovieTitle, episode: MovieEpisode?): File? =
-        items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
-            ?.let { completedFile(context, it) }
+    fun completedFile(context: Context, title: MovieTitle, episode: MovieEpisode?): File? {
+        val exactKey = downloadKey(title.imdbId, episode)
+        items.value.firstOrNull { it.key == exactKey }?.let { row ->
+            return completedFile(context, row)
+        }
+        // Fallback for 2-in-1/3-in-1 covered episodes in the same season
+        if (episode != null) {
+            val covering = items.value.firstOrNull { row ->
+                row.state == MovieDownloadState.COMPLETE &&
+                    row.title.imdbId == title.imdbId &&
+                    row.episode?.season == episode.season &&
+                    episode.episode in row.coveredEpisodes
+            }
+            if (covering != null) return completedFile(context, covering)
+        }
+        return null
+    }
 
     fun downloadCoverage(title: MovieTitle, episode: MovieEpisode?): MultiEpisodeCoverage? {
         if (episode == null) return null
         val row = items.value.firstOrNull { it.key == downloadKey(title.imdbId, episode) }
+            ?: items.value.firstOrNull {
+                it.title.imdbId == title.imdbId &&
+                    it.episode?.season == episode.season &&
+                    episode.episode in it.coveredEpisodes
+            }
             ?: return null
         val covered = row.coveredEpisodes.distinct()
         val isRemappedSingle = covered.size == 1 &&
@@ -207,6 +329,7 @@ internal object MoviesDownloadVault {
                 .filterNot { it.key == redundantItem.key }
                 .map { if (it.key == existingKey) updatedExisting else it }
             publishLocked(context, updated)
+            itemStagingDir(context, redundantItem.key).deleteRecursively()
             true
         }
     }
@@ -221,30 +344,213 @@ internal object MoviesDownloadVault {
         synchronized(lock) {
             val current = entries.value.firstOrNull { it.key == item.key } ?: return@synchronized
             if (current.state != MovieDownloadState.COMPLETE || completedFile(context, current) != null) return@synchronized
-            replaceLocked(context, current.copy(state = MovieDownloadState.FAILED, progress = null,
-                message = "The saved file is missing or incomplete."))
+            replaceLocked(
+                context,
+                current.copy(
+                    state = MovieDownloadState.FAILED,
+                    progress = null,
+                    message = "The saved file is missing or incomplete.",
+                ),
+            )
         }
     }
 
-    suspend fun retry(context: Context, item: MovieDownload) = withContext(Dispatchers.IO) {
-        val queued = synchronized(lock) {
+    suspend fun pause(context: Context, key: String) = withContext(Dispatchers.IO) {
+        synchronized(lock) {
             loadLocked(context)
-            val current = entries.value.firstOrNull { it.key == item.key } ?: return@synchronized false
-            if (current.isActive || completedFile(context, current) != null) return@synchronized false
-            destination(context, current)?.delete()
-            val pending = MovieDownload(current.title, current.episode)
-            publishLocked(context, entries.value.filterNot { it.key == item.key } + pending)
+            val item = entries.value.firstOrNull { it.key == key && (it.isActive || it.isWaiting) } ?: return@synchronized
+            val pct = item.progress?.fraction?.times(100)?.toInt()?.takeIf { it > 0 }
+            replaceLocked(
+                context,
+                item.copy(
+                    state = MovieDownloadState.PAUSED,
+                    message = if (pct != null) "Paused at $pct%" else "Paused",
+                    progress = item.progress?.copy(speed = 0, peers = 0),
+                    attempt = null,
+                ),
+            )
+        }
+    }
+
+    suspend fun resume(context: Context, key: String) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val resumed = synchronized(lock) {
+            loadLocked(appCtx)
+            val current = entries.value.firstOrNull { it.key == key } ?: return@synchronized false
+            if (current.isActive || completedFile(appCtx, current) != null) return@synchronized false
+            val next = current.copy(
+                state = MovieDownloadState.QUEUED,
+                message = if (current.progress != null && current.progress.bytes > 0L) "Queued to resume…" else "Queued for download…",
+                progress = current.progress?.copy(speed = 0, peers = 0),
+                attempt = null,
+            )
+            replaceLocked(appCtx, next)
             true
         }
-        if (queued) startQueue(context, listOf(item.key))
+        if (resumed) startQueue(appCtx, listOf(key))
+    }
+
+    suspend fun retry(context: Context, item: MovieDownload) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val queued = synchronized(lock) {
+            loadLocked(appCtx)
+            val current = entries.value.firstOrNull { it.key == item.key } ?: return@synchronized false
+            if (current.isActive || completedFile(appCtx, current) != null) return@synchronized false
+            // Keep staging dir on WAITING/PAUSED so partial progress resumes! Wipe only on FAILED/CANCELLED.
+            if (!current.isPaused && !current.isWaiting) {
+                destination(appCtx, current)?.let { file ->
+                    NanamiCastSubtitleHelper.deleteSidecarForVideo(file)
+                    file.delete()
+                }
+                itemStagingDir(appCtx, current.key).deleteRecursively()
+                val pending = MovieDownload(current.title, current.episode)
+                publishLocked(appCtx, entries.value.filterNot { it.key == item.key } + pending)
+            } else {
+                replaceLocked(
+                    appCtx,
+                    current.copy(
+                        state = MovieDownloadState.QUEUED,
+                        message = "Queued to resume…",
+                        progress = current.progress?.copy(speed = 0, peers = 0),
+                        attempt = null,
+                    ),
+                )
+            }
+            true
+        }
+        if (queued) startQueue(appCtx, listOf(item.key))
+    }
+
+    suspend fun resumeAll(context: Context) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val keys = synchronized(lock) {
+            loadLocked(appCtx)
+            val targets = entries.value.filter {
+                it.isPaused || it.isWaiting || it.state == MovieDownloadState.FAILED || it.state == MovieDownloadState.CANCELLED
+            }
+            if (targets.isEmpty()) return@synchronized emptyList()
+            val targetKeys = targets.map(MovieDownload::key).toSet()
+            val updated = entries.value.map { entry ->
+                if (entry.key in targetKeys) {
+                    if (entry.state == MovieDownloadState.FAILED || entry.state == MovieDownloadState.CANCELLED) {
+                        itemStagingDir(appCtx, entry.key).deleteRecursively()
+                        entry.copy(state = MovieDownloadState.QUEUED, progress = null, message = "Queued for download…", attempt = null)
+                    } else {
+                        entry.copy(
+                            state = MovieDownloadState.QUEUED,
+                            progress = entry.progress?.copy(speed = 0, peers = 0),
+                            message = "Queued to resume…",
+                            attempt = null,
+                        )
+                    }
+                } else entry
+            }
+            publishLocked(appCtx, updated)
+            targetKeys.toList()
+        }
+        startQueue(appCtx, keys)
+    }
+
+    suspend fun onNetworkRestored(context: Context, isWifiOrEthernet: Boolean) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val allowCell = allowCellular(appCtx)
+        val keys = synchronized(lock) {
+            if (!loaded) loadLocked(appCtx)
+            val eligible = entries.value.filter {
+                it.state == MovieDownloadState.WAITING_FOR_NETWORK ||
+                    (it.state == MovieDownloadState.WAITING_FOR_WIFI && (isWifiOrEthernet || allowCell))
+            }
+            if (eligible.isEmpty()) return@synchronized emptyList()
+            val targetKeys = eligible.map(MovieDownload::key).toSet()
+            val updated = entries.value.map { entry ->
+                if (entry.key in targetKeys) {
+                    entry.copy(
+                        state = MovieDownloadState.QUEUED,
+                        message = "Reconnected · Resuming…",
+                        progress = entry.progress?.copy(speed = 0, peers = 0),
+                        attempt = null,
+                    )
+                } else entry
+            }
+            publishLocked(appCtx, updated)
+            targetKeys.toList()
+        }
+        startQueue(appCtx, keys)
+    }
+
+    suspend fun onCellularPolicyChanged(context: Context, allowed: Boolean) = withContext(Dispatchers.IO) {
+        if (!allowed) return@withContext
+        val appCtx = context.applicationContext
+        val keys = synchronized(lock) {
+            if (!loaded) loadLocked(appCtx)
+            val waitingWifi = entries.value.filter { it.state == MovieDownloadState.WAITING_FOR_WIFI }
+            if (waitingWifi.isEmpty()) return@synchronized emptyList()
+            val targetKeys = waitingWifi.map(MovieDownload::key).toSet()
+            val updated = entries.value.map { entry ->
+                if (entry.key in targetKeys) {
+                    entry.copy(
+                        state = MovieDownloadState.QUEUED,
+                        message = "Cellular allowed · Resuming…",
+                        progress = entry.progress?.copy(speed = 0, peers = 0),
+                        attempt = null,
+                    )
+                } else entry
+            }
+            publishLocked(appCtx, updated)
+            targetKeys.toList()
+        }
+        startQueue(appCtx, keys)
+    }
+
+    suspend fun markWaiting(context: Context, item: MovieDownload, wifiOnly: Boolean, reason: String) = withContext(Dispatchers.IO) {
+        val targetState = if (wifiOnly) MovieDownloadState.WAITING_FOR_WIFI else MovieDownloadState.WAITING_FOR_NETWORK
+        synchronized(lock) {
+            val current = entries.value.firstOrNull { it.key == item.key } ?: return@synchronized
+            if (current.state == MovieDownloadState.COMPLETE || current.state == MovieDownloadState.CANCELLED || current.state == MovieDownloadState.PAUSED) {
+                return@synchronized
+            }
+            val pct = current.progress?.fraction?.times(100)?.toInt()?.takeIf { it > 0 }
+            val msg = if (pct != null) "$reason ($pct% saved)" else reason
+            replaceLocked(
+                context,
+                current.copy(
+                    state = targetState,
+                    message = msg,
+                    progress = current.progress?.copy(speed = 0, peers = 0),
+                    attempt = null,
+                ),
+            )
+        }
+    }
+
+    suspend fun markQueuedAsWaiting(context: Context, wifiOnly: Boolean, reason: String) = withContext(Dispatchers.IO) {
+        val targetState = if (wifiOnly) MovieDownloadState.WAITING_FOR_WIFI else MovieDownloadState.WAITING_FOR_NETWORK
+        synchronized(lock) {
+            val queued = entries.value.filter { it.state == MovieDownloadState.QUEUED }
+            if (queued.isEmpty()) return@synchronized
+            val updated = entries.value.map { entry ->
+                if (entry.state == MovieDownloadState.QUEUED) {
+                    entry.copy(state = targetState, message = reason, attempt = null)
+                } else entry
+            }
+            publishLocked(context, updated)
+        }
     }
 
     suspend fun cancel(context: Context, key: String) = withContext(Dispatchers.IO) {
         synchronized(lock) {
             loadLocked(context)
-            val item = entries.value.firstOrNull { it.key == key && it.isActive } ?: return@synchronized
-            replaceLocked(context, item.copy(state = MovieDownloadState.CANCELLED, progress = null,
-                message = "Download canceled.", attempt = null))
+            val item = entries.value.firstOrNull { it.key == key && it.isInProgressOrWaiting } ?: return@synchronized
+            itemStagingDir(context, item.key).deleteRecursively()
+            replaceLocked(
+                context,
+                item.copy(
+                    state = MovieDownloadState.CANCELLED,
+                    progress = null,
+                    message = "Download canceled.",
+                    attempt = null,
+                ),
+            )
         }
     }
 
@@ -255,6 +561,7 @@ internal object MoviesDownloadVault {
             val file = destination(context, entry)
             file?.let { NanamiCastSubtitleHelper.deleteSidecarForVideo(it) }
             if (file != null && file.exists() && !file.delete()) throw MovieDownloadException("Couldn't delete the saved file.")
+            itemStagingDir(context, entry.key).deleteRecursively()
             publishLocked(context, entries.value.filterNot { it.key == item.key })
         }
     }
@@ -264,15 +571,18 @@ internal object MoviesDownloadVault {
             loadLocked(context)
             val matching = entries.value.filter { it.title.imdbId == imdbId }
             if (matching.isEmpty()) return@synchronized 0
+            val failedDeletes = mutableSetOf<String>()
             for (entry in matching) {
                 val file = destination(context, entry)
                 file?.let { NanamiCastSubtitleHelper.deleteSidecarForVideo(it) }
-                if (file != null && file.exists()) {
-                    file.delete()
+                if (file != null && file.exists() && !file.delete()) {
+                    failedDeletes.add(entry.key)
+                } else {
+                    itemStagingDir(context, entry.key).deleteRecursively()
                 }
             }
-            publishLocked(context, entries.value.filterNot { it.title.imdbId == imdbId })
-            matching.size
+            publishLocked(context, entries.value.filterNot { it.title.imdbId == imdbId && it.key !in failedDeletes })
+            matching.size - failedDeletes.size
         }
     }
 
@@ -280,6 +590,10 @@ internal object MoviesDownloadVault {
 
     fun setAllowCellular(context: Context, allowed: Boolean) {
         settings(context).edit().putBoolean("allow_cellular", allowed).apply()
+        if (allowed) {
+            val appCtx = context.applicationContext
+            vaultScope.launch { onCellularPolicyChanged(appCtx, true) }
+        }
     }
 
     fun seedOnWifi(context: Context): Boolean = settings(context).getBoolean("seed_wifi", false)
@@ -298,8 +612,11 @@ internal object MoviesDownloadVault {
         synchronized(lock) {
             loadLocked(context)
             val next = entries.value.firstOrNull { it.state == MovieDownloadState.QUEUED } ?: return@synchronized null
-            val active = next.copy(state = MovieDownloadState.DOWNLOADING, message = "Finding sources…",
-                attempt = UUID.randomUUID().toString())
+            val active = next.copy(
+                state = MovieDownloadState.DOWNLOADING,
+                message = if ((next.progress?.bytes ?: 0L) > 0L) "Resuming source…" else "Finding sources…",
+                attempt = UUID.randomUUID().toString(),
+            )
             replaceLocked(context, active)
             active
         }
@@ -318,8 +635,13 @@ internal object MoviesDownloadVault {
 
     suspend fun fail(context: Context, item: MovieDownload, message: String) = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            if (isCurrent(item)) replaceLocked(context,
-                item.copy(state = MovieDownloadState.FAILED, progress = null, message = message, attempt = null))
+            if (isCurrent(item)) {
+                itemStagingDir(context, item.key).deleteRecursively()
+                replaceLocked(
+                    context,
+                    item.copy(state = MovieDownloadState.FAILED, progress = null, message = message, attempt = null),
+                )
+            }
         }
     }
 
@@ -334,7 +656,8 @@ internal object MoviesDownloadVault {
     ): File =
         synchronized(lock) {
             if (!isCurrent(item)) throw kotlinx.coroutines.CancellationException("Download was stopped.")
-            val extension = source.extension.lowercase().takeIf { it in extensions }
+            val cleanExt = source.name.removeSuffix(".part").substringAfterLast('.', "").lowercase()
+            val extension = cleanExt.takeIf { it in extensions }
                 ?: throw MovieDownloadException("This download uses an unsupported video format.")
             val size = source.length()
             if (!source.isFile || size <= 0) throw MovieDownloadException("The downloaded file is incomplete.")
@@ -362,14 +685,20 @@ internal object MoviesDownloadVault {
                 Files.deleteIfExists(destination.toPath())
                 Files.createLink(destination.toPath(), source.toPath())
             }.isSuccess
-            if (!linked) Files.move(source.toPath(), destination.toPath(),
-                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            if (!linked) {
+                Files.move(
+                    source.toPath(),
+                    destination.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            }
             try {
                 val coveredFileSlots = coverage?.takeIf { it.isMultiEpisode }?.fileEpisodes.orEmpty()
                 val redundantQueuedKeys = if (coveredFileSlots.size >= 2 && item.episode != null) {
                     entries.value.filter { sibling ->
                         sibling.key != item.key &&
-                            sibling.state == MovieDownloadState.QUEUED &&
+                            (sibling.state == MovieDownloadState.QUEUED || sibling.isWaiting) &&
                             sibling.title.imdbId == item.title.imdbId &&
                             sibling.episode?.season == item.episode.season &&
                             sibling.episode.episode in coveredFileSlots
@@ -386,10 +715,14 @@ internal object MoviesDownloadVault {
             destination
         }
 
-    fun workDirectory(context: Context): File {
-        val staging = staging(context)
-        if (!staging.isDirectory && !staging.mkdirs()) throw MovieDownloadException("Couldn't prepare download storage.")
-        return Files.createTempDirectory(staging.toPath(), "transfer-").toFile()
+    /** Deterministic staging directory per download key so disconnect/pause resumes seamlessly! */
+    fun itemStagingDir(context: Context, key: String): File {
+        val root = staging(context)
+        if (!root.isDirectory && !root.mkdirs()) throw MovieDownloadException("Couldn't prepare download storage.")
+        val safeName = key.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dir = File(root, safeName)
+        if (!dir.isDirectory && !dir.mkdirs()) throw MovieDownloadException("Couldn't prepare download directory.")
+        return dir
     }
 
     private fun startQueue(context: Context, keys: List<String>) {
@@ -400,7 +733,7 @@ internal object MoviesDownloadVault {
             synchronized(lock) {
                 val updated = entries.value.map { entry ->
                     if (entry.key in keys && entry.state == MovieDownloadState.QUEUED) {
-                        entry.copy(state = MovieDownloadState.FAILED, message = "Open Downloads and tap Retry to start.")
+                        entry.copy(state = MovieDownloadState.PAUSED, message = "Paused in background. Tap Resume to continue.")
                     } else entry
                 }
                 publishLocked(context, updated)
@@ -419,16 +752,30 @@ internal object MoviesDownloadVault {
             Log.w("MoviesDownloads", "Could not read downloads index", failure)
             emptyList()
         }
-        entries.value = pending.map { item ->
+        val restored = pending.map { item ->
             when {
-                item.state == MovieDownloadState.DOWNLOADING -> item.copy(state = MovieDownloadState.FAILED,
-                    message = "Download interrupted. Tap Retry to start again.")
+                // Re-queue interrupted active downloads automatically instead of forcing permanent FAILED!
+                item.state == MovieDownloadState.DOWNLOADING -> item.copy(
+                    state = MovieDownloadState.QUEUED,
+                    message = "Resuming download…",
+                    progress = item.progress?.copy(speed = 0, peers = 0),
+                    attempt = null,
+                )
                 item.state == MovieDownloadState.COMPLETE && completedFile(context, item) == null ->
-                    item.copy(state = MovieDownloadState.FAILED, message = "The saved file is missing or incomplete.")
+                    item.copy(state = MovieDownloadState.FAILED, progress = null, message = "The saved file is missing or incomplete.")
                 else -> item
             }
         }
-        staging(context).deleteRecursively()
+        entries.value = restored
+        // Keep staging folders for resumable items; prune only orphaned/completed/canceled temp dirs!
+        val keepSafeDirs = restored
+            .filter { it.isInProgressOrWaiting }
+            .mapTo(mutableSetOf()) { it.key.replace(Regex("[^A-Za-z0-9._-]"), "_") }
+        staging(context).listFiles()?.forEach { child ->
+            if (child.name !in keepSafeDirs) {
+                child.deleteRecursively()
+            }
+        }
         loaded = true
     }
 
@@ -496,7 +843,12 @@ private fun encode(item: MovieDownload): JSONObject = JSONObject().apply {
     item.segmentLabel?.let { put("segment_label", it) }
     item.segmentThumbnail?.let { put("segment_thumb", it) }
     item.sourceKey?.let { put("source_key", it) }
-    if (item.state == MovieDownloadState.COMPLETE) put("size", item.progress?.total)
+    if (item.state == MovieDownloadState.COMPLETE) {
+        put("size", item.progress?.total)
+    } else if (item.progress != null && item.progress.bytes > 0L) {
+        put("partial_bytes", item.progress.bytes)
+        put("partial_total", item.progress.total)
+    }
     item.episode?.let { episode ->
         put("episode", JSONObject().apply {
             put("name", episode.title)
@@ -532,6 +884,13 @@ private fun readIndex(raw: String): List<MovieDownload> {
         if ((kind == MovieKind.SERIES) != (episode != null)) return@mapNotNull null
         val state = MovieDownloadState.entries.firstOrNull { it.name == row.optString("state") } ?: return@mapNotNull null
         val size = row.optLong("size")
+        val partialBytes = row.optLong("partial_bytes")
+        val partialTotal = row.optLong("partial_total")
+        val restoredProgress = when {
+            state == MovieDownloadState.COMPLETE && size > 0L -> MovieDownloadProgress(size, size)
+            partialBytes > 0L -> MovieDownloadProgress(partialBytes, partialTotal)
+            else -> null
+        }
         val coveredEpisodes = row.optJSONArray("covered_episodes")?.let { arr ->
             (0 until arr.length()).mapNotNull { i -> arr.optInt(i, -1).takeIf { it > 0 } }.distinct()
         }.orEmpty()
@@ -556,7 +915,7 @@ private fun readIndex(raw: String): List<MovieDownload> {
                 status = row.text("status"),
             ),
             episode, state, row.optLong("requested"), row.text("message"), row.text("extension"),
-            size.takeIf { it > 0 }?.let { MovieDownloadProgress(it, it) },
+            restoredProgress,
             coveredEpisodes = coveredEpisodes,
             segmentLabel = row.text("segment_label"),
             segmentThumbnail = row.text("segment_thumb"),

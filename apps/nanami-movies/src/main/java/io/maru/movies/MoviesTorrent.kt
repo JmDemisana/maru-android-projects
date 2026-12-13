@@ -17,7 +17,10 @@ import io.maru.manime.torrent.verifiedFileRange
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.enforceStreamCacheBudget
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withTimeout
@@ -72,6 +75,7 @@ internal suspend fun withMoviesTorrent(
     episode: MovieEpisode?,
     enforceTvBudget: Boolean = false,
     onBufferProgress: suspend (MoviePrebufferStatus) -> Unit,
+    onLiveStats: (suspend (MoviePrebufferStatus) -> Unit)? = null,
     play: suspend (Uri, DataSource.Factory) -> Unit
 ) = withContext(Dispatchers.IO) {
     val magnet = requireNotNull(source.magnetUri()) { "This source could not be opened." }
@@ -87,7 +91,17 @@ internal suspend fun withMoviesTorrent(
         session.start()
         onBufferProgress(MoviePrebufferStatus(percent = 5, speedKbps = 0, peers = 0))
         val handle = addMoviesTorrent(session, magnet, saveDir)
-        val info = withTimeout(30_000L) { awaitMovieTorrentMetadata(handle) }
+        val info = withTimeout(30_000L) {
+            awaitMovieTorrentMetadata(handle) { status ->
+                onBufferProgress(
+                    MoviePrebufferStatus(
+                        percent = 5,
+                        speedKbps = (status.downloadPayloadRate() / 1024).coerceAtLeast(0),
+                        peers = status.numPeers(),
+                    )
+                )
+            }
+        }
         val fileIndex = chooseMovieFile(info, source, episode)
         val files = info.files()
         val file = torrentVideoFile(saveDir, files.filePath(fileIndex))
@@ -102,6 +116,7 @@ internal suspend fun withMoviesTorrent(
         movie.requestPieces(0L)
         handle.unsetFlags(TorrentFlags.UPLOAD_MODE)
         val firstBytes = movie.bytesInPiece(0L, movie.size)
+        val targetBytes = (firstBytes * 2L).coerceAtMost(movie.size).coerceAtLeast(1L)
         withTimeout(45_000L) {
             while (true) {
                 val status = handle.status()
@@ -109,15 +124,36 @@ internal suspend fun withMoviesTorrent(
                 if (movie.verify(0L, firstBytes) && file.isFile && file.length() >= firstBytes) break
                 val speedKbps = (status.downloadPayloadRate() / 1024).coerceAtLeast(0)
                 val peers = status.numPeers()
-                val pct = ((status.totalWantedDone().toDouble() / firstBytes.coerceAtLeast(1L)) * 100)
+                val pct = ((status.totalWantedDone().toDouble() / targetBytes) * 90.0)
                     .toInt()
-                    .coerceIn(5, 99)
+                    .coerceIn(8, 96)
                 onBufferProgress(MoviePrebufferStatus(percent = pct, speedKbps = speedKbps, peers = peers))
-                delay(90)
+                delay(180)
             }
         }
         val uri = Uri.Builder().scheme("nanami-torrent").authority("playback").appendPath("video.${file.extension}").build()
-        play(uri, DataSource.Factory { VerifiedMovieDataSource(movie) })
+        coroutineScope {
+            val telemetryJob = if (onLiveStats != null) {
+                launch {
+                    while (isActive && handle.isValid) {
+                        val st = runCatching { handle.status() }.getOrNull() ?: break
+                        onLiveStats(
+                            MoviePrebufferStatus(
+                                percent = 100,
+                                speedKbps = (st.downloadPayloadRate() / 1024).coerceAtLeast(0),
+                                peers = st.numPeers(),
+                            )
+                        )
+                        delay(1_000L)
+                    }
+                }
+            } else null
+            try {
+                play(uri, DataSource.Factory { VerifiedMovieDataSource(movie) })
+            } finally {
+                telemetryJob?.cancel()
+            }
+        }
     } finally {
         stream?.stopReading()
         runCatching { session.stop() }
@@ -175,7 +211,9 @@ internal suspend fun downloadMoviesTorrent(
         val file = torrentVideoFile(directory, files.filePath(selected))
         val size = files.fileSize(selected)
         val offset = files.fileOffset(selected)
-        if (directory.usableSpace < size) throw DownloadStorageException()
+        val existingBytes = file.takeIf { it.isFile }?.length() ?: 0L
+        val neededBytes = (size - existingBytes).coerceAtLeast(0L)
+        if (directory.usableSpace < neededBytes) throw DownloadStorageException()
         selectMovieTorrentFile(handle, info.numFiles(), selected)
         handle.unsetFlags(TorrentFlags.UPLOAD_MODE.or_(TorrentFlags.SEQUENTIAL_DOWNLOAD))
         handle.resume()
@@ -194,13 +232,18 @@ internal suspend fun downloadMoviesTorrent(
                 transfer = complete
                 return complete
             }
-            onProgress(MovieDownloadProgress(done, size, status.downloadPayloadRate().coerceAtLeast(0).toLong(), status.numPeers()))
+            val payloadRate = status.downloadPayloadRate().coerceAtLeast(0).toLong()
+            onProgress(MovieDownloadProgress(done, size, payloadRate, status.numPeers()))
             val now = SystemClock.elapsedRealtime()
+            // Treat either newly hashed piece bytes OR active payload throughput (>= 4 KB/s) as healthy progress
+            // so slower links downloading 4-16 MB pieces aren't falsely killed before piece 1 finishes hashing!
             if (done > best) {
                 best = done
                 lastProgress = now
+            } else if (payloadRate >= 4 * 1024L) {
+                lastProgress = now
             }
-            val timeout = if (best == 0L) 40_000L else 95_000L
+            val timeout = if (best == 0L) 60_000L else 120_000L
             if (now - lastProgress >= timeout) {
                 throw MovieDownloadException(if (best == 0L) "This download source didn't start." else "Download connection stalled.")
             }
@@ -227,11 +270,21 @@ private fun addMoviesTorrent(session: SessionManager, magnet: String, directory:
     return handle
 }
 
-private suspend fun awaitMovieTorrentMetadata(handle: TorrentHandle): TorrentInfo {
+private suspend fun awaitMovieTorrentMetadata(
+    handle: TorrentHandle,
+    onTick: (suspend (org.libtorrent4j.TorrentStatus) -> Unit)? = null,
+): TorrentInfo {
+    var lastEmit = 0L
     while (true) {
-        check(!handle.status().errorCode().isError) { "Could not read torrent details." }
+        val status = handle.status()
+        check(!status.errorCode().isError) { "Could not read torrent details." }
         val info = handle.torrentFile()
         if (info != null && info.isValid && info.numFiles() > 0) return info
+        val now = SystemClock.elapsedRealtime()
+        if (onTick != null && now - lastEmit >= 500L) {
+            lastEmit = now
+            onTick(status)
+        }
         delay(100)
     }
 }

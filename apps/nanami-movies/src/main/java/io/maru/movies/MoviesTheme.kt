@@ -121,6 +121,7 @@ internal fun Modifier.pressableClick(
     enabled: Boolean = true,
     pressedScale: Float = 0.962f,
     role: Role? = Role.Button,
+    applyFocusHighlight: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
@@ -136,7 +137,13 @@ internal fun Modifier.pressableClick(
         label = "movies_press_scale",
     )
     this
-        .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.03f)
+        .then(
+            if (applyFocusHighlight) {
+                Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.03f)
+            } else {
+                Modifier
+            }
+        )
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
@@ -202,10 +209,11 @@ internal fun CrossfadeArtwork(
 ) {
     val context = LocalContext.current
     var loaded by remember(model) { mutableStateOf(false) }
-    val shimmer = rememberShimmerBrush()
+    var failed by remember(model) { mutableStateOf(model == null) }
 
-    Box(modifier = modifier.background(if (loaded) NetflixCardBg else Color.Transparent)) {
-        if (!loaded) {
+    Box(modifier = modifier.background(if (loaded || failed) NetflixCardBg else Color.Transparent)) {
+        if (!loaded && !failed && model != null) {
+            val shimmer = rememberShimmerBrush()
             Box(modifier = Modifier.fillMaxSize().background(shimmer))
         }
         if (model != null) {
@@ -221,7 +229,11 @@ internal fun CrossfadeArtwork(
                 contentDescription = contentDescription,
                 contentScale = contentScale,
                 onState = { state ->
-                    if (state is AsyncImagePainter.State.Success) loaded = true
+                    when (state) {
+                        is AsyncImagePainter.State.Success -> loaded = true
+                        is AsyncImagePainter.State.Error -> failed = true
+                        else -> Unit
+                    }
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -232,7 +244,7 @@ internal fun CrossfadeArtwork(
 /**
  * Transparent clear-logo renderer for movie/series title logos (`title.logo`).
  * Strictly 100% transparent background (zero dark bar behind logos!) and falls back
- * gracefully to clean typography if the logo is absent or fails to load.
+ * gracefully to clean typography inside a fixed container so layout never shifts.
  */
 @Composable
 internal fun ClearLogoImage(
@@ -246,39 +258,29 @@ internal fun ClearLogoImage(
     var loaded by remember(logoUrl) { mutableStateOf(false) }
     val alpha by animateFloatAsState(
         targetValue = if (loaded) 1f else 0f,
-        animationSpec = tween(240),
+        animationSpec = tween(220),
         label = "logo_alpha",
     )
 
-    if (logoUrl.isNullOrBlank() || loadFailed) {
-        Text(
-            text = titleFallback,
-            fontSize = fallbackFontSize.sp,
-            fontWeight = FontWeight.Black,
-            color = Color.White,
-            lineHeight = (fallbackFontSize + 5).sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    } else {
-        val request = remember(logoUrl, context) {
-            ImageRequest.Builder(context)
-                .data(logoUrl)
-                .addHeader("User-Agent", StremioAddonClient.BROWSER_UA)
-                .crossfade(220)
-                .build()
+    Box(modifier = modifier, contentAlignment = Alignment.BottomStart) {
+        if (logoUrl.isNullOrBlank() || loadFailed || !loaded) {
+            Text(
+                text = titleFallback,
+                fontSize = fallbackFontSize.sp,
+                fontWeight = FontWeight.Black,
+                color = if (loadFailed || logoUrl.isNullOrBlank()) Color.White else Color.White.copy(alpha = (1f - alpha).coerceIn(0f, 0.85f)),
+                lineHeight = (fallbackFontSize + 5).sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Box(modifier = modifier, contentAlignment = Alignment.BottomStart) {
-            if (!loaded) {
-                Text(
-                    text = titleFallback,
-                    fontSize = fallbackFontSize.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White.copy(alpha = 0.85f),
-                    lineHeight = (fallbackFontSize + 5).sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        if (!logoUrl.isNullOrBlank() && !loadFailed) {
+            val request = remember(logoUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(logoUrl)
+                    .addHeader("User-Agent", StremioAddonClient.BROWSER_UA)
+                    .crossfade(200)
+                    .build()
             }
             AsyncImage(
                 model = request,
@@ -620,7 +622,13 @@ internal fun NetflixPosterCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = if (rankNumber != null) 22.dp else 0.dp)
+                    .padding(
+                        start = when {
+                            rankNumber == null -> 0.dp
+                            rankNumber >= 10 -> 32.dp
+                            else -> 22.dp
+                        }
+                    )
                     .aspectRatio(2f / 3f)
                     .clip(RoundedCornerShape(6.dp))
                     .background(NetflixCardBg),
@@ -654,22 +662,31 @@ internal fun NetflixPosterCard(
             }
 
             if (rankNumber != null) {
-                Box(modifier = Modifier.offset(x = (-2).dp, y = 8.dp)) {
+                val isTwoDigit = rankNumber >= 10
+                val rankFontSize = if (isTwoDigit) 54.sp else 64.sp
+                val rankLetterSpacing = if (isTwoDigit) (-4).sp else 0.sp
+                Box(modifier = Modifier.offset(x = if (isTwoDigit) (-4).dp else (-2).dp, y = 6.dp)) {
                     Text(
                         text = rankNumber.toString(),
+                        maxLines = 1,
+                        softWrap = false,
                         style = TextStyle(
-                            fontSize = 68.sp,
+                            fontSize = rankFontSize,
+                            letterSpacing = rankLetterSpacing,
                             fontWeight = FontWeight.Black,
                             color = Color(0xFF0A0A0D),
                         ),
                     )
                     Text(
                         text = rankNumber.toString(),
+                        maxLines = 1,
+                        softWrap = false,
                         style = TextStyle(
-                            fontSize = 68.sp,
+                            fontSize = rankFontSize,
+                            letterSpacing = rankLetterSpacing,
                             fontWeight = FontWeight.Black,
                             color = Color(0xFFD5D7E0),
-                            drawStyle = Stroke(width = 4.5f, join = StrokeJoin.Round),
+                            drawStyle = Stroke(width = 4.2f, join = StrokeJoin.Round),
                         ),
                     )
                 }

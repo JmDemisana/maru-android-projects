@@ -19,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -28,7 +29,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.maru.manime.disguise.AppDisguiseManager
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
@@ -36,6 +36,7 @@ import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.roundToInt
 
 @Composable
@@ -51,6 +52,7 @@ internal fun MoviesSettings(
     onOpenWebAuth: (Boolean) -> Unit,
     onOpenQrAuth: () -> Unit,
     onSync: () -> Unit,
+    onOpenWhatsNew: () -> Unit = {},
     hideMature: Boolean,
     onHideMature: (Boolean) -> Unit,
     doNotTrackMature: Boolean,
@@ -68,6 +70,8 @@ internal fun MoviesSettings(
     val isTv = formFactor == NanamiDeviceFormFactor.TV
     val scope = rememberCoroutineScope()
     val playerPrefs = remember(context) { MoviesPreferences.player(context) }
+    val generalPrefs = remember(context) { MoviesPreferences.general(context) }
+    val downloadPrefs = remember(context) { MoviesPreferences.downloads(context) }
     val vault = MoviesDownloadVault
     val downloads by vault.items.collectAsState()
 
@@ -81,10 +85,12 @@ internal fun MoviesSettings(
     var subtitleSize by remember { mutableFloatStateOf(playerPrefs.getFloat("subtitle_size", 1f).coerceIn(0.75f, 1.5f)) }
     var cellular by remember { mutableStateOf(vault.allowCellular(context)) }
     var seedOnWifi by remember { mutableStateOf(vault.seedOnWifi(context)) }
-    var disguiseEnabled by remember { mutableStateOf(AppDisguiseManager.isDisguiseEnabled(context)) }
 
-    DisposableEffect(playerPrefs) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, _ ->
+    var pendingRemoveAccount by remember { mutableStateOf<SimklAccount?>(null) }
+    var confirmDisconnectActive by remember { mutableStateOf(false) }
+
+    DisposableEffect(playerPrefs, generalPrefs, downloadPrefs) {
+        val playerListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, _ ->
             playbackSpeed = prefs.getFloat("speed", 1f).coerceIn(0.5f, 2f)
             autoplay = prefs.getBoolean("autoplay", true)
             timeline = prefs.getBoolean("persistent_progress", false)
@@ -93,8 +99,88 @@ internal fun MoviesSettings(
             subtitleBg = prefs.getBoolean("subtitle_background", true)
             subtitleSize = prefs.getFloat("subtitle_size", 1f).coerceIn(0.75f, 1.5f)
         }
-        playerPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { playerPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        val generalListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            threshold = MoviesPreferences.completion(context)
+        }
+        val dlListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            cellular = vault.allowCellular(context)
+            seedOnWifi = vault.seedOnWifi(context)
+        }
+        playerPrefs.registerOnSharedPreferenceChangeListener(playerListener)
+        generalPrefs.registerOnSharedPreferenceChangeListener(generalListener)
+        downloadPrefs.registerOnSharedPreferenceChangeListener(dlListener)
+        onDispose {
+            playerPrefs.unregisterOnSharedPreferenceChangeListener(playerListener)
+            generalPrefs.unregisterOnSharedPreferenceChangeListener(generalListener)
+            downloadPrefs.unregisterOnSharedPreferenceChangeListener(dlListener)
+        }
+    }
+
+    pendingRemoveAccount?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveAccount = null },
+            containerColor = NetflixSurface,
+            title = { Text("Remove SIMKL Account?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Sign out and remove ${target.label} from this device? Your lists remain safe on SIMKL.",
+                    color = NetflixTextMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = target.id
+                        val label = target.label
+                        pendingRemoveAccount = null
+                        scope.launch {
+                            runCatching { simkl.removeAccount(id) }
+                            onAccountChanged()
+                            Toast.makeText(context, "Removed $label", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Text("Remove", color = NetflixRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveAccount = null }) {
+                    Text("Cancel", color = Color.White)
+                }
+            },
+        )
+    }
+
+    if (confirmDisconnectActive) {
+        AlertDialog(
+            onDismissRequest = { confirmDisconnectActive = false },
+            containerColor = NetflixSurface,
+            title = { Text("Remove Active Account?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove the active SIMKL account from this device? Any unsynced local changes stay on this device.",
+                    color = NetflixTextMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDisconnectActive = false
+                        scope.launch {
+                            runCatching { simkl.disconnect() }
+                            onAccountChanged()
+                        }
+                    },
+                ) {
+                    Text("Remove", color = NetflixRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisconnectActive = false }) {
+                    Text("Cancel", color = Color.White)
+                }
+            },
+        )
     }
 
     val completedDownloads = remember(downloads) { downloads.filter { it.state == MovieDownloadState.COMPLETE } }
@@ -103,17 +189,14 @@ internal fun MoviesSettings(
 
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .wrapContentWidth(Alignment.CenterHorizontally)
-            .widthIn(max = 720.dp)
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp + miniBottom),
+        modifier = modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. SIMKL Accounts & Sync (Exact parity with Nanami Anime's AniList card!)
+        // 1. SIMKL Accounts & Sync
         item(key = "simkl_accounts_card") {
-            NetflixCard(modifier = Modifier.fillMaxWidth()) {
+            NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -134,9 +217,7 @@ internal fun MoviesSettings(
                             CrossfadeArtwork(
                                 model = activeAccount.avatarUrl,
                                 contentDescription = activeAccount.label,
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(CircleShape),
+                                modifier = Modifier.size(54.dp).clip(CircleShape),
                             )
                         } else {
                             Icon(
@@ -243,25 +324,13 @@ internal fun MoviesSettings(
                                             CrossfadeArtwork(
                                                 model = acc.avatarUrl,
                                                 contentDescription = acc.label,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape),
+                                                modifier = Modifier.size(36.dp).clip(CircleShape),
                                             )
                                         } else {
-                                            Icon(
-                                                Icons.Default.Person,
-                                                contentDescription = null,
-                                                tint = NetflixRed,
-                                                modifier = Modifier.size(36.dp),
-                                            )
+                                            Icon(Icons.Default.Person, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(36.dp))
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = acc.label,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                            )
+                                            Text(text = acc.label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                             Text(
                                                 text = if (isCurrent) "Active account" else "Tap to switch",
                                                 fontSize = 11.sp,
@@ -279,15 +348,7 @@ internal fun MoviesSettings(
                                                 )
                                             }
                                         }
-                                        IconButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    runCatching { simkl.removeAccount(acc.id) }
-                                                    onAccountChanged()
-                                                    Toast.makeText(context, "Removed ${acc.label}", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                        ) {
+                                        IconButton(onClick = { pendingRemoveAccount = acc }) {
                                             Icon(
                                                 Icons.Default.DeleteOutline,
                                                 contentDescription = "Remove ${acc.label}",
@@ -315,11 +376,7 @@ internal fun MoviesSettings(
                             colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
                             shape = RoundedCornerShape(4.dp),
                         ) {
-                            Icon(
-                                if (isTv) Icons.Default.QrCode2 else Icons.Default.PersonAdd,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            Icon(if (isTv) Icons.Default.QrCode2 else Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = when {
@@ -344,12 +401,7 @@ internal fun MoviesSettings(
                             ) {
                                 Icon(Icons.Default.QrCode2, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "QR Sign In",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                )
+                                Text("QR Sign In", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                             }
                         } else if (isLoggedIn) {
                             OutlinedButton(
@@ -366,12 +418,7 @@ internal fun MoviesSettings(
                                 border = BorderStroke(1.dp, NetflixBorder),
                                 shape = RoundedCornerShape(4.dp),
                             ) {
-                                Text(
-                                    text = "Guest Mode",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                )
+                                Text("Guest Mode", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                             }
                         }
                     }
@@ -385,7 +432,7 @@ internal fun MoviesSettings(
                                     Toast.makeText(context, "Switched to Local Guest Mode", Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                             border = BorderStroke(1.dp, NetflixBorder),
                             shape = RoundedCornerShape(4.dp),
                         ) {
@@ -395,13 +442,8 @@ internal fun MoviesSettings(
 
                     if (isLoggedIn) {
                         TextButton(
-                            onClick = {
-                                scope.launch {
-                                    runCatching { simkl.disconnect() }
-                                    onAccountChanged()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { confirmDisconnectActive = true },
+                            modifier = Modifier.fillMaxWidth().nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
@@ -412,9 +454,9 @@ internal fun MoviesSettings(
             }
         }
 
-        // 2. Streaming & Playback (Exact layout & polish as Nanami Anime!)
+        // 2. Playback & Gestures
         item(key = "streaming_playback_card") {
-            NetflixCard(modifier = Modifier.fillMaxWidth()) {
+            NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -428,9 +470,7 @@ internal fun MoviesSettings(
 
                     Text("Preferred video quality", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = NetflixTextStrong)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectableGroup(),
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf("720p", "1080p", "4K").forEach { qual ->
@@ -478,9 +518,7 @@ internal fun MoviesSettings(
 
                     Text("Subtitle size", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = NetflixTextStrong)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectableGroup(),
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf(
@@ -500,12 +538,10 @@ internal fun MoviesSettings(
 
                     Text("Playback speed", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = NetflixTextStrong)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectableGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
                             val label = "${spd.toString().removeSuffix(".0")}×"
                             NetflixSettingChoice(label, kotlin.math.abs(playbackSpeed - spd) < 0.02f, Modifier.weight(1f)) {
                                 playbackSpeed = spd
@@ -541,7 +577,7 @@ internal fun MoviesSettings(
 
         // 3. Watch Tracking & Maturity
         item(key = "watch_tracking_card") {
-            NetflixCard(modifier = Modifier.fillMaxWidth()) {
+            NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -560,7 +596,10 @@ internal fun MoviesSettings(
                         onCheckedChange = onReportProgress,
                     )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.alpha(if (reportProgress) 1f else 0.45f),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -581,8 +620,11 @@ internal fun MoviesSettings(
                         }
                         Slider(
                             value = threshold.coerceIn(10, 100).toFloat(),
+                            enabled = reportProgress,
                             onValueChange = { raw ->
                                 threshold = raw.roundToInt().coerceIn(10, 100)
+                            },
+                            onValueChangeFinished = {
                                 MoviesPreferences.setCompletion(context, threshold)
                             },
                             valueRange = 10f..100f,
@@ -593,13 +635,11 @@ internal fun MoviesSettings(
                             ),
                         )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectableGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             listOf(50, 75, 80, 90, 95).forEach { preset ->
-                                NetflixSettingChoice("$preset%", threshold == preset, Modifier.weight(1f)) {
+                                NetflixSettingChoice("$preset%", threshold == preset, Modifier.weight(1f), enabled = reportProgress) {
                                     threshold = preset
                                     MoviesPreferences.setCompletion(context, preset)
                                 }
@@ -635,53 +675,9 @@ internal fun MoviesSettings(
             }
         }
 
-        // 4. App Name & Icon Tricking (Disguise Mode, off by default)
-        item(key = "app_disguise_card") {
-            NetflixCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    NetflixSectionHeader(
-                        title = "App Disguise",
-                        icon = Icons.Default.VisibilityOff,
-                        color = NetflixRed,
-                        modifier = Modifier,
-                    )
-                    NetflixFeatureRow(
-                        label = "App Name & Icon Tricking",
-                        subtitle = "Disguises app launcher name and icon as Netflix (Off keeps Nanami Movies)",
-                        checked = disguiseEnabled,
-                        onCheckedChange = { checked ->
-                            disguiseEnabled = checked
-                            AppDisguiseManager.applyDisguise(
-                                context = context,
-                                enabled = checked,
-                                defaultAliasClassName = "io.maru.movies.LauncherDefault",
-                                disguiseAliasClassName = "io.maru.movies.LauncherDisguise",
-                                defaultLabel = "Nanami Movies",
-                                disguiseLabel = "Netflix",
-                            )
-                            Toast.makeText(
-                                context,
-                                if (checked) "Launcher icon switching to Netflix…" else "Restoring Nanami Movies icon…",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        },
-                    )
-                    Text(
-                        text = "Your home screen or TV launcher may take a few seconds to refresh and briefly reload shortcuts.",
-                        fontSize = 11.5.sp,
-                        color = NetflixTextMuted,
-                        lineHeight = 16.sp,
-                    )
-                }
-            }
-        }
-
-        // 5. Offline Downloads & About (Downloads disabled on TV; clean jargon-free copy!)
+        // 4. Offline Downloads & About (App Disguise removed!)
         item(key = "downloads_about_card") {
-            NetflixCard(modifier = Modifier.fillMaxWidth()) {
+            NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -719,7 +715,7 @@ internal fun MoviesSettings(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Downloads stay safely inside Nanami Movies so they never clutter your phone's photo gallery.",
+                            text = "Downloads stay safely inside Nanami Movies and auto-resume if your connection drops.",
                             fontSize = 12.sp,
                             color = NetflixTextMuted,
                             lineHeight = 17.sp,
@@ -750,12 +746,26 @@ internal fun MoviesSettings(
 
                     HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
 
-                    Text(
-                        text = "Nanami Movies ${BuildConfig.VERSION_NAME}",
-                        fontSize = 13.sp,
-                        color = NetflixTextStrong,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Nanami Movies ${BuildConfig.VERSION_NAME}",
+                            fontSize = 13.sp,
+                            color = NetflixTextStrong,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        TextButton(
+                            onClick = onOpenWhatsNew,
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("What's New", color = NetflixRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
 
                     MoviesSupportActions(context = context)
                 }
@@ -769,10 +779,12 @@ private fun NetflixSettingChoice(
     label: String,
     isSelected: Boolean,
     modifier: Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = NetflixPillShape,
         color = if (isSelected) NetflixRed else NetflixSurface,
         border = BorderStroke(1.dp, if (isSelected) NetflixRed else NetflixBorder),
@@ -782,16 +794,18 @@ private fun NetflixSettingChoice(
     ) {
         Box(
             modifier = Modifier
-                .heightIn(min = 44.dp)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .heightIn(min = 42.dp)
+                .padding(horizontal = 4.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -803,8 +817,89 @@ private fun MoviesSupportActions(context: Context) {
     val diagState by MoviesDiagnosticsService.state.collectAsState()
     var checkingUpdate by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<MoviesUpdate?>(null) }
+    var availableAllowSameCode by remember { mutableStateOf(false) }
+    var availableIsRotatorPrompt by remember { mutableStateOf(false) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var downloadedLabel by remember { mutableStateOf<String?>(null) }
     var downloadingUpdate by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
+
+    fun installApk(apk: File) {
+        try {
+            updateStatus = if (MoviesUpdater.install(context, apk)) {
+                "Finish installing in Android's package installer."
+            } else {
+                "Allow installs from Nanami Movies in Android settings, then tap Install Update again."
+            }
+        } catch (_: Exception) {
+            updateStatus = "Couldn't open Android's installer. Check again to download a fresh update."
+        }
+    }
+
+    fun startDownload(update: MoviesUpdate, allowSameCode: Boolean) {
+        scope.launch {
+            downloadingUpdate = true
+            downloadedApk = null
+            downloadedLabel = null
+            updateStatus = "Downloading & verifying ${update.name}…"
+            try {
+                val apk = MoviesUpdater.download(context, update, allowSameCode = allowSameCode)
+                downloadedApk = apk
+                downloadedLabel = update.name
+                installApk(apk)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateStatus = e.message ?: "Update download failed."
+            } finally {
+                downloadingUpdate = false
+            }
+        }
+    }
+
+    availableUpdate?.let { release ->
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            containerColor = NetflixSurface,
+            title = {
+                Text(
+                    text = if (availableIsRotatorPrompt) "Install Rotator ${release.name}?" else "Nanami Movies ${release.name}",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = if (availableIsRotatorPrompt) {
+                        "Rotator builds are pre-release testing builds straight from the latest changes and may contain unfinished tweaks. Download and open Android's installer?"
+                    } else {
+                        "Download the signed update and open Android's installer?"
+                    },
+                    color = NetflixTextMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val allowSame = availableAllowSameCode
+                        availableUpdate = null
+                        startDownload(release, allowSameCode = allowSame)
+                    },
+                ) {
+                    Text(
+                        text = if (availableIsRotatorPrompt) "Install Rotator" else "Download Update",
+                        color = NetflixRed,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) {
+                    Text(if (availableIsRotatorPrompt) "Cancel" else "Later", color = Color.White)
+                }
+            },
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -812,18 +907,32 @@ private fun MoviesSupportActions(context: Context) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedButton(
-                enabled = !checkingUpdate && !downloadingUpdate,
+                enabled = !checkingUpdate && !downloadingUpdate && diagState.current == null,
                 onClick = {
+                    val apk = downloadedApk?.takeIf(File::isFile)
+                    if (apk != null) {
+                        installApk(apk)
+                        return@OutlinedButton
+                    }
                     scope.launch {
                         checkingUpdate = true
-                        updateStatus = null
+                        updateStatus = if (MoviesUpdater.isRotatorChannel(context)) {
+                            "Checking Rotator & Stable updates…"
+                        } else {
+                            "Checking for updates…"
+                        }
                         try {
-                            val next = MoviesUpdater.available()
-                            availableUpdate = next
-                            updateStatus = if (next != null) {
-                                "Update available: ${next.name}"
-                            } else {
-                                "You're on the latest version."
+                            val next = MoviesUpdater.checkUpdate(context)
+                            val currentCode = MoviesUpdater.installedCode(context)
+                            when {
+                                next == null -> updateStatus = "No update has been published yet."
+                                next.code <= currentCode -> updateStatus = "You're on the latest version."
+                                else -> {
+                                    availableAllowSameCode = false
+                                    availableIsRotatorPrompt = false
+                                    availableUpdate = next
+                                    updateStatus = "Update available: ${next.name}"
+                                }
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -834,22 +943,31 @@ private fun MoviesSupportActions(context: Context) {
                         }
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                 border = BorderStroke(1.dp, NetflixBorder),
                 shape = RoundedCornerShape(4.dp),
             ) {
                 Text(
-                    text = if (checkingUpdate) "Checking…" else "Check for Updates",
+                    text = when {
+                        checkingUpdate -> "Checking…"
+                        downloadedApk?.isFile == true -> downloadedLabel?.let { "Install $it" } ?: "Install Update"
+                        else -> "Check for Updates"
+                    },
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
 
             OutlinedButton(
-                enabled = diagState.current == null,
+                enabled = diagState.current == null && !downloadingUpdate,
                 onClick = { MoviesDiagnosticsService.start(context) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                 border = BorderStroke(1.dp, NetflixBorder),
                 shape = RoundedCornerShape(4.dp),
             ) {
@@ -858,44 +976,64 @@ private fun MoviesSupportActions(context: Context) {
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
+        }
+
+        // Low-emphasis muted Rotator button (less highlighted than Check for Updates so casual users don't tap it willy-nilly!)
+        TextButton(
+            enabled = !checkingUpdate && !downloadingUpdate && diagState.current == null,
+            onClick = {
+                downloadedApk = null
+                downloadedLabel = null
+                scope.launch {
+                    checkingUpdate = true
+                    updateStatus = "Checking latest Rotator build…"
+                    try {
+                        val release = MoviesUpdater.checkRotatorUpdate()
+                        val currentCode = MoviesUpdater.installedCode(context)
+                        when {
+                            release == null -> updateStatus = "No Rotator build has been published yet."
+                            release.code < currentCode ->
+                                updateStatus = "Installed build (#$currentCode) is already newer than latest Rotator (${release.name}, #${release.code})."
+                            else -> {
+                                availableAllowSameCode = true
+                                availableIsRotatorPrompt = true
+                                availableUpdate = release
+                                updateStatus = "Rotator ${release.name} is ready to install."
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        updateStatus = "Couldn't fetch the latest Rotator build. Try again."
+                    } finally {
+                        checkingUpdate = false
+                    }
+                }
+            },
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
+        ) {
+            Text(
+                text = "Install Latest Rotator (Testing)",
+                color = NetflixTextMuted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        if (checkingUpdate || downloadingUpdate) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+                color = NetflixRed,
+                trackColor = NetflixBorder,
+            )
         }
 
         updateStatus?.let { msg ->
-            Text(msg, fontSize = 12.sp, color = if (availableUpdate != null) NetflixMatchGreen else NetflixTextMuted)
-        }
-
-        availableUpdate?.let { next ->
-            Button(
-                enabled = !downloadingUpdate,
-                onClick = {
-                    scope.launch {
-                        downloadingUpdate = true
-                        try {
-                            val apk = MoviesUpdater.download(context, next)
-                            val launched = MoviesUpdater.install(context, apk)
-                            if (!launched) {
-                                updateStatus = "Allow app installs from this source, then tap Install Update again."
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            updateStatus = e.message ?: "Update download failed."
-                        } finally {
-                            downloadingUpdate = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
-                shape = RoundedCornerShape(4.dp),
-            ) {
-                Text(
-                    text = if (downloadingUpdate) "Downloading & verifying update…" else "Install ${next.name}",
-                    fontWeight = FontWeight.ExtraBold,
-                )
-            }
+            Text(msg, fontSize = 12.sp, color = NetflixTextMuted)
         }
 
         if (diagState.current != null) {
@@ -914,7 +1052,9 @@ private fun MoviesSupportActions(context: Context) {
                         ?.setPrimaryClip(ClipData.newPlainText("Nanami Movies Diagnostics", report))
                     Toast.makeText(context, "Diagnostics copied to clipboard", Toast.LENGTH_SHORT).show()
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                 border = BorderStroke(1.dp, NetflixRed),
                 shape = RoundedCornerShape(4.dp),
             ) {

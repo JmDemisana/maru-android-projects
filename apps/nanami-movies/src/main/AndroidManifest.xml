@@ -57,21 +57,13 @@
             </intent-filter>
         </activity-alias>
 
-        <activity-alias
-            android:name="io.maru.movies.LauncherDisguise"
-            android:enabled="false"
-            android:exported="true"
-            android:banner="@drawable/tv_banner_disguise_netflix"
-            android:icon="@mipmap/ic_launcher_disguise_netflix"
-            android:roundIcon="@mipmap/ic_launcher_disguise_netflix_round"
-            android:label="Netflix"
-            android:targetActivity="io.maru.movies.MainActivity">
+        <receiver
+            android:name=".MoviesLauncherRestoreReceiver"
+            android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
-        </activity-alias>
+        </receiver>
 
         <provider
             android:name=".MoviesUpdateFileProvider"
@@ -83,7 +75,15 @@
 
         <service android:name=".MoviesDownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".MoviesDiagnosticsService" android:exported="false" android:foregroundServiceType="dataSync" />
-        <service android:name=".MoviesPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service
+            android:name=".MoviesPlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
         <service android:name="io.maru.manime.cast.NanamiCastKeepaliveService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
 
         <meta-data

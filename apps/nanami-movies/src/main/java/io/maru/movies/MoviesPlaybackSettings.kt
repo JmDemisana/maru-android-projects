@@ -147,7 +147,12 @@ internal fun MoviePlaybackSettingsSheet(
 
                     val audioTracks = movieTrackChoices(tracks, C.TRACK_TYPE_AUDIO)
                     val subtitleTracks = movieTrackChoices(tracks, C.TRACK_TYPE_TEXT)
-                    val subsCurrentlyOff = subtitleTracks.none(MovieTrack::selected)
+                    val embeddedSubtitleTracks = remember(subtitleTracks, selectedSubtitle) {
+                        subtitleTracks.filter { track ->
+                            selectedSubtitle == null || track.group.getTrackFormat(track.index).id != selectedSubtitle.url
+                        }
+                    }
+                    val subsCurrentlyOff = subtitleTracks.none(MovieTrack::selected) && selectedSubtitle == null
 
                     LazyColumn(
                         modifier = Modifier
@@ -180,8 +185,8 @@ internal fun MoviePlaybackSettingsSheet(
                                     style = MaterialTheme.typography.titleSmall,
                                 )
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
                                         val sel = abs(options.speed - spd) < 0.03f
                                         Surface(
                                             onClick = { onOptions(options.copy(speed = spd)) },
@@ -195,9 +200,11 @@ internal fun MoviePlaybackSettingsSheet(
                                             Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                                 Text(
                                                     text = "${spd.toString().removeSuffix(".0")}×",
-                                                    fontSize = 12.sp,
+                                                    fontSize = 11.sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                 )
                                             }
                                         }
@@ -353,10 +360,10 @@ internal fun MoviePlaybackSettingsSheet(
                                     },
                                 )
 
-                                subtitleTracks.forEach { track ->
+                                embeddedSubtitleTracks.forEach { track ->
                                     SheetTrackRow(
                                         label = track.label,
-                                        selected = !subsCurrentlyOff && track.selected,
+                                        selected = !subsCurrentlyOff && selectedSubtitle == null && track.selected,
                                         onClick = {
                                             onSelectTrack(C.TRACK_TYPE_TEXT, track)
                                             onDismiss()
@@ -469,7 +476,11 @@ private fun LazyListScope.movieSourceItems(
         }
     }
 
-    itemsIndexed(sources.orEmpty()) { index, source ->
+    val uniqueSources = sources.orEmpty().distinctBy { Triple(it.url, it.infoHash, it.fileIdx) }
+    itemsIndexed(
+        items = uniqueSources,
+        key = { index, source -> "movie_src_${index}_${source.url ?: "${source.infoHash}:${source.fileIdx}"}" },
+    ) { index, source ->
         val qual = source.movieQuality()
         val label = if (qual != null) "Source ${index + 1} • $qual" else "Source ${index + 1}"
         SheetSourceRow(
@@ -591,7 +602,7 @@ private fun SheetToggleRow(
             }
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = null,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = NetflixRed,

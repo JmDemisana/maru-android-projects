@@ -12,9 +12,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,23 +29,26 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -54,6 +58,16 @@ import kotlin.math.roundToInt
 internal val CinemaRed = NetflixRed
 
 private data class GestureHudState(val isBrightness: Boolean, val fraction: Float)
+
+internal data class MovieSlowBufferUi(
+    val visible: Boolean = false,
+    val reasonLabel: String = "",
+    val speedLabel: String? = null,
+    val isDownloading: Boolean = false,
+    val downloadPercent: Int? = null,
+    val downloadStatusText: String? = null,
+    val isOfflineReady: Boolean = false,
+)
 
 @Composable
 internal fun MoviePlayerChrome(
@@ -75,9 +89,18 @@ internal fun MoviePlayerChrome(
     swipeGestures: Boolean,
     skipSegment: MovieSegment?,
     nextCountdown: Int?,
+    isTv: Boolean = false,
+    slowBufferUi: MovieSlowBufferUi = MovieSlowBufferUi(),
+    onDownloadInstead: (() -> Unit)? = null,
+    onPlayOffline: (() -> Unit)? = null,
+    onDismissSlowBuffer: (() -> Unit)? = null,
+    onFastSpeedHold: ((Boolean) -> Unit)? = null,
+    onPinchFitMode: ((MovieVideoFit) -> Unit)? = null,
     onScrubChange: (Boolean) -> Unit,
     onCancelNext: () -> Unit,
     onSkipSegment: (MovieSegment) -> Unit,
+    onSkip85: () -> Unit,
+    onOpenClipStudio: (() -> Unit)? = null,
     onToggleControls: () -> Unit,
     onBack: () -> Unit,
     onSettings: () -> Unit,
@@ -100,34 +123,65 @@ internal fun MoviePlayerChrome(
     multiEpisodeCoverage: MultiEpisodeCoverage? = null,
     setNumber: Int? = null,
     nextEpisodeLabel: String? = null,
-    tools: @Composable (Boolean) -> Unit,
 ) {
     val state by rememberUpdatedState(ui)
     val toggleControls by rememberUpdatedState(onToggleControls)
+    val togglePlayback by rememberUpdatedState(onTogglePlayback)
     val seek by rememberUpdatedState(onSeek)
     val brightness by rememberUpdatedState(readBrightness)
     val volume by rememberUpdatedState(readVolume)
     val applyBrightness by rememberUpdatedState(setBrightness)
     val applyVolume by rememberUpdatedState(setVolume)
+    val fastSpeedHold by rememberUpdatedState(onFastSpeedHold)
+    val pinchFit by rememberUpdatedState(onPinchFitMode)
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val sysGestures = WindowInsets.systemGestures
+    val edgeTopPx = maxOf(with(density) { 28.dp.toPx() }, sysGestures.getTop(density).toFloat())
+    val edgeBottomPx = maxOf(with(density) { 28.dp.toPx() }, sysGestures.getBottom(density).toFloat())
+    val edgeStartPx = maxOf(with(density) { 26.dp.toPx() }, sysGestures.getLeft(density, layoutDirection).toFloat())
+    val edgeEndPx = maxOf(with(density) { 26.dp.toPx() }, sysGestures.getRight(density, layoutDirection).toFloat())
 
     var gestureHud by remember { mutableStateOf<GestureHudState?>(null) }
-    var doubleTapDeltaSec by remember { mutableIntStateOf(0) }
     var hudPulse by remember { mutableIntStateOf(0) }
-    var doubleTapPulse by remember { mutableIntStateOf(0) }
-    var sawVideo by remember(title.imdbId, episode?.id) { mutableStateOf(false) }
 
-    LaunchedEffect(ui.ready, ui.position) {
-        if (ui.ready && ui.position > 0) sawVideo = true
-    }
+    // Separate side + visibility + accumulated seconds so badge NEVER teleports or shows "0s" while fading out!
+    var doubleTapAccumSec by remember { mutableIntStateOf(10) }
+    var doubleTapLeftSide by remember { mutableStateOf(false) }
+    var doubleTapVisible by remember { mutableStateOf(false) }
+    var doubleTapPulse by remember { mutableIntStateOf(0) }
+
+    // Long-press 2x speed hold state
+    var isHolding2x by remember { mutableStateOf(false) }
+
+    // Fullscreen horizontal drag-to-scrub state
+    var dragScrubDeltaMs by remember { mutableLongStateOf(0L) }
+    var dragScrubTargetMs by remember { mutableLongStateOf(-1L) }
+
+    // Pinch-to-zoom pill feedback
+    var zoomLabel by remember { mutableStateOf<String?>(null) }
+    var zoomPulse by remember { mutableIntStateOf(0) }
+
     LaunchedEffect(hudPulse) {
         if (gestureHud == null) return@LaunchedEffect
         delay(900)
         gestureHud = null
     }
     LaunchedEffect(doubleTapPulse) {
-        if (doubleTapDeltaSec == 0) return@LaunchedEffect
-        delay(800)
-        doubleTapDeltaSec = 0
+        if (!doubleTapVisible) return@LaunchedEffect
+        delay(780)
+        doubleTapVisible = false
+    }
+    LaunchedEffect(zoomPulse) {
+        if (zoomLabel == null) return@LaunchedEffect
+        delay(900)
+        zoomLabel = null
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isHolding2x) fastSpeedHold?.invoke(false)
+        }
     }
 
     val isStatusOverlay = !hideChrome && (loading != null || problem != null)
@@ -146,7 +200,7 @@ internal fun MoviePlayerChrome(
     }
 
     Box(Modifier.fillMaxSize()) {
-        // Touch & Vertical Gesture Surface (absorbs taps in locked mode too so nothing ever leaks beneath!)
+        // Touch, Double-Tap, Long-Press 2x, Edge-Safe Brightness/Volume, Horizontal Scrub & Pinch-to-Zoom Surface
         if (!hideChrome && !isStatusOverlay) {
             Box(
                 modifier = Modifier
@@ -154,60 +208,191 @@ internal fun MoviePlayerChrome(
                     .pointerInput(locked, compact) {
                         detectTapGestures(
                             onTap = {
-                                if (compact) onTogglePlayback() else toggleControls()
+                                if (compact) togglePlayback() else toggleControls()
                             },
                             onDoubleTap = { touch ->
                                 if (!locked && state.seekable) {
-                                    val forward = touch.x >= size.width / 2f
-                                    seek(state.position + if (forward) 10_000L else -10_000L)
-                                    doubleTapDeltaSec = if (forward) 10 else -10
+                                    val isLeft = touch.x < size.width / 2f
+                                    val deltaMs = if (isLeft) -10_000L else 10_000L
+                                    seek(state.position + deltaMs)
+                                    val sameSide = doubleTapVisible && doubleTapLeftSide == isLeft
+                                    doubleTapLeftSide = isLeft
+                                    doubleTapAccumSec = if (sameSide) (doubleTapAccumSec + 10).coerceAtMost(90) else 10
+                                    doubleTapVisible = true
                                     doubleTapPulse++
+                                }
+                            },
+                            onLongPress = {
+                                if (!locked && state.ready && fastSpeedHold != null) {
+                                    isHolding2x = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    fastSpeedHold?.invoke(true)
+                                }
+                            },
+                            onPress = {
+                                try {
+                                    awaitRelease()
+                                } finally {
+                                    if (isHolding2x) {
+                                        isHolding2x = false
+                                        fastSpeedHold?.invoke(false)
+                                    }
                                 }
                             },
                         )
                     }
                     .then(
                         if (!compact) {
-                            Modifier.pointerInput(swipeGestures, locked) {
-                                if (!swipeGestures || locked) return@pointerInput
-                                var left = false
-                                var level = 0f
-                                detectVerticalDragGestures(
-                                    onDragStart = { start ->
-                                        left = start.x < size.width / 2f
-                                        level = if (left) brightness() else volume()
-                                    },
-                                    onVerticalDrag = { change, dy ->
-                                        change.consume()
-                                        level = (level - dy / (size.height.coerceAtLeast(1) * 0.72f)).coerceIn(0f, 1f)
-                                        if (left) applyBrightness(level) else applyVolume(level)
-                                        gestureHud = GestureHudState(isBrightness = left, fraction = level)
-                                        hudPulse++
-                                    },
-                                )
-                            }
+                            Modifier
+                                .pointerInput(swipeGestures, locked, edgeTopPx, edgeBottomPx, edgeStartPx, edgeEndPx) {
+                                    if (!swipeGestures || locked) return@pointerInput
+                                    var left = false
+                                    var level = 0f
+                                    var validStart = false
+                                    var lastVolumeBucket = -1
+                                    detectVerticalDragGestures(
+                                        onDragStart = { start ->
+                                            validStart = start.y > edgeTopPx &&
+                                                start.y < size.height - edgeBottomPx &&
+                                                start.x > edgeStartPx &&
+                                                start.x < size.width - edgeEndPx
+                                            if (validStart) {
+                                                left = start.x < size.width / 2f
+                                                level = if (left) brightness() else volume()
+                                                lastVolumeBucket = (level * 100f).roundToInt()
+                                            }
+                                        },
+                                        onVerticalDrag = { change, dy ->
+                                            if (!validStart) return@detectVerticalDragGestures
+                                            change.consume()
+                                            level = (level - dy / (size.height.coerceAtLeast(1) * 0.72f)).coerceIn(0f, 1f)
+                                            if (left) {
+                                                applyBrightness(level)
+                                            } else {
+                                                val bucket = (level * 40f).roundToInt()
+                                                if (bucket != lastVolumeBucket) {
+                                                    lastVolumeBucket = bucket
+                                                    applyVolume(level)
+                                                }
+                                            }
+                                            gestureHud = GestureHudState(isBrightness = left, fraction = level)
+                                            hudPulse++
+                                        },
+                                        onDragEnd = { validStart = false },
+                                        onDragCancel = { validStart = false },
+                                    )
+                                }
+                                .pointerInput(locked, edgeTopPx, edgeBottomPx, edgeStartPx, edgeEndPx) {
+                                    if (locked) return@pointerInput
+                                    var validScrub = false
+                                    var startPosMs = 0L
+                                    var totalDx = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { start ->
+                                            validScrub = state.seekable && state.duration > 0L &&
+                                                start.y > edgeTopPx + with(density) { 48.dp.toPx() } &&
+                                                start.y < size.height - edgeBottomPx - with(density) { 78.dp.toPx() } &&
+                                                start.x > edgeStartPx &&
+                                                start.x < size.width - edgeEndPx
+                                            if (validScrub) {
+                                                startPosMs = state.position
+                                                totalDx = 0f
+                                                dragScrubDeltaMs = 0L
+                                                dragScrubTargetMs = startPosMs
+                                                onScrubChange(true)
+                                            }
+                                        },
+                                        onHorizontalDrag = { change, dx ->
+                                            if (!validScrub) return@detectHorizontalDragGestures
+                                            change.consume()
+                                            totalDx += dx
+                                            val widthPx = size.width.coerceAtLeast(1).toFloat()
+                                            // Full screen width drag = 90 seconds of precision scrubbing
+                                            val deltaMs = ((totalDx / widthPx) * 90_000f).toLong()
+                                            val target = (startPosMs + deltaMs).coerceIn(0L, state.duration)
+                                            dragScrubDeltaMs = target - startPosMs
+                                            dragScrubTargetMs = target
+                                        },
+                                        onDragEnd = {
+                                            if (validScrub && dragScrubTargetMs >= 0L) {
+                                                seek(dragScrubTargetMs)
+                                            }
+                                            validScrub = false
+                                            dragScrubTargetMs = -1L
+                                            dragScrubDeltaMs = 0L
+                                            onScrubChange(false)
+                                        },
+                                        onDragCancel = {
+                                            validScrub = false
+                                            dragScrubTargetMs = -1L
+                                            dragScrubDeltaMs = 0L
+                                            onScrubChange(false)
+                                        },
+                                    )
+                                }
+                                .pointerInput(locked, pinchFit != null) {
+                                    if (locked || pinchFit == null) return@pointerInput
+                                    awaitEachGesture {
+                                        var cumulativeZoom = 1f
+                                        var triggered = false
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount >= 2) {
+                                                val z = event.calculateZoom()
+                                                if (z != 1f) {
+                                                    cumulativeZoom *= z
+                                                    event.changes.forEach { it.consume() }
+                                                    if (!triggered && cumulativeZoom >= 1.15f) {
+                                                        triggered = true
+                                                        pinchFit?.invoke(MovieVideoFit.CROP)
+                                                        zoomLabel = "Zoomed to Fill"
+                                                        zoomPulse++
+                                                    } else if (!triggered && cumulativeZoom <= 0.86f) {
+                                                        triggered = true
+                                                        pinchFit?.invoke(MovieVideoFit.FIT)
+                                                        zoomLabel = "Original Fit"
+                                                        zoomPulse++
+                                                    }
+                                                }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                    }
+                                }
                         } else Modifier
                     ),
             )
         }
 
-        if (showButtons) {
+        // Smooth Animated Fullscreen Scrim Gradient
+        AnimatedVisibility(
+            visible = showButtons,
+            enter = fadeIn(tween(190)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.76f),
+                            0f to Color.Black.copy(alpha = 0.78f),
                             0.30f to Color.Transparent,
-                            0.68f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.84f),
+                            0.66f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.86f),
                         ),
                     ),
             )
         }
 
-        // Clean Pitch-Black Loading / Problem Layout (blocks all touches from leaking to screens beneath!)
-        if (isStatusOverlay) {
+        // Clean Animated Loading / Error Overlay (blocks all touches from leaking beneath!)
+        AnimatedVisibility(
+            visible = isStatusOverlay,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -267,25 +452,26 @@ internal fun MoviePlayerChrome(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
+                        .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (loading != null) {
                             CircularProgressIndicator(
                                 color = NetflixRed,
                                 strokeWidth = 3.dp,
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(if (compact) 30.dp else 36.dp),
                             )
-                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = loading,
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleSmall,
                                 textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (loadingProgressPercent > 0) {
                                 val animProgress by animateFloatAsState(
@@ -298,65 +484,159 @@ internal fun MoviePlayerChrome(
                                     modifier = Modifier
                                         .widthIn(max = 220.dp)
                                         .fillMaxWidth()
-                                        .height(4.dp),
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp)),
                                     color = NetflixRed,
                                     trackColor = NetflixBorder,
                                 )
+                            }
+                            // Inline slow-buffer actions on loading overlay
+                            if (slowBufferUi.visible) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                ) {
+                                    if (!isTv && onDownloadInstead != null) {
+                                        if (slowBufferUi.isOfflineReady && onPlayOffline != null) {
+                                            Button(
+                                                onClick = onPlayOffline,
+                                                colors = ButtonDefaults.buttonColors(containerColor = NetflixMatchGreen, contentColor = Color.Black),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                Text("Play Offline Copy", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                            }
+                                        } else {
+                                            Button(
+                                                enabled = !slowBufferUi.isDownloading,
+                                                onClick = onDownloadInstead,
+                                                colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = if (slowBufferUi.isDownloading) {
+                                                        slowBufferUi.downloadPercent?.let { "Downloading $it%" } ?: "Queued…"
+                                                    } else {
+                                                        "Download Instead"
+                                                    },
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = onSources,
+                                        border = BorderStroke(1.dp, NetflixBorder),
+                                        shape = RoundedCornerShape(6.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text("Switch Source", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
                             }
                         } else {
                             Icon(
                                 Icons.Default.ErrorOutline,
                                 contentDescription = null,
                                 tint = NetflixRed,
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(if (compact) 30.dp else 36.dp),
                             )
                             Text(
                                 text = problem.orEmpty(),
                                 color = Color.White,
                                 textAlign = TextAlign.Center,
                                 style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Button(
-                                onClick = onRetry,
-                                modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = NetflixRed,
-                                    contentColor = Color.White,
-                                ),
-                                shape = RoundedCornerShape(6.dp),
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 4.dp),
                             ) {
-                                Text(retryLabel, fontWeight = FontWeight.ExtraBold)
+                                Button(
+                                    onClick = onRetry,
+                                    modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
+                                    shape = RoundedCornerShape(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                                ) {
+                                    Text(retryLabel, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                                }
+                                if (!isTv && onDownloadInstead != null && !slowBufferUi.isOfflineReady) {
+                                    OutlinedButton(
+                                        enabled = !slowBufferUi.isDownloading,
+                                        onClick = onDownloadInstead,
+                                        border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.7f)),
+                                        shape = RoundedCornerShape(6.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                    ) {
+                                        Text(
+                                            text = if (slowBufferUi.isDownloading) {
+                                                slowBufferUi.downloadPercent?.let { "Downloading $it%" } ?: "Queued…"
+                                            } else {
+                                                "Download Instead"
+                                            },
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                }
+                                if (slowBufferUi.isOfflineReady && onPlayOffline != null) {
+                                    Button(
+                                        onClick = onPlayOffline,
+                                        colors = ButtonDefaults.buttonColors(containerColor = NetflixMatchGreen, contentColor = Color.Black),
+                                        shape = RoundedCornerShape(6.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                    ) {
+                                        Text("Play Offline Copy", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onSources,
+                                    border = BorderStroke(1.dp, NetflixBorder),
+                                    shape = RoundedCornerShape(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                ) {
+                                    Text("Sources", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
                 }
             }
-        } else {
-            // Top Player Header (when video is ready)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .then(
-                        if (compact) Modifier
-                        else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    )
-                    .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (compact) 2.dp else 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        }
+
+        if (!isStatusOverlay) {
+            // Animated Fullscreen Top Player Header
+            AnimatedVisibility(
+                visible = showButtons,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 3 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 3 },
+                modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                if (showButtons) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier
-                            .then(if (compact) Modifier.size(38.dp) else Modifier)
-                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
                     ) {
                         Icon(
-                            imageVector = if (compact) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = if (compact) "Minimize player" else "Back",
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
                             tint = Color.White,
-                            modifier = Modifier.size(if (compact) 26.dp else 22.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                     Column(
@@ -381,13 +661,14 @@ internal fun MoviePlayerChrome(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-
-                tools(showButtons && ui.ready)
-
-                if (showButtons) {
+                    if (!isTv && onOpenClipStudio != null && ui.ready && ui.duration > 0L) {
+                        IconButton(
+                            onClick = onOpenClipStudio,
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        ) {
+                            Icon(Icons.Default.ContentCut, contentDescription = "Clip Studio", tint = Color.White)
+                        }
+                    }
                     if (onPip != null) {
                         IconButton(
                             onClick = onPip,
@@ -423,10 +704,13 @@ internal fun MoviePlayerChrome(
                         if (compact) Modifier
                         else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
                     )
-                    .padding(top = if (showButtons) (if (compact) 42.dp else 60.dp) else (if (compact) 10.dp else 18.dp), start = if (compact) 10.dp else 16.dp),
+                    .padding(
+                        top = if (showButtons) 60.dp else (if (compact) 10.dp else 18.dp),
+                        start = if (compact) 10.dp else 16.dp,
+                    ),
             )
 
-            // Screen Lock Shield Button (auto-hides with controls so video stays unobstructed, tap anywhere to reveal!)
+            // Screen Lock Shield Button
             AnimatedVisibility(
                 visible = !hideChrome && locked && controls && onLock != null,
                 enter = fadeIn(tween(150)) + scaleIn(tween(150)),
@@ -453,54 +737,113 @@ internal fun MoviePlayerChrome(
                 }
             }
 
-            // Subtle Mid-Playback Rebuffering Indicator (never covers seekbar or flashes black loading screen!)
-            if (!hideChrome && rebuffering && !showButtons && nextCountdown == null) {
+            // Mid-Playback Rebuffering Indicator (visible even when controls are open; stays clear of center Play button!)
+            AnimatedVisibility(
+                visible = !hideChrome && rebuffering && !showButtons && nextCountdown == null,
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(140)),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
                 CircularProgressIndicator(
                     color = NetflixRed,
                     strokeWidth = 3.dp,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(34.dp),
+                    modifier = Modifier.size(34.dp),
                 )
             }
 
-            if (showButtons && nextCountdown == null) {
+            // Animated Center Transport Row (Fullscreen)
+            AnimatedVisibility(
+                visible = showButtons && nextCountdown == null,
+                enter = fadeIn(tween(160)) + scaleIn(tween(180), initialScale = 0.94f),
+                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
                 Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(if (compact) 14.dp else 28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (onPreviousEpisode != null) {
-                        MovieTransportButton(Icons.Default.SkipPrevious, "Previous episode", onPreviousEpisode, compact = compact)
+                        MovieTransportButton(Icons.Default.SkipPrevious, "Previous episode", onPreviousEpisode)
                     }
-                    MovieTransportButton(Icons.Default.Replay10, "Back 10 seconds", { onSeek(ui.position - 10_000L) }, enabled = ui.seekable, compact = compact)
+                    MovieTransportButton(
+                        Icons.Default.Replay10,
+                        "Back 10 seconds",
+                        { onSeek(ui.position - 10_000L) },
+                        enabled = ui.seekable,
+                    )
                     MovieTransportButton(
                         icon = if (ui.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         label = if (ui.playing) "Pause" else "Play",
                         onClick = onTogglePlayback,
                         primary = true,
-                        compact = compact,
+                        isBuffering = rebuffering,
                     )
-                    MovieTransportButton(Icons.Default.Forward10, "Forward 10 seconds", { onSeek(ui.position + 10_000L) }, enabled = ui.seekable, compact = compact)
+                    MovieTransportButton(
+                        Icons.Default.Forward10,
+                        "Forward 10 seconds",
+                        { onSeek(ui.position + 10_000L) },
+                        enabled = ui.seekable,
+                    )
                     if (onNextEpisode != null) {
-                        MovieTransportButton(Icons.Default.SkipNext, "Next episode", onNextEpisode, compact = compact)
+                        MovieTransportButton(Icons.Default.SkipNext, "Next episode", onNextEpisode)
                     }
                 }
             }
         }
 
-        // Custom 60fps Canvas Seekbar & Bottom Bar (identical engine to Nanami Anime!)
-        if (!isStatusOverlay && showButtons && ui.duration > 0L && ui.ready) {
+        // Animated Fullscreen Bottom Timeline + Strictly Controls-Bound +85s Skip Pill
+        AnimatedVisibility(
+            visible = !isStatusOverlay && showButtons && ui.duration > 0L && ui.ready,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 3 },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .then(
-                        if (compact) Modifier
-                        else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    )
-                    .padding(bottom = if (compact) 2.dp else 4.dp),
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .padding(bottom = 4.dp),
             ) {
+                // High-contrast +85s skip pill strictly bound to fullscreen media controls (disappears when controls hide!)
+                if (ui.seekable && nextCountdown == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            onClick = onSkip85,
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xD815151C),
+                            border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.85f)),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FastForward,
+                                    contentDescription = null,
+                                    tint = NetflixRed,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "+85s",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 MoviePlayerTimeline(
                     positionMs = ui.position,
                     bufferedMs = ui.buffered,
@@ -511,98 +854,144 @@ internal fun MoviePlayerChrome(
                     onScrub = onScrubChange,
                     onSeek = onSeek,
                     onOpenSources = onSources,
-                    compact = compact,
+                    compact = false,
                     isFullscreen = isFullscreen,
                     onToggleFullscreen = onToggleFullscreen,
                 )
             }
-        } else if (!compact && !isStatusOverlay && !hideChrome && persistentProgress && ui.duration > 0L) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(Color(0x28FFFFFF)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth((ui.position.toFloat() / ui.duration).coerceIn(0f, 1f))
-                        .fillMaxHeight()
-                        .background(NetflixRed),
-                )
-            }
         }
 
-        // Netflix Skip Intro / Recap / Credits Button (Fullscreen landscape only; Portrait shows cleanly below video!)
-        if (!compact && !hideChrome && !locked && skipSegment != null && loading == null && problem == null) {
-            Surface(
-                onClick = { onSkipSegment(skipSegment) },
-                shape = RoundedCornerShape(4.dp),
-                color = Color(0xF2FFFFFF),
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.End))
-                    .padding(end = 18.dp, bottom = if (showButtons) 88.dp else 22.dp)
-                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
-                    Text(
-                        text = skipSegment.type.action.uppercase(Locale.ROOT),
-                        color = Color.Black,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.5.sp,
-                        letterSpacing = 0.5.sp,
-                    )
-                }
-            }
+        // 3-Layer Zero-Recomposition Persistent Bottom Progress Bar (Track + Buffered + Played)
+        AnimatedVisibility(
+            visible = !compact && !isStatusOverlay && !hideChrome && persistentProgress && !showButtons && ui.duration > 0L,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            MoviePersistentMiniProgressBar(
+                positionMs = ui.position,
+                bufferedMs = ui.buffered,
+                durationMs = ui.duration,
+            )
         }
 
-        // Up Next Episode Countdown Card (Fullscreen landscape only; Portrait shows cleanly below video!)
-        if (!compact && !hideChrome && nextCountdown != null && onNextEpisode != null) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.End))
-                    .padding(end = 18.dp, bottom = if (showButtons) 88.dp else 24.dp),
-                color = Color(0xF2121217),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, NetflixRed),
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+        // Fullscreen Non-Blocking Slow-Buffering "Download Instead" Banner
+        AnimatedVisibility(
+            visible = !compact && !hideChrome && !locked && !isStatusOverlay && slowBufferUi.visible && nextCountdown == null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = if (showButtons) 128.dp else 18.dp,
+                ),
+        ) {
+            MovieSlowBufferBanner(
+                ui = slowBufferUi,
+                showDownloadAction = !isTv && onDownloadInstead != null,
+                onDownloadInstead = { onDownloadInstead?.invoke() },
+                onPlayOffline = { onPlayOffline?.invoke() },
+                onSwitchSource = onSources,
+                onDismiss = { onDismissSlowBuffer?.invoke() },
+            )
+        }
+
+        // Animated Netflix Skip Intro / Recap / Credits Button (Fullscreen; never overlaps Up Next!)
+        AnimatedVisibility(
+            visible = !compact && !hideChrome && !locked && skipSegment != null && nextCountdown == null && loading == null && problem == null,
+            enter = fadeIn(tween(180)) + slideInHorizontally(tween(200)) { it / 3 },
+            exit = fadeOut(tween(150)) + slideOutHorizontally(tween(150)) { it / 3 },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.End))
+                .padding(end = 18.dp, bottom = if (showButtons) 132.dp else 22.dp),
+        ) {
+            val seg = skipSegment
+            if (seg != null) {
+                Surface(
+                    onClick = { onSkipSegment(seg) },
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color(0xF2FFFFFF),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                 ) {
-                    Column {
-                        Text(nextEpisodeLabel ?: "Next Episode", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
-                        Text("Starting in ${nextCountdown}s", color = NetflixTextMuted, style = MaterialTheme.typography.labelSmall)
-                    }
-                    Button(
-                        onClick = onNextEpisode,
-                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = NetflixWhite, contentColor = Color.Black),
-                        shape = RoundedCornerShape(4.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("Play Now", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                    }
-                    IconButton(
-                        onClick = onCancelNext,
-                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Cancel autoplay", tint = Color.White)
+                        Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = seg.type.action.uppercase(Locale.ROOT),
+                            color = Color.Black,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.5.sp,
+                            letterSpacing = 0.5.sp,
+                        )
                     }
                 }
             }
         }
 
-        // Brightness / Volume Top Pill HUD
+        // Animated Up Next Episode Countdown Card (Fullscreen)
+        AnimatedVisibility(
+            visible = !compact && !hideChrome && nextCountdown != null && onNextEpisode != null,
+            enter = fadeIn(tween(200)) + slideInHorizontally(tween(220)) { it / 3 },
+            exit = fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { it / 3 },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.End))
+                .padding(end = 18.dp, bottom = if (showButtons) 94.dp else 24.dp),
+        ) {
+            val countdown = nextCountdown
+            if (countdown != null && onNextEpisode != null) {
+                Surface(
+                    color = Color(0xF2121217),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, NetflixRed),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = nextEpisodeLabel ?: "Next Episode",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("Starting in ${countdown}s", color = NetflixTextMuted, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Button(
+                            onClick = onNextEpisode,
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = NetflixWhite, contentColor = Color.Black),
+                            shape = RoundedCornerShape(4.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Play Now", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        }
+                        IconButton(
+                            onClick = onCancelNext,
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancel autoplay", tint = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Brightness / Volume Top Pill HUD (positioned cleanly below header!)
         MovieGestureHud(
             isBrightness = gestureHud?.isBrightness ?: true,
             fraction = gestureHud?.fraction ?: 0.5f,
@@ -610,16 +999,221 @@ internal fun MoviePlayerChrome(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                .padding(top = 56.dp),
+                .padding(top = 64.dp),
         )
 
-        // Double-Tap +/-10s Badge
+        // Long-Press 2x Speed Pill
+        AnimatedVisibility(
+            visible = !hideChrome && !locked && isHolding2x,
+            enter = fadeIn(tween(110)) + scaleIn(tween(120), initialScale = 0.9f),
+            exit = fadeOut(tween(130)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (compact) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)))
+                .padding(top = if (compact) 12.dp else 20.dp),
+        ) {
+            Surface(
+                color = Color(0xE8121218),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, NetflixRed),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Default.FastForward, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
+                    Text("2× Speed", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                }
+            }
+        }
+
+        // Fullscreen Horizontal Scrub Live HUD
+        AnimatedVisibility(
+            visible = !hideChrome && !locked && dragScrubTargetMs >= 0L,
+            enter = fadeIn(tween(100)) + scaleIn(tween(100), initialScale = 0.92f),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            val deltaSec = (dragScrubDeltaMs / 1000L).toInt()
+            val sign = if (deltaSec >= 0) "+" else ""
+            Surface(
+                color = Color(0xEC101016),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, NetflixRed),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "$sign${deltaSec}s",
+                        color = NetflixRed,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 16.sp,
+                    )
+                    Text(
+                        text = "${movieTime(dragScrubTargetMs.coerceAtLeast(0L))} / ${movieTime(ui.duration)}",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            }
+        }
+
+        // Pinch-to-Zoom Fit/Crop Pill
+        AnimatedVisibility(
+            visible = !hideChrome && !locked && zoomLabel != null,
+            enter = fadeIn(tween(120)) + scaleIn(tween(120), initialScale = 0.92f),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                .padding(top = 64.dp),
+        ) {
+            Surface(
+                color = Color(0xE8121218),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, NetflixBorder),
+            ) {
+                Text(
+                    text = zoomLabel.orEmpty(),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
+        }
+
+        // Accumulating Double-Tap +/-10s/20s/30s Badge (stable side + no "0s" flash!)
         MovieDoubleTapBadge(
-            deltaSeconds = doubleTapDeltaSec,
-            visible = !hideChrome && !locked && doubleTapDeltaSec != 0,
-            modifier = Modifier.align(if (doubleTapDeltaSec >= 0) Alignment.CenterEnd else Alignment.CenterStart)
-                .padding(horizontal = 44.dp),
+            seconds = doubleTapAccumSec,
+            isLeftSide = doubleTapLeftSide,
+            visible = !hideChrome && !locked && doubleTapVisible,
+            modifier = Modifier
+                .align(if (doubleTapLeftSide) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = if (compact) 26.dp else 48.dp),
         )
+    }
+}
+
+@Composable
+internal fun MovieSlowBufferBanner(
+    ui: MovieSlowBufferUi,
+    showDownloadAction: Boolean,
+    onDownloadInstead: () -> Unit,
+    onPlayOffline: () -> Unit,
+    onSwitchSource: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xEE13131A),
+        border = BorderStroke(1.dp, if (ui.isOfflineReady) NetflixMatchGreen else NetflixRed.copy(alpha = 0.8f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (ui.isOfflineReady) Icons.Default.DownloadDone else Icons.Default.Speed,
+                contentDescription = null,
+                tint = if (ui.isOfflineReady) NetflixMatchGreen else NetflixRed,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = when {
+                        ui.isOfflineReady -> "Offline copy ready!"
+                        ui.isDownloading -> ui.downloadStatusText ?: ui.downloadPercent?.let { "Downloading offline copy ($it%)…" } ?: "Downloading offline copy…"
+                        ui.speedLabel != null -> "Buffering slowly (${ui.speedLabel})"
+                        else -> ui.reasonLabel.ifBlank { "Stream buffering slowly" }
+                    },
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!ui.isOfflineReady && !ui.isDownloading) {
+                    Text(
+                        text = if (showDownloadAction) "Download for smooth offline playback or try another source." else "Try switching to another video source.",
+                        color = NetflixTextMuted,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (ui.isOfflineReady) {
+                Button(
+                    onClick = onPlayOffline,
+                    colors = ButtonDefaults.buttonColors(containerColor = NetflixMatchGreen, contentColor = Color.Black),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text("Play Offline", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                }
+            } else {
+                if (showDownloadAction && !ui.isDownloading) {
+                    Button(
+                        onClick = onDownloadInstead,
+                        colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text("Download", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onSwitchSource,
+                    border = BorderStroke(1.dp, NetflixBorder),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text("Sources", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = NetflixTextMuted, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoviePersistentMiniProgressBar(
+    positionMs: Long,
+    bufferedMs: Long,
+    durationMs: Long,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.5.dp),
+    ) {
+        val played = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        val buffered = if (durationMs > 0L) (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        drawRect(color = Color(0x30FFFFFF), size = size)
+        if (buffered > 0f) {
+            drawRect(color = Color(0x70FFFFFF), size = Size(size.width * buffered, size.height))
+        }
+        if (played > 0f) {
+            drawRect(color = NetflixRed, size = Size(size.width * played, size.height))
+        }
     }
 }
 
@@ -631,6 +1225,7 @@ internal fun MovieTransportButton(
     enabled: Boolean = true,
     primary: Boolean = false,
     compact: Boolean = false,
+    isBuffering: Boolean = false,
 ) {
     val buttonSize = when {
         primary && compact -> 48.dp
@@ -647,21 +1242,29 @@ internal fun MovieTransportButton(
                 color = if (primary) NetflixRed else Color(0x8A0D0E12),
                 shape = CircleShape,
             )
-            .pressableClick(enabled = enabled, pressedScale = 0.90f, onClick = onClick),
+            .pressableClick(enabled = enabled, pressedScale = 0.90f, applyFocusHighlight = false, onClick = onClick),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (enabled) Color.White else Color(0x55FFFFFF),
-            modifier = Modifier.size(
-                when {
-                    primary && compact -> 26.dp
-                    primary -> 34.dp
-                    compact -> 20.dp
-                    else -> 24.dp
-                },
-            ),
-        )
+        if (primary && isBuffering) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = if (compact) 2.5.dp else 3.dp,
+                modifier = Modifier.size(if (compact) 24.dp else 30.dp),
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (enabled) Color.White else Color(0x55FFFFFF),
+                modifier = Modifier.size(
+                    when {
+                        primary && compact -> 26.dp
+                        primary -> 34.dp
+                        compact -> 20.dp
+                        else -> 24.dp
+                    },
+                ),
+            )
+        }
     }
 }
 
@@ -685,7 +1288,9 @@ internal fun MoviePlayerTimeline(
     var settledTargetMs by remember { mutableLongStateOf(-1L) }
     var showRemaining by remember { mutableStateOf(false) }
     var barWidthPx by remember { mutableIntStateOf(0) }
+    var bubbleWidthPx by remember { mutableIntStateOf(0) }
 
+    val haptic = LocalHapticFeedback.current
     val latestEnd by rememberUpdatedState(durationMs)
     val latestOnScrub by rememberUpdatedState(onScrub)
     val latestOnSeek by rememberUpdatedState(onSeek)
@@ -744,18 +1349,20 @@ internal fun MoviePlayerTimeline(
             .padding(horizontal = if (compact) 8.dp else 16.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            androidx.compose.animation.AnimatedVisibility(
+            AnimatedVisibility(
                 visible = isScrubbingNow && durationMs > 0L && barWidthPx > 0,
                 enter = fadeIn(tween(110)) + scaleIn(tween(110), initialScale = 0.88f),
                 exit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.88f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
+                    .onSizeChanged { bubbleWidthPx = it.width }
                     .offset {
                         val usable = (barWidthPx - horizontalInsetPx * 2f).coerceAtLeast(1f)
                         val thumbX = horizontalInsetPx + usable * activeFraction
-                        val bubbleHalfPx = with(density) { 34.dp.toPx() }
+                        val bubbleHalfPx = if (bubbleWidthPx > 0) bubbleWidthPx / 2f else with(density) { 36.dp.toPx() }
                         val clampedX = thumbX.coerceIn(bubbleHalfPx, (barWidthPx - bubbleHalfPx).coerceAtLeast(bubbleHalfPx))
-                        IntOffset((clampedX - bubbleHalfPx).roundToInt(), with(density) { (-26).dp.roundToPx() })
+                        val yOffsetPx = if (compact) with(density) { (-4).dp.roundToPx() } else with(density) { (-26).dp.roundToPx() }
+                        IntOffset((clampedX - bubbleHalfPx).roundToInt(), yOffsetPx)
                     },
             ) {
                 Surface(
@@ -768,7 +1375,7 @@ internal fun MoviePlayerTimeline(
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -776,7 +1383,8 @@ internal fun MoviePlayerTimeline(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
+                    .padding(top = if (compact) 16.dp else 0.dp)
+                    .height(34.dp)
                     .onSizeChanged { barWidthPx = it.width }
                     .pointerInput(isSeekable) {
                         if (!isSeekable) return@pointerInput
@@ -790,18 +1398,27 @@ internal fun MoviePlayerTimeline(
                                 return ((x - horizontalInsetPx) / usable).coerceIn(0f, 1f)
                             }
 
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             latestOnScrub(true)
                             scrubFraction = xToFraction(down.position.x)
 
                             var pointerId = down.id
+                            var cancelled = false
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == pointerId }
                                     ?: event.changes.firstOrNull()
-                                    ?: break
+                                    ?: run {
+                                        cancelled = true
+                                        break
+                                    }
                                 pointerId = change.id
                                 if (!change.pressed) {
-                                    change.consume()
+                                    if (change.isConsumed || event.type != PointerEventType.Release) {
+                                        cancelled = true
+                                    } else {
+                                        change.consume()
+                                    }
                                     break
                                 }
                                 scrubFraction = xToFraction(change.position.x)
@@ -810,7 +1427,7 @@ internal fun MoviePlayerTimeline(
 
                             val finalFraction = scrubFraction
                             val dur = latestEnd
-                            if (finalFraction >= 0f && dur > 0L) {
+                            if (!cancelled && finalFraction >= 0f && dur > 0L) {
                                 val targetMs = (finalFraction * dur).toLong().coerceIn(0L, dur)
                                 settledTargetMs = targetMs
                                 latestOnSeek(targetMs)
@@ -845,7 +1462,6 @@ internal fun MoviePlayerTimeline(
                         )
                     }
 
-                    // IntroDB Intro / Recap / Credits Gold Chapter Markers
                     if (durationMs > 0L && segments.isNotEmpty()) {
                         for (seg in segments) {
                             val sFrac = (seg.start.toFloat() / durationMs).coerceIn(0f, 1f)
@@ -1070,17 +1686,17 @@ private fun MovieGestureHud(
 
 @Composable
 private fun MovieDoubleTapBadge(
-    deltaSeconds: Int,
+    seconds: Int,
+    isLeftSide: Boolean,
     visible: Boolean,
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
-        visible = visible && deltaSeconds != 0,
+        visible = visible,
         enter = fadeIn(tween(100)) + scaleIn(tween(140), initialScale = 0.85f),
         exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.9f),
         modifier = modifier,
     ) {
-        val isForward = deltaSeconds > 0
         Surface(
             color = Color(0xCC0D0E12),
             shape = RoundedCornerShape(28.dp),
@@ -1091,16 +1707,16 @@ private fun MovieDoubleTapBadge(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (!isForward) {
+                if (isLeftSide) {
                     Icon(Icons.Default.FastRewind, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(20.dp))
                 }
                 Text(
-                    text = if (isForward) "+${deltaSeconds}s" else "${deltaSeconds}s",
+                    text = if (isLeftSide) "-${seconds}s" else "+${seconds}s",
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp,
                 )
-                if (isForward) {
+                if (!isLeftSide) {
                     Icon(Icons.Default.FastForward, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(20.dp))
                 }
             }

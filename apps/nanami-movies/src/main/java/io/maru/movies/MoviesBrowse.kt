@@ -67,10 +67,12 @@ import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
@@ -271,20 +273,26 @@ internal fun MoviesHomeScreen(
     var reload by remember { mutableIntStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
     var startingHeroId by remember { mutableStateOf<String?>(null) }
+    var heroLaunchJob by remember { mutableStateOf<Job?>(null) }
 
     val watchedRefs = remember(history) {
         history.filter(WatchProgress::completed).mapTo(mutableSetOf()) { it.title }
     }
 
     LaunchedEffect(shelves, reload) {
-        if (reload > 0) isRefreshing = true
-        loaded.clear()
+        val forceFresh = reload > 0
+        if (forceFresh) isRefreshing = true
         try {
             shelves.chunked(3).forEach { batch ->
                 batch.map { spec ->
                     async {
-                        loaded[spec] = attempt { catalog.discover(spec.kind, spec.feed, genre = spec.genre).titles }
-                            .getOrDefault(emptyList())
+                        val fetched = attempt { catalog.discover(spec.kind, spec.feed, genre = spec.genre, forceRefresh = forceFresh).titles }
+                            .getOrNull()
+                        if (fetched != null) {
+                            loaded[spec] = fetched
+                        } else if (spec !in loaded) {
+                            loaded[spec] = emptyList()
+                        }
                     }
                 }.awaitAll()
             }
@@ -297,8 +305,19 @@ internal fun MoviesHomeScreen(
         continueTitles = if (recent.isNotEmpty()) catalog.resolve(recent.map(WatchProgress::title)) else emptyList()
     }
 
-    LaunchedEffect(continueTitles, hideMature, reload) {
-        val seedGenres = continueTitles
+    val recommendationSeedRefs = remember(recent, watchedRefs, saved) {
+        (recent.map(WatchProgress::title) + watchedRefs.take(4) + saved.take(4)).distinct().take(6)
+    }
+
+    LaunchedEffect(continueTitles, recommendationSeedRefs, hideMature, reload) {
+        val resolvedSeeds = if (continueTitles.isNotEmpty()) {
+            continueTitles
+        } else if (recommendationSeedRefs.isNotEmpty()) {
+            catalog.resolve(recommendationSeedRefs.take(4))
+        } else {
+            emptyList()
+        }
+        val seedGenres = resolvedSeeds
             .flatMap(MovieTitle::genres)
             .groupingBy { it }
             .eachCount()
@@ -391,9 +410,15 @@ internal fun MoviesHomeScreen(
             if (spotlightItems.isNotEmpty()) {
                 item(key = "netflix_billboard_${filter.name}") {
                     val pagerState = rememberPagerState(pageCount = { spotlightItems.size })
+                    LaunchedEffect(pagerState.currentPage) {
+                        heroLaunchJob?.cancel()
+                        heroLaunchJob = null
+                        startingHeroId = null
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         HorizontalPager(
                             state = pagerState,
+                            key = { idx -> spotlightItems.getOrNull(idx)?.ref?.key ?: idx },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 320.dp),
@@ -409,7 +434,8 @@ internal fun MoviesHomeScreen(
                                 onToggleSave = { toggleSaved(hero) },
                                 onPlay = {
                                     if (isStarting) return@NetflixHeroBillboard
-                                    scope.launch {
+                                    heroLaunchJob?.cancel()
+                                    heroLaunchJob = scope.launch {
                                         startingHeroId = hero.ref.key
                                         try {
                                             val full = attempt { catalog.details(hero.kind, hero.imdbId) }.getOrNull()
@@ -427,7 +453,7 @@ internal fun MoviesHomeScreen(
                                             if (full == null || (full.kind == MovieKind.SERIES && targetEpisode == null)) open(hero)
                                             else playFeatured(full, targetEpisode)
                                         } finally {
-                                            startingHeroId = null
+                                            if (startingHeroId == hero.ref.key) startingHeroId = null
                                         }
                                     }
                                 },
@@ -708,6 +734,9 @@ private fun NetflixHeroBillboard(
                 }
             }
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -718,6 +747,7 @@ private fun NetflixHeroBillboard(
                         fontWeight = if (idx == 0) FontWeight.ExtraBold else FontWeight.SemiBold,
                         color = if (idx == 0) NetflixMatchGreen else Color(0xFFE0E2EC),
                         maxLines = 1,
+                        softWrap = false,
                     )
                     if (idx < metaParts.lastIndex) {
                         Text("•", fontSize = 11.sp, color = NetflixTextMuted)
@@ -745,6 +775,7 @@ private fun NetflixHeroBillboard(
                     onClick = onPlay,
                     enabled = !starting,
                     shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NetflixWhite,
                         contentColor = Color.Black,
@@ -763,6 +794,7 @@ private fun NetflixHeroBillboard(
                 OutlinedButton(
                     onClick = onToggleSave,
                     shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                     border = BorderStroke(1.dp, Color(0x66FFFFFF)),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = Color(0x7716161C),
@@ -788,7 +820,9 @@ private fun NetflixHeroBillboard(
                     shape = RoundedCornerShape(4.dp),
                     color = Color(0x7716161C),
                     border = BorderStroke(1.dp, Color(0x55FFFFFF)),
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.Info, contentDescription = "Info", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -921,12 +955,13 @@ internal fun MoviesMyListScreen(
     }
 
     fun orderMapFor(cat: MoviesLibraryCategory): Map<TitleRef, Long> = when (cat) {
-        MoviesLibraryCategory.WATCHING -> recent.associate { it.title to it.updated } + savedOrder
+        MoviesLibraryCategory.WATCHING -> savedOrder + recent.associate { it.title to it.updated }
         MoviesLibraryCategory.COMPLETED -> watched.associate { it.title to it.updated }
         else -> savedOrder
     }
 
     val resolvedByCategory = remember { mutableStateMapOf<MoviesLibraryCategory, List<MovieTitle>>() }
+    var listRetry by remember { mutableIntStateOf(0) }
 
     BackHandler(visualSelectedCategory == MoviesLibraryCategory.DOWNLOADS && selectedOfflineSeriesImdb != null) {
         selectedOfflineSeriesImdb = null
@@ -1023,7 +1058,7 @@ internal fun MoviesMyListScreen(
                 }
             }
             HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
-        } else if (!isLoggedIn && selectedCategory != MoviesLibraryCategory.DOWNLOADS) {
+        } else if (!isLoggedIn && visualSelectedCategory != MoviesLibraryCategory.DOWNLOADS) {
             Surface(color = NetflixSurface, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1060,15 +1095,20 @@ internal fun MoviesMyListScreen(
                     history = history,
                     watchedRefs = watchedRefs,
                     onOpenTitle = open,
+                    onPlayOffline = playOffline,
+                    onCastOffline = onCastOffline,
+                    activeCastKey = activeCastKey,
                 )
             } else {
                 val pageRefs = refsFor(activeCat)
                 val pageOrderMap = orderMapFor(activeCat)
-                LaunchedEffect(activeCat, pageRefs) {
+                LaunchedEffect(activeCat, pageRefs, listRetry) {
                     if (pageRefs.isEmpty()) {
                         resolvedByCategory[activeCat] = emptyList()
                     } else {
-                        resolvedByCategory[activeCat] = catalog.resolve(pageRefs)
+                        val fetched = catalog.resolve(pageRefs)
+                        val offlineFallback = pageRefs.mapNotNull { ref -> vault.cachedTitle(ref.imdbId) }
+                        resolvedByCategory[activeCat] = (fetched + offlineFallback).distinctBy(MovieTitle::ref)
                     }
                 }
                 val pageResolved = resolvedByCategory[activeCat]
@@ -1154,16 +1194,23 @@ internal fun MoviesMyListScreen(
                         }
 
                         if (sortedList.isEmpty()) {
-                            EmptyState(
-                                when (activeCat) {
-                                    MoviesLibraryCategory.WATCHING -> "Movies and shows you are currently watching appear here."
-                                    MoviesLibraryCategory.PLAN -> "Tap + My List on any movie or show to save it here."
-                                    MoviesLibraryCategory.COMPLETED -> "Completed movies and series appear here."
-                                    MoviesLibraryCategory.HOLD -> "No titles marked On Hold yet."
-                                    MoviesLibraryCategory.DROPPED -> "No titles marked Dropped."
-                                    else -> "Nothing in this list yet."
+                            if (pageRefs.isNotEmpty() && kindFilter == null) {
+                                EmptyState("Couldn't load your saved titles offline.") {
+                                    resolvedByCategory.remove(activeCat)
+                                    listRetry++
                                 }
-                            )
+                            } else {
+                                EmptyState(
+                                    when (activeCat) {
+                                        MoviesLibraryCategory.WATCHING -> "Movies and shows you are currently watching appear here."
+                                        MoviesLibraryCategory.PLAN -> "Tap + My List on any movie or show to save it here."
+                                        MoviesLibraryCategory.COMPLETED -> "Completed movies and series appear here."
+                                        MoviesLibraryCategory.HOLD -> "No titles marked On Hold yet."
+                                        MoviesLibraryCategory.DROPPED -> "No titles marked Dropped."
+                                        else -> "Nothing in this list yet."
+                                    }
+                                )
+                            }
                         } else {
                             // Tapping ANY card in My List ALWAYS opens the Info screen (just like Nanami Anime!)
                             PosterGrid(
@@ -1215,6 +1262,9 @@ private fun MoviesDownloadsVaultTab(
     history: List<WatchProgress>,
     watchedRefs: Set<TitleRef>,
     onOpenTitle: (MovieTitle) -> Unit,
+    onPlayOffline: (MovieTitle, MovieEpisode?, File) -> Unit,
+    onCastOffline: (MovieDownload) -> Unit = {},
+    activeCastKey: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1273,18 +1323,39 @@ private fun MoviesDownloadsVaultTab(
         return
     }
 
-    val grouped = remember(downloads) {
-        downloads.groupBy { it.title.imdbId }.values
+    val queueItems = remember(downloads) {
+        downloads.filter { it.state != MovieDownloadState.COMPLETE }
+            .sortedWith(
+                compareBy<MovieDownload> {
+                    when (it.state) {
+                        MovieDownloadState.DOWNLOADING -> 0
+                        MovieDownloadState.QUEUED -> 1
+                        MovieDownloadState.WAITING_FOR_NETWORK, MovieDownloadState.WAITING_FOR_WIFI -> 2
+                        MovieDownloadState.PAUSED -> 3
+                        MovieDownloadState.FAILED -> 4
+                        else -> 5
+                    }
+                }.thenByDescending { it.requestedAt }
+            )
+    }
+    val hasResumableQueue = remember(queueItems) {
+        queueItems.any { it.isPaused || it.isWaiting || it.state == MovieDownloadState.FAILED || it.state == MovieDownloadState.CANCELLED }
+    }
+    val completedDownloads = remember(downloads) {
+        downloads.filter { it.state == MovieDownloadState.COMPLETE }
+    }
+    val grouped = remember(completedDownloads) {
+        completedDownloads.groupBy { it.title.imdbId }.values
             .sortedByDescending { group -> group.maxOf { it.requestedAt } }
     }
-    val totalBytes = remember(downloads) {
-        downloads.filter { it.state == MovieDownloadState.COMPLETE }.sumOf { it.progress?.total ?: 0L }
+    val totalBytes = remember(completedDownloads) {
+        completedDownloads.sumOf { it.progress?.total ?: 0L }
     }
 
     bulkDeleteGroup?.let { targetGroup ->
         val first = targetGroup.first()
         val isSingleMovie = targetGroup.size == 1 && first.title.kind == MovieKind.MOVIE
-        val activeInGroup = targetGroup.count { it.isActive }
+        val activeInGroup = targetGroup.count { it.isInProgressOrWaiting }
         val groupBytes = targetGroup.filter { it.state == MovieDownloadState.COMPLETE }.sumOf { it.progress?.total ?: 0L }
         val sizeSuffix = groupBytes.takeIf { it > 0L }?.let { " (${Formatter.formatFileSize(context, it)})" }.orEmpty()
         val bodyText = buildString {
@@ -1308,9 +1379,7 @@ private fun MoviesDownloadsVaultTab(
                     fontWeight = FontWeight.Bold,
                 )
             },
-            text = {
-                Text(text = bodyText, color = NetflixTextMuted)
-            },
+            text = { Text(text = bodyText, color = NetflixTextMuted) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1351,45 +1420,102 @@ private fun MoviesDownloadsVaultTab(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 12.dp, bottom = 12.dp + miniBottom),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 MoviesCastInfoNoticeCard()
-                val summaryPrefix = if (totalBytes > 0L) {
-                    "${downloads.count { it.state == MovieDownloadState.COMPLETE }} downloaded • ${Formatter.formatFileSize(context, totalBytes)} • "
-                } else ""
-                Text(
-                    text = "${summaryPrefix}Hold a cover to delete",
-                    fontSize = 12.sp,
-                    color = NetflixTextMuted,
+                if (completedDownloads.isNotEmpty()) {
+                    Text(
+                        text = "${completedDownloads.size} saved • ${Formatter.formatFileSize(context, totalBytes)} • Hold a cover to delete",
+                        fontSize = 12.sp,
+                        color = NetflixTextMuted,
+                    )
+                }
+            }
+        }
+
+        // Active, Queued, Waiting for Network, Paused & Failed Download Manager Queue!
+        if (queueItems.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "dl_queue_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Active & Queued (${queueItems.size})",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                    )
+                    if (hasResumableQueue) {
+                        TextButton(
+                            onClick = { scope.launch { runCatching { vault.resumeAll(context) } } },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Resume All", color = NetflixRed, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        }
+                    }
+                }
+            }
+
+            items(queueItems, span = { GridItemSpan(maxLineSpan) }, key = { "dl_q_${it.key}" }) { item ->
+                VaultDownloadCard(
+                    item = item,
+                    isActiveCast = activeCastKey == item.key,
+                    isWatched = isDownloadWatched(item),
+                    onPlay = {
+                        val file = vault.completedFile(context, item)
+                        if (file != null) onPlayOffline(vault.cachedTitle(item.title.imdbId) ?: item.title, item.episode, file)
+                        else onOpenTitle(vault.cachedTitle(item.title.imdbId) ?: item.title)
+                    },
+                    onCast = { onCastOffline(item) },
+                    onPause = { scope.launch { runCatching { vault.pause(context, item.key) } } },
+                    onResume = { scope.launch { runCatching { vault.resume(context, item.key) } } },
+                    onCancel = { scope.launch { runCatching { vault.cancel(context, item.key) } } },
+                    onRetry = { scope.launch { runCatching { vault.retry(context, item) } } },
+                    onDelete = { scope.launch { runCatching { vault.delete(context, item) } } },
                 )
             }
         }
-        items(grouped, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
-            val first = group.first()
-            val readyCount = group.count { it.state == MovieDownloadState.COMPLETE }
-            val activeCount = group.count { it.isActive }
-            val watchedCount = group.count(::isDownloadWatched)
-            val allWatched = readyCount > 0 && watchedCount >= group.size && activeCount == 0
-            val isSingleMovie = group.size == 1 && first.title.kind == MovieKind.MOVIE
-            val subLabel = when {
-                isSingleMovie && activeCount > 0 -> first.message ?: "Downloading…"
-                isSingleMovie && first.state == MovieDownloadState.FAILED -> "Download failed"
-                isSingleMovie -> first.progress?.total?.let { Formatter.formatFileSize(context, it) } ?: "Ready offline"
-                activeCount > 0 -> "$readyCount/${group.size} Ready • Downloading…"
-                !allWatched && watchedCount > 0 -> "${group.size} Saved • $watchedCount/${group.size} Watched"
-                group.size == 1 -> "1 Episode Saved"
-                else -> "${group.size} Episodes Saved"
+
+        if (grouped.isNotEmpty()) {
+            if (queueItems.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "dl_saved_header") {
+                    Text(
+                        text = "Saved Offline (${completedDownloads.size})",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
             }
-            Box(modifier = Modifier.animateItem()) {
-                NetflixPosterCard(
-                    title = first.title,
-                    watched = allWatched,
-                    subtitleOverride = subLabel,
-                    onClick = { onOpenTitle(vault.cachedTitle(first.title.imdbId) ?: first.title) },
-                    onLongClick = { bulkDeleteGroup = group },
-                )
+
+            items(grouped, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
+                val first = group.first()
+                val readyCount = group.size
+                val watchedCount = group.count(::isDownloadWatched)
+                val allWatched = readyCount > 0 && watchedCount >= readyCount
+                val isSingleMovie = readyCount == 1 && first.title.kind == MovieKind.MOVIE
+                val subLabel = when {
+                    isSingleMovie -> first.progress?.total?.let { Formatter.formatFileSize(context, it) } ?: "Ready offline"
+                    !allWatched && watchedCount > 0 -> "$readyCount Saved • $watchedCount/$readyCount Watched"
+                    readyCount == 1 -> "1 Episode Saved"
+                    else -> "$readyCount Episodes Saved"
+                }
+                Box(modifier = Modifier.animateItem()) {
+                    NetflixPosterCard(
+                        title = first.title,
+                        watched = allWatched,
+                        subtitleOverride = subLabel,
+                        onClick = { onOpenTitle(vault.cachedTitle(first.title.imdbId) ?: first.title) },
+                        onLongClick = { bulkDeleteGroup = group },
+                    )
+                }
             }
         }
     }
@@ -1403,6 +1529,8 @@ private fun VaultDownloadCard(
     resumeFraction: Float? = null,
     onPlay: () -> Unit,
     onCast: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
@@ -1413,24 +1541,29 @@ private fun VaultDownloadCard(
     val animPct by animateFloatAsState(targetValue = rawPct, animationSpec = tween(250), label = "vault_pct")
     val isComplete = item.state == MovieDownloadState.COMPLETE
     val displayTitle = remember(item, pairingVersion) {
-        if (item.episode != null) item.label else item.title.title
+        if (item.episode != null) "${item.title.title} · ${item.label}" else item.title.title
     }
 
     NetflixCard(
         modifier = Modifier.fillMaxWidth(),
-        border = NetflixBorder,
+        border = when {
+            item.isWaiting -> NetflixGold.copy(alpha = 0.65f)
+            item.state == MovieDownloadState.FAILED -> Color(0xFFFF8A80).copy(alpha = 0.65f)
+            item.state == MovieDownloadState.DOWNLOADING -> NetflixRed.copy(alpha = 0.7f)
+            else -> NetflixBorder
+        },
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = isComplete, onClick = onPlay),
+                    .clickable(onClick = onPlay),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .width(124.dp)
+                        .width(104.dp)
                         .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(4.dp))
                         .background(NetflixSurface),
@@ -1446,18 +1579,10 @@ private fun VaultDownloadCard(
                             shape = CircleShape,
                             color = Color(0xD8000000),
                             border = BorderStroke(1.dp, NetflixMatchGreen),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .size(20.dp),
+                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(20.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = "Watched",
-                                    tint = NetflixMatchGreen,
-                                    modifier = Modifier.size(13.dp),
-                                )
+                                Icon(Icons.Default.Check, contentDescription = "Watched", tint = NetflixMatchGreen, modifier = Modifier.size(13.dp))
                             }
                         }
                     } else if (resumeFraction != null) {
@@ -1481,7 +1606,7 @@ private fun VaultDownloadCard(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = displayTitle,
-                        fontSize = 13.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isWatched) Color(0xFFD5D8E0) else Color.White,
                         maxLines = 2,
@@ -1489,17 +1614,24 @@ private fun VaultDownloadCard(
                     )
                     val statusText = when (item.state) {
                         MovieDownloadState.COMPLETE -> item.progress?.total?.let { Formatter.formatFileSize(context, it) } ?: "Ready offline"
-                        MovieDownloadState.QUEUED -> "Queued for download"
+                        MovieDownloadState.QUEUED -> item.message ?: "Queued for download"
                         MovieDownloadState.DOWNLOADING -> item.message ?: "Downloading ${(rawPct * 100).toInt()}%"
+                        MovieDownloadState.PAUSED -> item.message ?: "Paused"
+                        MovieDownloadState.WAITING_FOR_NETWORK -> item.message ?: "Waiting for internet (auto-resumes)…"
+                        MovieDownloadState.WAITING_FOR_WIFI -> item.message ?: "Waiting for Wi-Fi (auto-resumes)…"
                         MovieDownloadState.FAILED -> item.message ?: "Download failed"
                         MovieDownloadState.CANCELLED -> "Canceled"
                     }
                     Text(
                         text = statusText,
                         fontSize = 11.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         color = when (item.state) {
                             MovieDownloadState.COMPLETE -> NetflixMatchGreen
                             MovieDownloadState.FAILED -> Color(0xFFFF8A80)
+                            MovieDownloadState.WAITING_FOR_NETWORK, MovieDownloadState.WAITING_FOR_WIFI -> NetflixGold
+                            MovieDownloadState.PAUSED -> Color(0xFFD0D4DE)
                             else -> NetflixRed
                         },
                     )
@@ -1507,8 +1639,21 @@ private fun VaultDownloadCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
-                        item.isActive -> IconButton(onClick = onCancel) {
-                            Icon(Icons.Default.Close, contentDescription = "Cancel", tint = Color.White)
+                        item.isActive -> {
+                            IconButton(onClick = onPause) {
+                                Icon(Icons.Default.Pause, contentDescription = "Pause", tint = Color.White)
+                            }
+                            IconButton(onClick = onCancel) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancel", tint = NetflixTextMuted)
+                            }
+                        }
+                        item.isPaused || item.isWaiting -> {
+                            IconButton(onClick = onResume) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Resume", tint = NetflixMatchGreen)
+                            }
+                            IconButton(onClick = onDelete) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = NetflixTextMuted)
+                            }
                         }
                         isComplete -> {
                             IconButton(onClick = onCast) {
@@ -1534,19 +1679,24 @@ private fun VaultDownloadCard(
                 }
             }
 
-            if (item.state == MovieDownloadState.DOWNLOADING) {
+            if (item.state == MovieDownloadState.DOWNLOADING || (rawPct > 0f && (item.isPaused || item.isWaiting))) {
                 Spacer(Modifier.height(8.dp))
-                if (item.progress?.fraction == null) {
+                val barColor = when {
+                    item.isWaiting -> NetflixGold
+                    item.isPaused -> Color(0xFF8C92A4)
+                    else -> NetflixRed
+                }
+                if (item.state == MovieDownloadState.DOWNLOADING && item.progress?.fraction == null) {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                        color = NetflixRed,
+                        color = barColor,
                         trackColor = NetflixBorder,
                     )
                 } else {
                     LinearProgressIndicator(
                         progress = { animPct },
                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                        color = NetflixRed,
+                        color = barColor,
                         trackColor = NetflixBorder,
                     )
                 }
@@ -1564,6 +1714,7 @@ internal fun MoviesSearchScreen(
     saved: Set<TitleRef>,
     recent: List<WatchProgress>,
     ratings: Map<TitleRef, Int>,
+    watchedRefs: Set<TitleRef> = emptySet(),
     isLoggedIn: Boolean,
     username: String?,
     hideMature: Boolean,
@@ -1574,6 +1725,7 @@ internal fun MoviesSearchScreen(
     val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 134.dp else 156.dp
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val browseGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
 
     var query by rememberSaveable { mutableStateOf("") }
     var searchKindFilter by rememberSaveable { mutableStateOf<MovieKind?>(null) }
@@ -1585,14 +1737,18 @@ internal fun MoviesSearchScreen(
     var isSearching by remember(term) { mutableStateOf(term.length >= 2) }
     var searchFailed by remember(term) { mutableStateOf(false) }
 
-    var browseItems by remember(selectedCategory) { mutableStateOf<List<MovieTitle>>(emptyList()) }
-    var isBrowseLoading by remember(selectedCategory) { mutableStateOf(true) }
+    val browseCache = remember { mutableStateMapOf<String, List<MovieTitle>>() }
+    var isBrowseLoading by remember(selectedCategory) { mutableStateOf(selectedCategory !in browseCache) }
     var browseFailed by remember(selectedCategory) { mutableStateOf(false) }
     var browseRetry by remember { mutableIntStateOf(0) }
 
     fun dismissKeyboard() {
         focusManager.clearFocus()
         keyboard?.hide()
+    }
+
+    LaunchedEffect(browseGridState.isScrollInProgress) {
+        if (browseGridState.isScrollInProgress) dismissKeyboard()
     }
 
     LaunchedEffect(term, searchSubmit) {
@@ -1614,28 +1770,39 @@ internal fun MoviesSearchScreen(
         (recent.map(WatchProgress::title) + saved).distinct().take(6)
     }
 
-    LaunchedEffect(term.isEmpty(), selectedCategory, browseRetry, seedRefs) {
-        if (term.isNotEmpty()) return@LaunchedEffect
+    // Never key on term.isEmpty() (stops re-shimmer on clear!), and isolate async children with supervisorScope so offline errors NEVER freeze on shimmer!
+    LaunchedEffect(selectedCategory, browseRetry, seedRefs) {
+        if (browseRetry == 0 && browseCache[selectedCategory]?.isNotEmpty() == true) {
+            isBrowseLoading = false
+            browseFailed = false
+            return@LaunchedEffect
+        }
         isBrowseLoading = true
         browseFailed = false
-        attempt {
-            when (selectedCategory) {
-                "For You" -> {
-                    val seedGenre = if (seedRefs.isNotEmpty()) {
-                        catalog.resolve(seedRefs.take(3)).flatMap(MovieTitle::genres).firstOrNull()
-                    } else null
-                    MovieKind.entries.map { k -> async { catalog.discover(k, MovieFeed.POPULAR, genre = seedGenre).titles.take(20) } }
-                        .awaitAll().flatten()
-                }
-                "Trending Now" -> MovieKind.entries.map { k -> async { catalog.discover(k, MovieFeed.POPULAR).titles.take(20) } }.awaitAll().flatten()
-                "New Releases" -> MovieKind.entries.map { k -> async { catalog.discover(k, MovieFeed.NEW).titles.take(20) } }.awaitAll().flatten()
-                "Top Rated" -> MovieKind.entries.map { k -> async { catalog.discover(k, MovieFeed.TOP_RATED).titles.take(20) } }.awaitAll().flatten()
-                "Movies" -> catalog.discover(MovieKind.MOVIE, MovieFeed.POPULAR).titles.take(36)
-                "TV Shows" -> catalog.discover(MovieKind.SERIES, MovieFeed.POPULAR).titles.take(36)
-                "Cartoons" -> MovieKind.entries.map { k -> async { catalog.discover(k, MovieFeed.POPULAR, genre = "Animation").titles.take(20) } }.awaitAll().flatten()
-                else -> MovieKind.entries.map { k -> async { catalog.discover(k, MovieFeed.POPULAR, genre = selectedCategory).titles.take(20) } }.awaitAll().flatten()
-            }.distinctBy(MovieTitle::ref)
-        }.onSuccess { browseItems = it }
+        val result = attempt {
+            supervisorScope {
+                suspend fun discoverSafe(kind: MovieKind, feed: MovieFeed, genre: String? = null, limit: Int = 20): List<MovieTitle> =
+                    attempt { catalog.discover(kind, feed, genre = genre).titles.take(limit) }.getOrThrow()
+
+                when (selectedCategory) {
+                    "For You" -> {
+                        val seedGenre = if (seedRefs.isNotEmpty()) {
+                            catalog.resolve(seedRefs.take(3)).flatMap(MovieTitle::genres).firstOrNull()
+                        } else null
+                        MovieKind.entries.map { k -> async { discoverSafe(k, MovieFeed.POPULAR, seedGenre, 20) } }
+                            .awaitAll().flatten()
+                    }
+                    "Trending Now" -> MovieKind.entries.map { k -> async { discoverSafe(k, MovieFeed.POPULAR, null, 20) } }.awaitAll().flatten()
+                    "New Releases" -> MovieKind.entries.map { k -> async { discoverSafe(k, MovieFeed.NEW, null, 20) } }.awaitAll().flatten()
+                    "Top Rated" -> MovieKind.entries.map { k -> async { discoverSafe(k, MovieFeed.TOP_RATED, null, 20) } }.awaitAll().flatten()
+                    "Movies" -> discoverSafe(MovieKind.MOVIE, MovieFeed.POPULAR, null, 36)
+                    "TV Shows" -> discoverSafe(MovieKind.SERIES, MovieFeed.POPULAR, null, 36)
+                    "Cartoons" -> MovieKind.entries.map { k -> async { discoverSafe(k, MovieFeed.POPULAR, "Animation", 20) } }.awaitAll().flatten()
+                    else -> MovieKind.entries.map { k -> async { discoverSafe(k, MovieFeed.POPULAR, selectedCategory, 20) } }.awaitAll().flatten()
+                }.distinctBy(MovieTitle::ref)
+            }
+        }
+        result.onSuccess { browseCache[selectedCategory] = it }
             .onFailure { browseFailed = true }
         isBrowseLoading = false
     }
@@ -1686,7 +1853,8 @@ internal fun MoviesSearchScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp, bottom = 10.dp),
+                    .padding(top = 8.dp, bottom = 10.dp)
+                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
             )
 
             AnimatedContent(
@@ -1696,9 +1864,10 @@ internal fun MoviesSearchScreen(
                 modifier = Modifier.fillMaxSize(),
             ) { showingBrowseHub ->
                 if (showingBrowseHub) {
-                    val visibleBrowse = browseItems.visible(hideMature)
+                    val visibleBrowse = browseCache[selectedCategory].orEmpty().visible(hideMature)
                     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                     LazyVerticalGrid(
+                        state = browseGridState,
                         columns = GridCells.Adaptive(posterMinSize),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp + miniBottom),
@@ -1757,6 +1926,7 @@ internal fun MoviesSearchScreen(
                                     NetflixPosterCard(
                                         title = item,
                                         userRating = ratings[item.ref] ?: 0,
+                                        watched = item.ref in watchedRefs,
                                         onClick = {
                                             dismissKeyboard()
                                             open(item)
@@ -1789,7 +1959,7 @@ internal fun MoviesSearchScreen(
                             else -> PosterGrid(
                                 titles = visibleSearch,
                                 ratings = ratings,
-                                watchedRefs = emptySet(),
+                                watchedRefs = watchedRefs,
                                 open = {
                                     dismissKeyboard()
                                     open(it)

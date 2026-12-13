@@ -1,15 +1,19 @@
 package io.maru.movies
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -41,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import io.maru.manime.auth.NanamiQrAuthDialog
@@ -56,7 +62,6 @@ import io.maru.manime.cast.DownloadedCastRemoteDialog
 import io.maru.manime.cast.DownloadedNowCastingBar
 import io.maru.manime.cast.NanamiCastUiTheme
 import io.maru.manime.cast.rememberNanamiDownloadedCastController
-import io.maru.manime.disguise.AppDisguiseManager
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.player.LocalNanamiPipController
 import io.maru.manime.player.NanamiPipController
@@ -119,6 +124,38 @@ internal fun openCinemaCustomTab(context: Context, url: String) {
     }
 }
 
+internal fun ensureDefaultMoviesLauncherEnabled(context: Context) {
+    val appCtx = context.applicationContext
+    val pm = appCtx.packageManager
+    runCatching {
+        val defaultAlias = ComponentName(appCtx.packageName, "io.maru.movies.LauncherDefault")
+        val state = pm.getComponentEnabledSetting(defaultAlias)
+        if (state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+        ) {
+            pm.setComponentEnabledSetting(
+                defaultAlias,
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
+    }
+    runCatching {
+        appCtx.getSharedPreferences("nanami_app_disguise", Context.MODE_PRIVATE)
+            .edit()
+            .remove("disguise_enabled")
+            .apply()
+    }
+}
+
+class MoviesLauncherRestoreReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            ensureDefaultMoviesLauncherEnabled(context)
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     internal val incomingAuthCallbacks = Channel<Uri>(Channel.BUFFERED)
     private val pipController = NanamiPipController()
@@ -134,12 +171,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ensureDefaultMoviesLauncherEnabled(this)
         pipController.register(this)
-        AppDisguiseManager.syncTaskDescription(
-            activity = this,
-            defaultLabel = "Nanami Movies",
-            disguiseLabel = "Netflix",
-        )
         dispatchIncomingAuth(intent?.data)
         if (!isAndroidTv(this) && !isInMultiWindowMode && resources.configuration.smallestScreenWidthDp in 1..599) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -148,16 +181,27 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        applyDarkSystemBars()
         val catalog = MoviesCatalog()
         val library = MovieLibrary(applicationContext)
         val simkl = Simkl(applicationContext)
         setContent {
+            val view = LocalView.current
+            if (!view.isInEditMode) {
+                SideEffect {
+                    WindowCompat.getInsetsController(window, view).apply {
+                        isAppearanceLightStatusBars = false
+                        isAppearanceLightNavigationBars = false
+                    }
+                }
+            }
             CompositionLocalProvider(LocalNanamiPipController provides pipController) {
                 MaterialTheme(colorScheme = NanamiMoviesColorScheme) {
                     MoviesApp(this, catalog, library, simkl)
                 }
             }
         }
+        window.decorView.post { applyDarkSystemBars() }
     }
 
     override fun onUserLeaveHint() {
@@ -172,17 +216,59 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        AppDisguiseManager.syncTaskDescription(
-            activity = this,
-            defaultLabel = "Nanami Movies",
-            disguiseLabel = "Netflix",
-        )
+        applyDarkSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyDarkSystemBars()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyDarkSystemBars()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (ActiveMoviesMediaKeyBridge.dispatch(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         dispatchIncomingAuth(intent.data)
+    }
+
+    private fun applyDarkSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT < 35) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            val cutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (lp.layoutInDisplayCutoutMode != cutoutMode) {
+                lp.layoutInDisplayCutoutMode = cutoutMode
+                window.attributes = lp
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+            window.decorView.isForceDarkAllowed = false
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
     }
 }
 
@@ -254,6 +340,44 @@ private fun MoviesApp(
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var prompted by rememberSaveable { mutableStateOf(false) }
 
+    val installedVersionName = remember(activity) {
+        runCatching { MoviesUpdater.installedVersionName(activity) }.getOrDefault("")
+    }
+    val installedVersionCode = remember(activity) {
+        runCatching { MoviesUpdater.installedCode(activity) }.getOrDefault(0L)
+    }
+    var showWhatsNewDialog by remember { mutableStateOf(false) }
+    var activeRemoteNotice by remember { mutableStateOf<MoviesRemoteNotice?>(null) }
+    var lastRemoteNoticeCheckAt by remember { mutableLongStateOf(0L) }
+    var isRemoteUpdating by remember { mutableStateOf(false) }
+    var remoteUpdateStatus by remember { mutableStateOf<String?>(null) }
+
+    fun refreshRemoteNotice(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && activeRemoteNotice != null) return
+        if (!force && lastRemoteNoticeCheckAt > 0L && now - lastRemoteNoticeCheckAt < 30L * 60L * 1000L) return
+        lastRemoteNoticeCheckAt = now
+        scope.launch {
+            val dismissed = MoviesPreferences.dismissedNoticeIds(activity)
+            val notice = MoviesRemoteNoticeManager.fetchActiveNotice(activity, dismissed)
+            if (notice != null) {
+                activeRemoteNotice = notice
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (installedVersionCode > 0L) {
+            val seen = MoviesPreferences.lastSeenVersionCode(activity)
+            if (seen == 0L) {
+                MoviesPreferences.setLastSeenVersionCode(activity, installedVersionCode)
+            } else if (seen < installedVersionCode) {
+                showWhatsNewDialog = true
+            }
+        }
+        refreshRemoteNotice(force = true)
+    }
+
     fun refreshAccountModels() {
         accountKey = simkl.connectionKey.takeIf { simkl.isConnected }
         activeSimklAccount = simkl.activeAccount()
@@ -275,8 +399,8 @@ private fun MoviesApp(
         pendingSyncCount = computePendingCount(accountKey)
     }
 
-    fun openDetail(title: MovieTitle) {
-        if (isExpandedPlayer) return
+    fun openDetail(title: MovieTitle, allowWhileExpanded: Boolean = false) {
+        if (isExpandedPlayer && !allowWhileExpanded) return
         if (hideMature && title.isMature) return
         if (detailStack.lastOrNull()?.title?.ref == title.ref) return
         detailStack = detailStack + MoviesRoute.Detail(title, nextRouteId++)
@@ -351,7 +475,10 @@ private fun MoviesApp(
 
     DisposableEffect(activity) {
         val watcher = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) syncSignal.trySend(Unit)
+            if (event == Lifecycle.Event.ON_START) {
+                syncSignal.trySend(Unit)
+                refreshRemoteNotice(force = false)
+            }
         }
         activity.lifecycle.addObserver(watcher)
         onDispose { activity.lifecycle.removeObserver(watcher) }
@@ -575,9 +702,14 @@ private fun MoviesApp(
         }
     }
 
-    val showNavigationChrome = currentRoute is MoviesRoute.Tab && !isExpandedPlayer
+    val showNavigationChrome = currentRoute is MoviesRoute.Tab
     val combinedHistory = remember(history, remoteHistory) {
         (history + remoteHistory).distinctBy(WatchProgress::key).sortedByDescending(WatchProgress::updated)
+    }
+    val watchedMovieRefs = remember(combinedHistory) {
+        combinedHistory
+            .filter { it.completed && it.season == null && it.episode == null }
+            .mapTo(mutableSetOf()) { it.title }
     }
 
     val castTargets = remember { mutableStateMapOf<String, Pair<MovieTitle, MovieEpisode?>>() }
@@ -679,7 +811,14 @@ private fun MoviesApp(
             Scaffold(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 containerColor = NetflixBlack,
-                snackbarHost = { SnackbarHost(snackbar) },
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbar,
+                        modifier = Modifier.padding(
+                            bottom = if (!isTv && playback != null && isPlayerMinimized) 84.dp else 0.dp,
+                        ),
+                    )
+                },
                 contentWindowInsets = if (showNavigationChrome) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
                 topBar = {
                     if (showNavigationChrome) {
@@ -1008,6 +1147,9 @@ private fun MoviesApp(
                                 onRetryDownload = { item ->
                                     scope.launch { runCatching { vault.retry(activity, item) } }
                                 },
+                                onResumeDownload = { item ->
+                                    scope.launch { runCatching { vault.resume(activity, item.key) } }
+                                },
                             )
                         }
                         is MoviesRoute.Tab -> routeStateHolder.SaveableStateProvider(route.stateKey) {
@@ -1019,7 +1161,7 @@ private fun MoviesApp(
                                     ratings = ratings,
                                     history = combinedHistory,
                                     hideMature = hideMature,
-                                    open = ::openDetail,
+                                    open = { openDetail(it) },
                                     resume = { item, entry ->
                                         if (isExpandedPlayer) return@MoviesHomeScreen
                                         val episode = item.episodes.firstOrNull { it.season == entry.season && it.episode == entry.episode && it.available }
@@ -1042,7 +1184,7 @@ private fun MoviesApp(
                                     pendingSyncCount = pendingSyncCount,
                                     isSyncingQueue = isSyncingQueue,
                                     onConnectClick = { openSimklWebAuth(clearCookies = false) },
-                                    open = ::openDetail,
+                                    open = { openDetail(it) },
                                     resume = { item, entry ->
                                         if (isExpandedPlayer) return@MoviesMyListScreen
                                         val episode = item.episodes.firstOrNull { it.season == entry.season && it.episode == entry.episode && it.available }
@@ -1058,11 +1200,12 @@ private fun MoviesApp(
                                     saved = saved + remote,
                                     recent = recent,
                                     ratings = ratings,
+                                    watchedRefs = watchedMovieRefs,
                                     isLoggedIn = accountKey != null,
                                     username = activeSimklAccount?.username,
                                     hideMature = hideMature,
                                     onConnectClick = { openSimklWebAuth(clearCookies = false) },
-                                    open = ::openDetail,
+                                    open = { openDetail(it) },
                                 )
                                 MoviesNavTab.ACCOUNT -> MoviesSettings(
                                     simkl = simkl,
@@ -1076,6 +1219,7 @@ private fun MoviesApp(
                                     onOpenWebAuth = ::openSimklWebAuth,
                                     onOpenQrAuth = { showSimklQrDialog = true },
                                     onSync = { syncSignal.trySend(Unit) },
+                                    onOpenWhatsNew = { showWhatsNewDialog = true },
                                     hideMature = hideMature,
                                     onHideMature = { hideMature = it; MoviesPreferences.setHideMature(activity, it) },
                                     doNotTrackMature = doNotTrackMature,
@@ -1147,7 +1291,18 @@ private fun MoviesApp(
             val miniBottomClearance = when {
                 !useSideRail && showNavigationChrome && isCastBarVisible -> 150.dp
                 !useSideRail && showNavigationChrome -> 88.dp
+                useSideRail && showNavigationChrome && isCastBarVisible -> 76.dp
                 else -> 12.dp
+            }
+            val watchedEpisodeKeys = remember(combinedHistory, request.title.ref) {
+                combinedHistory
+                    .filter { it.title == request.title.ref && it.completed && it.season != null && it.episode != null }
+                    .mapTo(mutableSetOf()) { "${it.season}:${it.episode}" }
+            }
+            val downloadedKeys = remember(downloads, request.title.ref) {
+                downloads
+                    .filter { it.title.ref == request.title.ref && it.state == MovieDownloadState.COMPLETE }
+                    .mapTo(mutableSetOf()) { it.key }
             }
             val episodes = request.title.episodes.filter { it.available && (it.season > 0 || request.episode?.season == 0) }
             val index = episodes.indexOfFirst { it.id == request.episode?.id }
@@ -1167,8 +1322,18 @@ private fun MoviesApp(
                 bottomNavClearance = miniBottomClearance,
                 onOpenTitleDetail = { targetTitle ->
                     isPlayerMinimized = true
-                    openDetail(targetTitle)
+                    openDetail(targetTitle, allowWhileExpanded = true)
                 },
+                onTitleHydrated = { hydrated ->
+                    playback = playback?.let { cur ->
+                        if (cur.title.ref == hydrated.ref) cur.copy(title = hydrated) else cur
+                    }
+                },
+                onDownloadInstead = { targetTitle, targetEp ->
+                    queueDownloads(targetTitle, listOf(targetEp))
+                },
+                watchedEpisodeKeys = watchedEpisodeKeys,
+                downloadedKeys = downloadedKeys,
                 onSelectEpisode = { episode -> startPlayback(request.title, episode) },
                 onProgress = { position, duration, coveredMultiEpisodes ->
                     if (doNotTrackMature && request.title.isMature) return@MoviesPlayback
@@ -1255,6 +1420,82 @@ private fun MoviesApp(
                     if (!completingSimklCallback) showSimklAuthDialog = false
                 },
             )
+        }
+
+        // Modal priority: Force Update > What's New > Soft Update / Announcement (never stack two modals)
+        val remoteNotice = activeRemoteNotice
+        val launchRemoteUpdate: () -> Unit = {
+            if (!isRemoteUpdating) {
+                scope.launch {
+                    isRemoteUpdating = true
+                    remoteUpdateStatus = "Checking latest release…"
+                    try {
+                        val release = MoviesUpdater.checkUpdate(activity)
+                        if (release == null || release.code <= installedVersionCode) {
+                            remoteUpdateStatus = "No newer APK published yet. You can check the Releases page."
+                        } else {
+                            remoteUpdateStatus = "Downloading v${release.name}…"
+                            val apk = MoviesUpdater.download(activity, release)
+                            remoteUpdateStatus = "Opening Android installer…"
+                            if (!MoviesUpdater.install(activity, apk)) {
+                                remoteUpdateStatus = "Allow unknown app installs, then tap Update again."
+                            } else {
+                                remoteUpdateStatus = "Installer opened for v${release.name}."
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        remoteUpdateStatus = e.message ?: "Update failed. You can open the Releases page."
+                    } finally {
+                        isRemoteUpdating = false
+                    }
+                }
+            }
+        }
+        val dismissRemoteNotice: () -> Unit = {
+            val current = activeRemoteNotice
+            if (current != null && current.dismissible) {
+                activeRemoteNotice = null
+                remoteUpdateStatus = null
+                if (current.showOnce) {
+                    MoviesPreferences.markNoticeDismissed(activity, current.id)
+                }
+            }
+        }
+
+        when {
+            remoteNotice != null && remoteNotice.isForceUpdate -> {
+                MoviesRemoteNoticeDialog(
+                    notice = remoteNotice,
+                    isUpdating = isRemoteUpdating,
+                    updateStatus = remoteUpdateStatus,
+                    onTriggerUpdate = launchRemoteUpdate,
+                    onOpenUrl = { url -> MoviesRemoteNoticeManager.openSafeUrl(activity, url) },
+                    onDismiss = dismissRemoteNotice,
+                )
+            }
+            showWhatsNewDialog -> {
+                MoviesWhatsNewDialog(
+                    versionName = installedVersionName,
+                    onDismiss = {
+                        showWhatsNewDialog = false
+                        if (installedVersionCode > 0L) {
+                            MoviesPreferences.setLastSeenVersionCode(activity, installedVersionCode)
+                        }
+                    },
+                )
+            }
+            remoteNotice != null -> {
+                MoviesRemoteNoticeDialog(
+                    notice = remoteNotice,
+                    isUpdating = isRemoteUpdating,
+                    updateStatus = remoteUpdateStatus,
+                    onTriggerUpdate = launchRemoteUpdate,
+                    onOpenUrl = { url -> MoviesRemoteNoticeManager.openSafeUrl(activity, url) },
+                    onDismiss = dismissRemoteNotice,
+                )
+            }
         }
     }
 }

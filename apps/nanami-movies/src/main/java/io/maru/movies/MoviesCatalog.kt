@@ -78,16 +78,22 @@ class MoviesCatalog(private val client: OkHttpClient = OkHttpClient()) {
 
     private data class CatalogResponse(val data: JSONObject, val size: Int, val loadedAt: Long)
 
-    suspend fun popular(kind: MovieKind, skip: Int = 0, genre: String? = null): List<MovieTitle> =
-        discover(kind, MovieFeed.POPULAR, skip, genre).titles
+    suspend fun popular(kind: MovieKind, skip: Int = 0, genre: String? = null, forceRefresh: Boolean = false): List<MovieTitle> =
+        discover(kind, MovieFeed.POPULAR, skip, genre, forceRefresh).titles
 
-    internal suspend fun discover(kind: MovieKind, feed: MovieFeed, skip: Int = 0, genre: String? = null): MoviePage {
+    internal suspend fun discover(
+        kind: MovieKind,
+        feed: MovieFeed,
+        skip: Int = 0,
+        genre: String? = null,
+        forceRefresh: Boolean = false,
+    ): MoviePage {
         val extras = buildList {
             val category = if (feed == MovieFeed.NEW) LocalDate.now().year.toString() else genre
             category?.takeIf(String::isNotBlank)?.let { add("genre" to it) }
             if (skip > 0) add("skip" to skip.toString())
         }
-        val raw = catalog(kind, extras, feed)
+        val raw = catalog(kind, extras, feed, forceRefresh = forceRefresh)
         val titles = raw.mapParallel { item ->
             parse(kind, item, includeEpisodes = false)
         }.filterNotNull().distinctBy(MovieTitle::imdbId)
@@ -136,6 +142,7 @@ class MoviesCatalog(private val client: OkHttpClient = OkHttpClient()) {
         kind: MovieKind,
         extras: List<Pair<String, String>>,
         feed: MovieFeed = MovieFeed.POPULAR,
+        forceRefresh: Boolean = false,
     ): List<JSONObject> {
         val url = CINEMETA.newBuilder()
             .addPathSegments("catalog/${kind.addonType}")
@@ -150,7 +157,7 @@ class MoviesCatalog(private val client: OkHttpClient = OkHttpClient()) {
                 }
             }
             .build()
-        return json(cinemetaRequest(url))?.optJSONArray("metas").objects()
+        return json(cinemetaRequest(url), bypassCache = forceRefresh)?.optJSONArray("metas").objects()
     }
 
     private suspend fun metadata(kind: MovieKind, imdbId: String): JSONObject? {
@@ -225,26 +232,32 @@ class MoviesCatalog(private val client: OkHttpClient = OkHttpClient()) {
         animeMappings.get(imdbId)?.let { return it }
         val url = ANIME_INDEX.newBuilder().addQueryParameter("imdb_id", imdbId).build()
         val request = Request.Builder().url(url).build()
-        val isAnime = try {
-            client.newCall(request).apply { timeout().timeout(4, TimeUnit.SECONDS) }.readResponse {
-                when {
-                    it.code == 404 -> false
-                    it.isSuccessful -> true
-                    else -> null
+        var isAnime: Boolean? = null
+        repeat(2) { attemptIdx ->
+            if (isAnime != null) return@repeat
+            isAnime = try {
+                client.newCall(request).apply { timeout().timeout(if (attemptIdx == 0) 5 else 6, TimeUnit.SECONDS) }.readResponse {
+                    when {
+                        it.code == 404 -> false
+                        it.isSuccessful -> true
+                        else -> null
+                    }
                 }
+            } catch (_: IOException) {
+                null
             }
-        } catch (_: IOException) {
-            null
         }
-        if (isAnime != null) animeMappings.put(imdbId, isAnime)
+        if (isAnime != null) animeMappings.put(imdbId, isAnime!!)
         return isAnime
     }
 
-    private suspend fun json(request: Request): JSONObject? {
+    private suspend fun json(request: Request, bypassCache: Boolean = false): JSONObject? {
         val url = request.url
-        responses.get(url)?.takeIf {
-            System.nanoTime() - it.loadedAt < TimeUnit.MINUTES.toNanos(3)
-        }?.let { return it.data }
+        if (!bypassCache) {
+            responses.get(url)?.takeIf {
+                System.nanoTime() - it.loadedAt < TimeUnit.MINUTES.toNanos(3)
+            }?.let { return it.data }
+        }
 
         return client.newCall(request).apply { timeout().timeout(12, TimeUnit.SECONDS) }.readResponse {
             if (it.code == 404) return@readResponse null

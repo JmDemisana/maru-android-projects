@@ -1,5 +1,6 @@
 package io.maru.movies
 
+import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
@@ -11,14 +12,19 @@ import android.content.res.Configuration
 import android.graphics.Rect
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.util.Rational
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -36,12 +42,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.ContextCompat
 import androidx.core.util.Consumer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -49,6 +57,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -72,16 +81,24 @@ import io.maru.manime.player.LiveCueRecorder
 import io.maru.manime.player.LocalNanamiPipController
 import io.maru.manime.player.NanamiWatchLayout
 import io.maru.manime.player.NanamiWatchWindowEffect
+import io.maru.manime.player.SnippetExportState
+import io.maru.manime.player.SnippetExporter
+import io.maru.manime.player.SnippetRange
 import io.maru.manime.player.WatchOrientationMode
+import io.maru.manime.player.defaultSnippetRange
+import io.maru.manime.player.setSnippetEndTo
+import io.maru.manime.player.setSnippetStartTo
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -135,6 +152,10 @@ internal fun MoviesPlayback(
     onMinimizedChange: (Boolean) -> Unit = {},
     bottomNavClearance: Dp = 12.dp,
     onOpenTitleDetail: ((MovieTitle) -> Unit)? = null,
+    onTitleHydrated: ((MovieTitle) -> Unit)? = null,
+    onDownloadInstead: ((MovieTitle, MovieEpisode?) -> Unit)? = null,
+    watchedEpisodeKeys: Set<String> = emptySet(),
+    downloadedKeys: Set<String> = emptySet(),
     onSelectEpisode: ((MovieEpisode) -> Unit)? = null,
     onNextEpisode: (() -> Unit)? = null,
     onPreviousEpisode: (() -> Unit)? = null,
@@ -151,13 +172,6 @@ internal fun MoviesPlayback(
     val isFullscreen = isTv ||
         orientationMode == WatchOrientationMode.LOCKED_LANDSCAPE ||
         (orientationMode == WatchOrientationMode.AUTO && isLandscapeConfig)
-
-    LaunchedEffect(orientationMode, isLandscapeConfig) {
-        if (orientationMode == WatchOrientationMode.LOCKED_PORTRAIT && !isLandscapeConfig) {
-            delay(1_500L)
-            orientationMode = WatchOrientationMode.AUTO
-        }
-    }
 
     LaunchedEffect(isMinimized) {
         if (isMinimized) {
@@ -198,30 +212,37 @@ internal fun MoviesPlayback(
         }
     }
 
-    MoviePlaybackSession(
-        title = title,
-        episode = episode,
-        startPosition = startPosition,
-        onProgress = onProgress,
-        onBack = onBack,
-        offlineFile = offlineFile,
-        preferredQuality = preferredQuality,
-        isTv = isTv,
-        catalog = catalog,
-        saved = saved,
-        onToggleSaved = onToggleSaved,
-        isMinimized = isMinimized,
-        onMinimizedChange = onMinimizedChange,
-        isFullscreen = isFullscreen,
-        onRequestFullscreen = requestFullscreen,
-        inPip = inPip,
-        bottomNavClearance = bottomNavClearance,
-        onPlayingStateChanged = { isActivelyPlaying = it },
-        onOpenTitleDetail = onOpenTitleDetail,
-        onSelectEpisode = onSelectEpisode,
-        onNextEpisode = onNextEpisode,
-        onPreviousEpisode = onPreviousEpisode,
-    )
+    val streamKey = movieStreamId(title, episode)
+    key(streamKey) {
+        MoviePlaybackSession(
+            title = title,
+            episode = episode,
+            startPosition = startPosition,
+            onProgress = onProgress,
+            onBack = onBack,
+            offlineFile = offlineFile,
+            preferredQuality = preferredQuality,
+            isTv = isTv,
+            catalog = catalog,
+            saved = saved,
+            onToggleSaved = onToggleSaved,
+            isMinimized = isMinimized,
+            onMinimizedChange = onMinimizedChange,
+            isFullscreen = isFullscreen,
+            onRequestFullscreen = requestFullscreen,
+            inPip = inPip,
+            bottomNavClearance = bottomNavClearance,
+            onPlayingStateChanged = { isActivelyPlaying = it },
+            onOpenTitleDetail = onOpenTitleDetail,
+            onTitleHydrated = onTitleHydrated,
+            onDownloadInstead = onDownloadInstead,
+            watchedEpisodeKeys = watchedEpisodeKeys,
+            downloadedKeys = downloadedKeys,
+            onSelectEpisode = onSelectEpisode,
+            onNextEpisode = onNextEpisode,
+            onPreviousEpisode = onPreviousEpisode,
+        )
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -246,6 +267,10 @@ private fun MoviePlaybackSession(
     bottomNavClearance: Dp,
     onPlayingStateChanged: (Boolean) -> Unit,
     onOpenTitleDetail: ((MovieTitle) -> Unit)?,
+    onTitleHydrated: ((MovieTitle) -> Unit)?,
+    onDownloadInstead: ((MovieTitle, MovieEpisode?) -> Unit)?,
+    watchedEpisodeKeys: Set<String>,
+    downloadedKeys: Set<String>,
     onSelectEpisode: ((MovieEpisode) -> Unit)?,
     onNextEpisode: (() -> Unit)?,
     onPreviousEpisode: (() -> Unit)?,
@@ -253,7 +278,9 @@ private fun MoviePlaybackSession(
     val context = LocalContext.current
     val activity = context.findMoviesActivity()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
     val streamId = movieStreamId(title, episode)
+    val itemDownloadKey = remember(title.imdbId, episode?.id) { downloadKey(title.imdbId, episode) }
     val advisory = remember(title) { deriveMovieAdvisory(title) }
 
     val progressState = remember(streamId) { mutableStateOf(onProgress) }
@@ -279,15 +306,28 @@ private fun MoviePlaybackSession(
         )
     }
 
+    val initialSubsEnabled = remember(preferences) { preferences.getBoolean("subtitles_enabled", false) }
+
     val player = remember(streamId) {
-        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build().apply {
-            setAudioAttributes(AudioAttributes.DEFAULT, true)
+        val renderers = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context, renderers).build().apply {
+            setAudioAttributes(audioAttrs, true)
             setHandleAudioBecomingNoisy(true)
             setPlaybackSpeed(options.speed)
-            trackSelectionParameters = trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !initialSubsEnabled)
+                .build()
         }
     }
 
+    var activeOfflineFile by remember(streamId, offlineFile) { mutableStateOf(offlineFile?.takeIf { it.isFile }) }
+    var useOffline by remember(streamId, offlineFile) { mutableStateOf(offlineFile?.isFile == true) }
     var sources by remember(streamId) { mutableStateOf<List<StremioStreamResult>?>(null) }
     var selected by remember(streamId) { mutableStateOf<StremioStreamResult?>(null) }
     val attempted = remember(streamId) { mutableSetOf<StremioStreamResult>() }
@@ -295,9 +335,8 @@ private fun MoviePlaybackSession(
     var lookupAttempt by remember(streamId) { mutableIntStateOf(0) }
     var completedLookup by remember(streamId) { mutableIntStateOf(-1) }
     var sourceAttempt by remember(streamId) { mutableIntStateOf(0) }
-    var useOffline by remember(streamId, offlineFile) { mutableStateOf(offlineFile?.isFile == true) }
     var activeMedia by remember(streamId) { mutableStateOf<PlayerMedia?>(null) }
-    var resumePosition by remember(streamId) { mutableStateOf(startPosition.coerceAtLeast(0)) }
+    var resumePosition by remember(streamId) { mutableLongStateOf(startPosition.coerceAtLeast(0)) }
     var status by remember(streamId) { mutableStateOf("Finding fastest video source…") }
     var prebufferPercent by remember(streamId) { mutableIntStateOf(0) }
     var failure by remember(streamId) { mutableStateOf<String?>(null) }
@@ -305,7 +344,7 @@ private fun MoviePlaybackSession(
     var ended by remember(streamId) { mutableStateOf(false) }
     var nextCountdown by remember(streamId) { mutableStateOf<Int?>(null) }
     var playIntent by remember(streamId) { mutableStateOf(true) }
-    var wasPlayingBeforeClip by remember(streamId) { mutableStateOf(false) }
+    var isFastHold by remember(streamId) { mutableStateOf(false) }
     var showSettingsSheet by remember(streamId) { mutableStateOf(false) }
     var showVideoSourcesFirst by remember(streamId) { mutableStateOf(false) }
     var controls by remember(streamId) { mutableStateOf(true) }
@@ -313,11 +352,12 @@ private fun MoviePlaybackSession(
     var controlPulse by remember(streamId) { mutableIntStateOf(0) }
     var locked by remember(streamId) { mutableStateOf(false) }
     var videoBoundsRect by remember { mutableStateOf<Rect?>(null) }
+    var videoAspectRatio by remember(streamId) { mutableStateOf(Rational(16, 9)) }
     var wasInPip by remember { mutableStateOf(false) }
     val pipController = LocalNanamiPipController.current
     val supportsPip = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
     var subtitleOptions by remember(streamId) { mutableStateOf<List<SubtitleTrack>?>(null) }
-    var offlineSubtitleTracks by remember(streamId, offlineFile) { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
+    var offlineSubtitleTracks by remember(streamId, activeOfflineFile) { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var segmentOptions by remember(streamId) { mutableStateOf(emptyList<MovieSegment>()) }
     var autoSkipped by remember(streamId) { mutableStateOf(false) }
     var externalSubtitle by remember(streamId) { mutableStateOf<SubtitleTrack?>(null) }
@@ -328,6 +368,41 @@ private fun MoviePlaybackSession(
     var hasRenderedFrame by remember(streamId) { mutableStateOf(false) }
     var isBufferingMidPlay by remember(streamId) { mutableStateOf(false) }
     var showRebuffering by remember(streamId) { mutableStateOf(false) }
+
+    // Docked Clip Studio State (works over live ExoPlayer in BOTH Portrait & Fullscreen!)
+    var showClipStudio by remember(streamId) { mutableStateOf(false) }
+    var clipRange by remember(streamId) { mutableStateOf(SnippetRange(0L, 15_000L)) }
+    var clipPreviewPlaying by remember(streamId) { mutableStateOf(false) }
+    var clipControlsCollapsed by remember(streamId) { mutableStateOf(false) }
+    var clipBurnSubtitles by remember(streamId) { mutableStateOf(true) }
+    var clipExportState by remember(streamId) { mutableStateOf<SnippetExportState>(SnippetExportState.Idle) }
+    var clipExportJob by remember(streamId) { mutableStateOf<Job?>(null) }
+    var pendingClipSeekMs by remember(streamId) { mutableStateOf<Long?>(null) }
+    var wasPlayingBeforeClip by remember(streamId) { mutableStateOf(false) }
+    val snippetExporter = remember(context) { SnippetExporter(context.applicationContext) }
+
+    // Wave 3 Slow-Buffering Telemetry & "Download Instead" State
+    var liveSpeedKbps by remember(streamId) { mutableIntStateOf(0) }
+    var livePeers by remember(streamId) { mutableIntStateOf(0) }
+    var prebufferStartElapsed by remember(streamId, selected, sourceAttempt) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var midBufferStartElapsed by remember(streamId) { mutableLongStateOf(0L) }
+    val stallTimestamps = remember(streamId) { mutableStateListOf<Long>() }
+    var slowBufferReason by remember(streamId) { mutableStateOf<String?>(null) }
+    var slowBufferDismissed by remember(streamId) { mutableStateOf(false) }
+
+    val vaultItems by MoviesDownloadVault.items.collectAsState()
+    val currentDownloadEntry = remember(vaultItems, itemDownloadKey) {
+        vaultItems.firstOrNull { it.key == itemDownloadKey }
+    }
+    val completedOfflineNow = remember(currentDownloadEntry, context) {
+        currentDownloadEntry?.takeIf { it.state == MovieDownloadState.COMPLETE }
+            ?.let { MoviesDownloadVault.completedFile(context, it) }
+    }
+    LaunchedEffect(completedOfflineNow) {
+        if (completedOfflineNow != null) {
+            activeOfflineFile = completedOfflineNow
+        }
+    }
 
     val seasonEpisodes = remember(title.episodes, episode?.season) {
         if (episode == null) emptyList() else title.episodes.filter { it.season == episode.season }
@@ -426,6 +501,7 @@ private fun MoviePlaybackSession(
         }
     }
     val nextCallback by rememberUpdatedState(effectiveNextEpisodeAction)
+    val prevCallback by rememberUpdatedState(effectivePrevEpisodeAction)
 
     fun resetControls() {
         controls = true
@@ -444,7 +520,11 @@ private fun MoviePlaybackSession(
             .putBoolean("swipe_gestures", value.swipeGestures)
             .putBoolean("auto_skip_intro", value.autoSkipIntro)
             .apply()
-        player.setPlaybackSpeed(value.speed)
+        if (!isFastHold) player.setPlaybackSpeed(value.speed)
+    }
+
+    LaunchedEffect(options.speed, isFastHold) {
+        player.setPlaybackSpeed(if (isFastHold) 2.0f else options.speed)
     }
 
     fun captureProgress() {
@@ -476,6 +556,8 @@ private fun MoviePlaybackSession(
         attempted.add(source)
         useOffline = false
         failure = null
+        slowBufferReason = null
+        slowBufferDismissed = false
         sourceAttempt++
         selected = source
         showSettingsSheet = false
@@ -488,15 +570,17 @@ private fun MoviePlaybackSession(
         selected = source
     }
 
-    fun seekTo(position: Long) {
-        if (!ui.seekable) return
-        val value = position.coerceIn(0, ui.duration)
+    fun seekTo(position: Long, revealControls: Boolean = false) {
+        val dur = ui.duration.takeIf { it > 0L } ?: player.duration.coerceAtLeast(0L)
+        if (!ui.seekable && dur <= 0L) return
+        val value = if (dur > 0L) position.coerceIn(0, dur) else position.coerceAtLeast(0L)
         player.seekTo(value)
         resumePosition = value
         ui = ui.copy(position = value)
         ended = false
         nextCountdown = null
-        resetControls()
+        if (value < 15_000L) autoSkipped = false
+        if (revealControls) resetControls()
     }
 
     fun selectTrack(type: Int, track: MovieTrack?) {
@@ -504,10 +588,18 @@ private fun MoviePlaybackSession(
         builder.setTrackTypeDisabled(type, type == C.TRACK_TYPE_TEXT && track == null)
         if (track != null) builder.setOverrideForType(TrackSelectionOverride(track.group.mediaTrackGroup, track.index))
         player.trackSelectionParameters = builder.build()
+        if (type == C.TRACK_TYPE_TEXT) {
+            preferences.edit().putBoolean("subtitles_enabled", track != null).apply()
+            if (track == null || externalSubtitle != null) {
+                externalSubtitle = null
+                ensureTextOverride = null
+            }
+        }
     }
 
     fun selectExternal(track: SubtitleTrack) {
         captureProgress()
+        preferences.edit().putBoolean("subtitles_enabled", true).apply()
         ensureTextOverride = track.url
         externalSubtitle = track
         if (player.currentTracks.groups.any { group ->
@@ -515,12 +607,141 @@ private fun MoviePlaybackSession(
             }) {
             val candidate = movieTrackChoices(player.currentTracks, C.TRACK_TYPE_TEXT)
                 .firstOrNull { it.group.getTrackFormat(it.index).id == track.url }
-            selectTrack(C.TRACK_TYPE_TEXT, candidate)
+            if (candidate != null) {
+                val builder = player.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(candidate.group.mediaTrackGroup, candidate.index))
+                player.trackSelectionParameters = builder.build()
+            }
             ensureTextOverride = null
         }
     }
 
-    // 4-Second Opening Content Advisory when first frame renders (identical to Nanami Anime!)
+    fun togglePlayPause(revealControls: Boolean = true) {
+        playIntent = !player.playWhenReady || ended
+        if (ended) {
+            autoSkipped = false
+            seekTo(0L, revealControls = false)
+        }
+        player.playWhenReady = playIntent
+        if (revealControls) resetControls()
+    }
+
+    fun openClipStudio() {
+        val dur = ui.duration.takeIf { it > 0L } ?: player.duration.coerceAtLeast(0L)
+        if (isTv || dur <= 0L || activeMedia == null) return
+        if (!isFullscreen) onRequestFullscreen(true)
+        wasPlayingBeforeClip = player.playWhenReady
+        player.pause()
+        clipRange = defaultSnippetRange(ui.position, dur)
+        clipPreviewPlaying = false
+        clipControlsCollapsed = false
+        clipExportState = SnippetExportState.Idle
+        showSettingsSheet = false
+        controls = false
+        showClipStudio = true
+    }
+
+    fun closeClipStudio() {
+        clipExportJob?.cancel()
+        clipExportJob = null
+        snippetExporter.cancel()
+        clipPreviewPlaying = false
+        showClipStudio = false
+        if (wasPlayingBeforeClip && playIntent && !ended && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            player.play()
+        }
+        wasPlayingBeforeClip = false
+        resetControls()
+    }
+
+    fun startClipExport() {
+        val media = activeMedia ?: return
+        if (clipExportJob?.isActive == true) return
+        clipPreviewPlaying = false
+        player.pause()
+        val chosenRange = clipRange
+        val includeSubs = clipBurnSubtitles
+        val recordedCues = run {
+            liveCueRecorder.flush(player.currentPosition.coerceAtLeast(0L))
+            liveCueRecorder.snapshot()
+        }
+        val activeSub = externalSubtitle ?: offlineSubtitleTracks.firstOrNull() ?: selected?.subtitles?.firstOrNull {
+            val scheme = Uri.parse(it.url).scheme
+            scheme == "https" || scheme == "file"
+        }
+        val clipSubSizeKey = when {
+            options.subtitleSize <= 0.85f -> "SMALL"
+            options.subtitleSize >= 1.40f -> "EXTRA_LARGE"
+            options.subtitleSize >= 1.20f -> "LARGE"
+            else -> "MEDIUM"
+        }
+        val customName = buildMovieClipDisplayName(title, episode, activeSetNumber, chosenRange.startMs, chosenRange.endMs)
+        clipExportJob = scope.launch {
+            var relay: MoviesMediaRelay? = null
+            try {
+                clipExportState = SnippetExportState.Exporting(null, "Preparing MP4 clip…")
+                val exportUri = if (media.uri.scheme == "nanami-torrent") {
+                    MoviesMediaRelay.start(context, media.factory, media.uri, lan = false).also { relay = it }.let { Uri.parse(it.url) }
+                } else media.uri
+                clipExportState = snippetExporter.exportToGallery(
+                    videoUri = exportUri,
+                    mimeType = null,
+                    headers = selected.takeUnless { useOffline }?.headers.orEmpty(),
+                    animeTitle = title.title,
+                    episodeNum = episode?.episode ?: 0,
+                    range = chosenRange,
+                    burnSubtitles = includeSubs,
+                    externalSubtitleUrl = activeSub?.url,
+                    fallbackSubtitleCues = recordedCues,
+                    subtitleBlackFill = options.subtitleBackground,
+                    subtitleSize = clipSubSizeKey,
+                    albumSubdir = "Nanami Movies",
+                    customDisplayName = customName,
+                    onProgress = { clipExportState = it },
+                )
+            } catch (error: CancellationException) {
+                clipExportState = SnippetExportState.Idle
+                throw error
+            } catch (error: Exception) {
+                clipExportState = SnippetExportState.Error(error.message ?: "Couldn't export the clip.")
+            } finally {
+                relay?.close()
+            }
+        }
+    }
+
+    val clipStoragePerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startClipExport() else clipExportState = SnippetExportState.Error("Allow storage access to save clips to Gallery.")
+    }
+
+    // Throttled live frame seek while dragging clip trimmer handles
+    LaunchedEffect(pendingClipSeekMs) {
+        val target = pendingClipSeekMs ?: return@LaunchedEffect
+        delay(55L)
+        if (showClipStudio) {
+            player.seekTo(target.coerceIn(0L, ui.duration.coerceAtLeast(1L)))
+        }
+    }
+
+    // Clip Studio looping preview on the main ExoPlayer
+    LaunchedEffect(showClipStudio, clipPreviewPlaying, clipRange) {
+        if (!showClipStudio || !clipPreviewPlaying) {
+            if (showClipStudio) player.pause()
+            return@LaunchedEffect
+        }
+        player.seekTo(clipRange.startMs)
+        player.play()
+        while (showClipStudio && clipPreviewPlaying) {
+            if (player.currentPosition >= clipRange.endMs) {
+                player.seekTo(clipRange.startMs)
+            }
+            delay(80L)
+        }
+    }
+
+    // 4-Second Opening Content Advisory when first frame renders
     LaunchedEffect(hasRenderedFrame) {
         if (hasRenderedFrame && !advisoryShownForStream) {
             advisoryShownForStream = true
@@ -530,16 +751,65 @@ private fun MoviePlaybackSession(
         }
     }
 
-    LaunchedEffect(isBufferingMidPlay, hasRenderedFrame) {
+    // Mid-playback rebuffering debounce + Wave 3 stall tracking
+    LaunchedEffect(isBufferingMidPlay, hasRenderedFrame, useOffline) {
         showRebuffering = false
         if (isBufferingMidPlay && hasRenderedFrame) {
+            val start = SystemClock.elapsedRealtime()
+            midBufferStartElapsed = start
             delay(250L)
             showRebuffering = true
+            if (!useOffline && !isTv) {
+                // Watch for prolonged single stall (>= 8s)
+                delay(7_750L)
+                if (isBufferingMidPlay && midBufferStartElapsed == start && !slowBufferDismissed) {
+                    slowBufferReason = "Playback stalled while buffering"
+                }
+            }
+        } else {
+            val startedAt = midBufferStartElapsed
+            midBufferStartElapsed = 0L
+            if (!useOffline && !isTv && startedAt > 0L) {
+                val dur = SystemClock.elapsedRealtime() - startedAt
+                if (dur >= 1_500L) {
+                    val now = SystemClock.elapsedRealtime()
+                    stallTimestamps.add(now)
+                    stallTimestamps.removeAll { now - it > 75_000L }
+                    if (stallTimestamps.size >= 3 && !slowBufferDismissed) {
+                        slowBufferReason = "Repeated buffering detected"
+                    }
+                }
+            }
+        }
+    }
+
+    // Wave 3 Initial Prebuffer Slowness & Direct HTTP Startup Watchdog
+    LaunchedEffect(streamId, hasRenderedFrame, useOffline, selected, sourceAttempt, failure, activeMedia) {
+        if (hasRenderedFrame || useOffline || isTv || failure != null) return@LaunchedEffect
+        if (selected == null && activeMedia == null) return@LaunchedEffect
+        delay(11_000L)
+        if (!hasRenderedFrame && failure == null && !slowBufferDismissed) {
+            if (liveSpeedKbps < 300) {
+                slowBufferReason = if (liveSpeedKbps > 0) "Buffering slowly" else "Source responding slowly"
+            }
+        }
+        delay(4_000L)
+        if (!hasRenderedFrame && failure == null && !slowBufferDismissed) {
+            slowBufferReason = "Taking longer than usual to buffer"
+        }
+        // Direct HTTP startup timeout (30s total) so direct links never spin forever
+        val mediaNow = activeMedia
+        if (mediaNow != null && !mediaNow.torrent && !hasRenderedFrame && failure == null) {
+            delay(15_000L)
+            if (!hasRenderedFrame && failure == null) {
+                failure = "Direct video stream timed out."
+            }
         }
     }
 
     BackHandler(!isMinimized && !inPip) {
         when {
+            showClipStudio -> closeClipStudio()
             showSettingsSheet -> showSettingsSheet = false
             isTv && controls -> controls = false
             locked -> {
@@ -560,12 +830,76 @@ private fun MoviePlaybackSession(
         if (inPip) {
             wasInPip = true
             showSettingsSheet = false
+            if (showClipStudio) {
+                clipPreviewPlaying = false
+                showClipStudio = false
+            }
             controls = false
         } else {
             resetControls()
         }
     }
 
+    // Bind Activity-level media key bridge for earbuds/headset Play/Pause/Next/Prev even while minimized!
+    val latestTogglePlayPause by rememberUpdatedState { togglePlayPause(revealControls = false) }
+    val latestSeekTo by rememberUpdatedState { pos: Long -> seekTo(pos, revealControls = false) }
+    val latestUiPosition by rememberUpdatedState(ui.position)
+    DisposableEffect(streamId, player) {
+        ActiveMoviesMediaKeyBridge.handler = { keyEvent ->
+            when (keyEvent.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                    latestTogglePlayPause()
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    if (!player.playWhenReady || ended) latestTogglePlayPause()
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    if (player.playWhenReady) {
+                        playIntent = false
+                        player.pause()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                    playIntent = false
+                    player.pause()
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    val cb = nextCallback
+                    if (cb != null) {
+                        captureProgress()
+                        cb()
+                        true
+                    } else false
+                }
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    val cb = prevCallback
+                    if (cb != null) {
+                        captureProgress()
+                        cb()
+                        true
+                    } else false
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    latestSeekTo(latestUiPosition + 10_000L)
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    latestSeekTo(latestUiPosition - 10_000L)
+                    true
+                }
+                else -> false
+            }
+        }
+        onDispose {
+            ActiveMoviesMediaKeyBridge.handler = null
+        }
+    }
+
+    val latestExternalSub by rememberUpdatedState(externalSubtitle)
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -573,9 +907,27 @@ private fun MoviePlaybackSession(
                 isBufferingMidPlay = false
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = videoSize.width.toFloat() / videoSize.height.toFloat()
+                    // Clamp to Android PiP supported aspect range (~0.42 to 2.39)
+                    videoAspectRatio = when {
+                        ratio < 0.45f -> Rational(9, 20)
+                        ratio > 2.35f -> Rational(235, 100)
+                        else -> Rational(videoSize.width, videoSize.height)
+                    }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!showClipStudio) {
+                    playIntent = playWhenReady
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBufferingMidPlay = playbackState == Player.STATE_BUFFERING && hasRenderedFrame
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState == Player.STATE_ENDED && !showClipStudio) {
                     captureProgress()
                     ended = true
                     resetControls()
@@ -584,7 +936,14 @@ private fun MoviePlaybackSession(
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w("MoviesPlayback", "Media3 playback failed: ${error.errorCodeName}")
-                failure = "This video source stopped playing."
+                if (latestExternalSub != null) {
+                    // External subtitle failure must NEVER crash the underlying video source!
+                    externalSubtitle = null
+                    ensureTextOverride = null
+                    Toast.makeText(context, "Couldn't load external subtitle; continuing playback.", Toast.LENGTH_SHORT).show()
+                } else {
+                    failure = "This video source stopped playing."
+                }
             }
 
             override fun onCues(cueGroup: CueGroup) {
@@ -594,10 +953,65 @@ private fun MoviePlaybackSession(
                 liveCueRecorder.onCues(player.currentPosition.coerceAtLeast(0L), text)
             }
         }
+
+        // ForwardingPlayer handles Bluetooth AVRCP Play-from-Ended and Next/Previous Episode cleanly!
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun getAvailableCommands(): Player.Commands {
+                val base = super.getAvailableCommands().buildUpon()
+                if (nextCallback != null) {
+                    base.add(COMMAND_SEEK_TO_NEXT)
+                    base.add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                }
+                if (prevCallback != null) {
+                    base.add(COMMAND_SEEK_TO_PREVIOUS)
+                    base.add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                }
+                return base.build()
+            }
+
+            override fun play() {
+                if (playbackState == STATE_ENDED) {
+                    ended = false
+                    autoSkipped = false
+                    nextCountdown = null
+                    seekTo(0L)
+                }
+                playIntent = true
+                super.play()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady && playbackState == STATE_ENDED) {
+                    ended = false
+                    autoSkipped = false
+                    nextCountdown = null
+                    seekTo(0L)
+                }
+                playIntent = playWhenReady
+                super.setPlayWhenReady(playWhenReady)
+            }
+
+            override fun seekToNext() {
+                nextCallback?.let { captureProgress(); it() } ?: super.seekToNext()
+            }
+
+            override fun seekToNextMediaItem() {
+                nextCallback?.let { captureProgress(); it() } ?: super.seekToNextMediaItem()
+            }
+
+            override fun seekToPrevious() {
+                prevCallback?.let { captureProgress(); it() } ?: super.seekToPrevious()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                prevCallback?.let { captureProgress(); it() } ?: super.seekToPreviousMediaItem()
+            }
+        }
+
         val session = runCatching {
             val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
                 ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            MediaSession.Builder(context, player).setId(streamId).apply {
+            MediaSession.Builder(context, sessionPlayer).setId(streamId).apply {
                 if (intent != null) setSessionActivity(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE))
             }.build()
         }.getOrNull()
@@ -618,6 +1032,8 @@ private fun MoviePlaybackSession(
         player.addListener(listener)
         lifecycle.addObserver(lifecycleObserver)
         onDispose {
+            clipExportJob?.cancel()
+            snippetExporter.cancel()
             captureProgress()
             lifecycle.removeObserver(lifecycleObserver)
             player.removeListener(listener)
@@ -651,25 +1067,29 @@ private fun MoviePlaybackSession(
         }
     }
 
-    LaunchedEffect(streamId, useOffline) {
-        if (!useOffline && segmentOptions.isEmpty()) segmentOptions = findMovieSegments(title, episode)
+    // Fetch IntroDB segments even for downloaded episodes (fails open silently offline!)
+    LaunchedEffect(streamId) {
+        if (segmentOptions.isEmpty()) segmentOptions = findMovieSegments(title, episode)
     }
 
     val activeSegment = if (ui.seekable) segmentOptions.firstOrNull { it.at(ui.position, ui.duration) } else null
     LaunchedEffect(activeSegment, options.autoSkipIntro, ui.playing) {
         if (activeSegment?.type == MovieSegmentType.INTRO && options.autoSkipIntro && ui.playing && !autoSkipped) {
             autoSkipped = true
-            seekTo(activeSegment.end)
+            seekTo(activeSegment.end, revealControls = false)
         }
     }
 
-    LaunchedEffect(streamId, selected, sourceAttempt, useOffline, offlineFile) {
+    LaunchedEffect(streamId, selected, sourceAttempt, useOffline, activeOfflineFile) {
         activeMedia = null
         failure = null
         ended = false
         hasRenderedFrame = false
         isBufferingMidPlay = false
         prebufferPercent = 0
+        liveSpeedKbps = 0
+        livePeers = 0
+        prebufferStartElapsed = SystemClock.elapsedRealtime()
         ui = MoviePlaybackUi(position = resumePosition)
         val source = selected
         val unitLabel = when {
@@ -677,12 +1097,13 @@ private fun MoviePlaybackSession(
             episode != null -> "Episode ${episode.episode}"
             else -> "Movie"
         }
-        if (useOffline && offlineFile != null) {
+        val savedOffline = activeOfflineFile
+        if (useOffline && savedOffline != null && savedOffline.isFile) {
             status = "Opening saved download…"
             offlineSubtitleTracks = withContext(Dispatchers.IO) {
-                NanamiCastSubtitleHelper.loadOfflineVttFiles(offlineFile, context.cacheDir)
+                NanamiCastSubtitleHelper.loadOfflineVttFiles(savedOffline, context.cacheDir)
             }.map { SubtitleTrack(url = Uri.fromFile(it.file).toString(), language = it.language) }
-            activeMedia = PlayerMedia(Uri.fromFile(offlineFile), DefaultDataSource.Factory(context))
+            activeMedia = PlayerMedia(Uri.fromFile(savedOffline), DefaultDataSource.Factory(context))
             return@LaunchedEffect
         }
         if (source == null) return@LaunchedEffect
@@ -696,21 +1117,35 @@ private fun MoviePlaybackSession(
         status = "Connecting to $unitLabel stream…"
         prebufferPercent = 5
         try {
-            withMoviesTorrent(context.cacheDir, source, episode, enforceTvBudget = isTv, onBufferProgress = { buf ->
-                val speedLabel = if (buf.speedKbps >= 1024) {
-                    String.format(Locale.US, "%.1f MB/s", buf.speedKbps / 1024.0)
-                } else {
-                    "${buf.speedKbps} KB/s"
-                }
-                withContext(Dispatchers.Main) {
-                    prebufferPercent = buf.percent
-                    status = if (buf.peers > 0 || buf.speedKbps > 0) {
-                        "Buffering $unitLabel (${buf.percent}% • $speedLabel)"
+            withMoviesTorrent(
+                cacheDir = context.cacheDir,
+                source = source,
+                episode = episode,
+                enforceTvBudget = isTv,
+                onBufferProgress = { buf ->
+                    val speedLabel = if (buf.speedKbps >= 1024) {
+                        String.format(Locale.US, "%.1f MB/s", buf.speedKbps / 1024.0)
                     } else {
-                        "Buffering $unitLabel (${buf.percent}% • 0 KB/s)"
+                        "${buf.speedKbps} KB/s"
                     }
-                }
-            }) { uri, factory ->
+                    withContext(Dispatchers.Main) {
+                        prebufferPercent = buf.percent
+                        liveSpeedKbps = buf.speedKbps
+                        livePeers = buf.peers
+                        status = if (buf.peers > 0 || buf.speedKbps > 0) {
+                            "Buffering $unitLabel (${buf.percent}% • $speedLabel)"
+                        } else {
+                            "Connecting $unitLabel (${buf.percent}%)"
+                        }
+                    }
+                },
+                onLiveStats = { stats ->
+                    withContext(Dispatchers.Main) {
+                        liveSpeedKbps = stats.speedKbps
+                        livePeers = stats.peers
+                    }
+                },
+            ) { uri, factory ->
                 withContext(Dispatchers.Main) {
                     prebufferPercent = 100
                     activeMedia = PlayerMedia(uri, factory, torrent = true)
@@ -795,8 +1230,9 @@ private fun MoviePlaybackSession(
         sourceAttempt++
     }
 
+    // Efficient playback poller: avoids unnecessary recompositions when paused/minimized & throttles disk progress writes!
     LaunchedEffect(player) {
-        var ticks = 0
+        var lastSavedAtMs = 0L
         while (true) {
             val duration = player.duration.coerceAtLeast(0)
             val tracks = player.currentTracks
@@ -805,11 +1241,15 @@ private fun MoviePlaybackSession(
                 val match = movieTrackChoices(tracks, C.TRACK_TYPE_TEXT)
                     .firstOrNull { it.group.getTrackFormat(it.index).id == pending }
                 if (match != null) {
-                    selectTrack(C.TRACK_TYPE_TEXT, match)
+                    val builder = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(match.group.mediaTrackGroup, match.index))
+                    player.trackSelectionParameters = builder.build()
                     ensureTextOverride = null
                 }
             }
-            ui = MoviePlaybackUi(
+            val nextUi = MoviePlaybackUi(
                 position = if (duration > 0) player.currentPosition.coerceIn(0, duration) else resumePosition,
                 duration = duration,
                 buffered = player.bufferedPosition.coerceAtLeast(0),
@@ -818,13 +1258,26 @@ private fun MoviePlaybackSession(
                 seekable = player.isCurrentMediaItemSeekable && duration > 0,
                 tracks = tracks,
             )
-            if (++ticks % 8 == 0 && player.isPlaying) captureProgress()
-            delay(200)
+            if (nextUi != ui) {
+                ui = nextUi
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (player.isPlaying && now - lastSavedAtMs >= 5_000L) {
+                lastSavedAtMs = now
+                captureProgress()
+            }
+            val pollDelayMs = when {
+                showClipStudio -> 100L
+                player.isPlaying && !isMinimized -> 250L
+                player.isPlaying -> 600L
+                else -> 500L
+            }
+            delay(pollDelayMs)
         }
     }
 
-    LaunchedEffect(ui.playing, controlPulse, controls, showSettingsSheet, locked, isScrubbing) {
-        if ((ui.playing || locked) && controls && !showSettingsSheet && !isScrubbing) {
+    LaunchedEffect(ui.playing, controlPulse, controls, showSettingsSheet, showClipStudio, locked, isScrubbing) {
+        if ((ui.playing || locked) && controls && !showSettingsSheet && !showClipStudio && !isScrubbing) {
             delay(4_000)
             controls = false
         }
@@ -856,6 +1309,57 @@ private fun MoviePlaybackSession(
         else -> null
     }
 
+    // Compose Wave 3 Slow-Buffering UI State
+    val slowBufferUi = remember(
+        useOffline,
+        isTv,
+        slowBufferReason,
+        slowBufferDismissed,
+        liveSpeedKbps,
+        currentDownloadEntry,
+        completedOfflineNow,
+    ) {
+        val isDownloadingNow = currentDownloadEntry != null && currentDownloadEntry.isInProgressOrWaiting
+        val isOfflineReady = !useOffline && completedOfflineNow != null
+        val speedText = if (liveSpeedKbps > 0) {
+            if (liveSpeedKbps >= 1024) String.format(Locale.US, "%.1f MB/s", liveSpeedKbps / 1024.0) else "$liveSpeedKbps KB/s"
+        } else null
+        val showBanner = !useOffline && !slowBufferDismissed && (slowBufferReason != null || isDownloadingNow || isOfflineReady)
+        MovieSlowBufferUi(
+            visible = showBanner,
+            reasonLabel = slowBufferReason.orEmpty(),
+            speedLabel = speedText,
+            isDownloading = isDownloadingNow,
+            downloadPercent = currentDownloadEntry?.progress?.fraction?.times(100f)?.roundToInt()?.coerceIn(0, 99),
+            downloadStatusText = currentDownloadEntry?.message,
+            isOfflineReady = isOfflineReady,
+        )
+    }
+
+    val triggerDownloadInstead: (() -> Unit)? = if (!isTv && onDownloadInstead != null) {
+        {
+            captureProgress()
+            // Pause live torrent stream so the offline download doesn't fight for bandwidth
+            if (activeMedia?.torrent == true && player.playWhenReady) {
+                playIntent = false
+                player.pause()
+            }
+            onDownloadInstead(title, episode)
+        }
+    } else null
+
+    val switchToOfflineCopy: (() -> Unit)? = completedOfflineNow?.let { readyFile ->
+        {
+            captureProgress()
+            activeOfflineFile = readyFile
+            useOffline = true
+            failure = null
+            slowBufferReason = null
+            slowBufferDismissed = true
+            playIntent = true
+        }
+    }
+
     val sourceBadgeLabel = remember(useOffline, selected, sources, options.speed) {
         val base = if (useOffline) {
             "Downloaded"
@@ -878,16 +1382,9 @@ private fun MoviePlaybackSession(
         }
     }
 
-    fun togglePlayPause() {
-        playIntent = !player.playWhenReady || ended
-        if (ended) seekTo(0)
-        player.playWhenReady = playIntent
-        resetControls()
-    }
-
     val playerRootFocus = remember { FocusRequester() }
-    LaunchedEffect(controls, showSettingsSheet, problem, isMinimized) {
-        if (!isMinimized && !controls && !showSettingsSheet && problem == null) {
+    LaunchedEffect(controls, showSettingsSheet, showClipStudio, problem, isMinimized) {
+        if (!isMinimized && !controls && !showSettingsSheet && !showClipStudio && problem == null) {
             runCatching { playerRootFocus.requestFocus() }
         }
     }
@@ -897,17 +1394,26 @@ private fun MoviePlaybackSession(
         onPlayingStateChanged(isCurrentlyPlaying)
     }
 
-    val latestTogglePlayPause by rememberUpdatedState(::togglePlayPause)
-    val latestSeekTo by rememberUpdatedState(::seekTo)
-    val latestUiPosition by rememberUpdatedState(ui.position)
-    LaunchedEffect(pipController, isTv, supportsPip, isCurrentlyPlaying, problem, videoBoundsRect) {
+    LaunchedEffect(
+        pipController,
+        isTv,
+        supportsPip,
+        isCurrentlyPlaying,
+        hasRenderedFrame,
+        isMinimized,
+        showClipStudio,
+        problem,
+        videoBoundsRect,
+        videoAspectRatio,
+    ) {
         pipController?.onTogglePlayPause = { latestTogglePlayPause() }
         pipController?.onSeekDelta = { delta -> latestSeekTo(latestUiPosition + delta) }
         pipController?.updateState(
             activity = activity,
-            eligible = !isTv && supportsPip && isCurrentlyPlaying && problem == null,
+            eligible = !isTv && supportsPip && hasRenderedFrame && !isMinimized && !showClipStudio && isCurrentlyPlaying && problem == null,
             playing = isCurrentlyPlaying,
             sourceRect = videoBoundsRect,
+            aspectRatio = videoAspectRatio,
         )
     }
 
@@ -918,7 +1424,7 @@ private fun MoviePlaybackSession(
             } else {
                 runCatching {
                     activity.enterPictureInPictureMode(
-                        PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+                        PictureInPictureParams.Builder().setAspectRatio(videoAspectRatio).build(),
                     )
                 }
             }
@@ -939,7 +1445,7 @@ private fun MoviePlaybackSession(
             title.year?.takeIf(String::isNotBlank) ?: "Movie"
         }
     }
-    val progressRatio = if (ui.duration > 0L) (ui.position.toFloat() / ui.duration.toFloat()).coerceIn(0f, 1f) else 0f
+    val latestUiDuration by rememberUpdatedState(ui.duration)
 
     NanamiWatchLayout(
         isTv = isTv,
@@ -951,7 +1457,7 @@ private fun MoviePlaybackSession(
         },
         isFullscreen = isFullscreen,
         onRequestFullscreen = onRequestFullscreen,
-        canDragMinimize = !locked && !showSettingsSheet && !isScrubbing,
+        canDragMinimize = !locked && !showSettingsSheet && !showClipStudio && !isScrubbing,
         bottomNavClearance = bottomNavClearance,
         accentColor = NetflixRed,
         backgroundColor = NetflixBlack,
@@ -962,8 +1468,11 @@ private fun MoviePlaybackSession(
         subtitle = miniSubtitle,
         isPlaying = ui.playing,
         isBuffering = problem == null && (loading != null || showRebuffering),
-        progressFraction = progressRatio,
-        onTogglePlayPause = ::togglePlayPause,
+        progressFractionProvider = {
+            val dur = latestUiDuration
+            if (dur > 0L) (latestUiPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        },
+        onTogglePlayPause = { togglePlayPause(revealControls = false) },
         onClose = {
             captureProgress()
             player.pause()
@@ -984,35 +1493,19 @@ private fun MoviePlaybackSession(
                                     val native = keyEvent.nativeKeyEvent
                                     if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                     when (native.keyCode) {
-                                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                                            togglePlayPause()
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                            if (!player.playWhenReady || ended) togglePlayPause()
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                                            if (player.playWhenReady) togglePlayPause()
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                                            seekTo(ui.position + 10_000L)
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                                            seekTo(ui.position - 10_000L)
+                                        KeyEvent.KEYCODE_SPACE -> {
+                                            togglePlayPause(revealControls = true)
                                             true
                                         }
                                         KeyEvent.KEYCODE_DPAD_LEFT -> {
                                             if (isTv && !controls && !showSettingsSheet && ui.seekable) {
-                                                seekTo(ui.position - 10_000L)
+                                                seekTo(ui.position - 10_000L, revealControls = false)
                                                 true
                                             } else false
                                         }
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                             if (isTv && !controls && !showSettingsSheet && ui.seekable) {
-                                                seekTo(ui.position + 10_000L)
+                                                seekTo(ui.position + 10_000L, revealControls = false)
                                                 true
                                             } else false
                                         }
@@ -1024,7 +1517,7 @@ private fun MoviePlaybackSession(
                                         }
                                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                                             if (isTv && !controls && !showSettingsSheet) {
-                                                togglePlayPause()
+                                                togglePlayPause(revealControls = true)
                                                 true
                                             } else false
                                         }
@@ -1034,6 +1527,7 @@ private fun MoviePlaybackSession(
                         } else Modifier
                     ),
             ) {
+                val appliedSubStyle = remember(streamId) { mutableStateOf<Triple<Boolean, Float, Float>?>(null) }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -1044,21 +1538,30 @@ private fun MoviePlaybackSession(
                     },
                     update = { view ->
                         if (view.player !== player) view.player = player
-                        view.resizeMode = if (isMini) AspectRatioFrameLayout.RESIZE_MODE_FIT else options.fit.resizeMode
-                        view.subtitleView?.apply {
-                            visibility = if (isMini) View.GONE else View.VISIBLE
-                            setApplyEmbeddedFontSizes(false)
-                            setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * options.subtitleSize)
-                            setStyle(
-                                CaptionStyleCompat(
-                                    android.graphics.Color.WHITE,
-                                    if (options.subtitleBackground) 0xBE000000.toInt() else android.graphics.Color.TRANSPARENT,
-                                    android.graphics.Color.TRANSPARENT,
-                                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                                    android.graphics.Color.BLACK,
-                                    null,
+                        val targetResize = if (isMini) AspectRatioFrameLayout.RESIZE_MODE_FIT else options.fit.resizeMode
+                        if (view.resizeMode != targetResize) view.resizeMode = targetResize
+                        view.subtitleView?.let { subView ->
+                            val targetVis = if (isMini) View.GONE else View.VISIBLE
+                            if (subView.visibility != targetVis) subView.visibility = targetVis
+                            val padFrac = if (controls && isFullscreen && !isCompactPortrait && !showClipStudio) 0.14f else 0.06f
+                            val desiredStyle = Triple(options.subtitleBackground, options.subtitleSize, padFrac)
+                            if (appliedSubStyle.value != desiredStyle) {
+                                appliedSubStyle.value = desiredStyle
+                                subView.setApplyEmbeddedStyles(!options.subtitleBackground)
+                                subView.setApplyEmbeddedFontSizes(false)
+                                subView.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * options.subtitleSize)
+                                subView.setBottomPaddingFraction(padFrac)
+                                subView.setStyle(
+                                    CaptionStyleCompat(
+                                        android.graphics.Color.WHITE,
+                                        if (options.subtitleBackground) 0xBE000000.toInt() else android.graphics.Color.TRANSPARENT,
+                                        android.graphics.Color.TRANSPARENT,
+                                        CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                        android.graphics.Color.BLACK,
+                                        null,
+                                    )
                                 )
-                            )
+                            }
                         }
                     },
                 )
@@ -1081,25 +1584,34 @@ private fun MoviePlaybackSession(
                     ui = ui,
                     sourceBadgeLabel = sourceBadgeLabel,
                     advisory = advisory,
-                    showOpeningAdvisory = !isMini && showOpeningAdvisory && !showSettingsSheet,
+                    showOpeningAdvisory = !isMini && !showClipStudio && showOpeningAdvisory && !showSettingsSheet,
                     segments = segmentOptions,
                     loading = loading,
                     loadingProgressPercent = if (loading != null && !hasRenderedFrame) prebufferPercent else 0,
                     rebuffering = showRebuffering,
                     problem = problem,
-                    controls = !isMini && controls && !inPip && !showSettingsSheet,
-                    locked = !isMini && locked && !inPip,
-                    hideChrome = inPip || isMini,
-                    persistentProgress = options.persistentProgress && !showSettingsSheet,
-                    swipeGestures = options.swipeGestures && !showSettingsSheet && !isCompactPortrait,
-                    skipSegment = activeSegment.takeUnless { showSettingsSheet || isMini },
-                    nextCountdown = nextCountdown.takeUnless { showSettingsSheet || isMini },
+                    controls = !isMini && controls && !inPip && !showSettingsSheet && !showClipStudio,
+                    locked = !isMini && locked && !inPip && !showClipStudio,
+                    hideChrome = inPip || isMini || showClipStudio,
+                    persistentProgress = options.persistentProgress && !showSettingsSheet && !showClipStudio,
+                    swipeGestures = options.swipeGestures && !showSettingsSheet && !showClipStudio && !isCompactPortrait,
+                    skipSegment = activeSegment.takeUnless { showSettingsSheet || showClipStudio || isMini },
+                    nextCountdown = nextCountdown.takeUnless { showSettingsSheet || showClipStudio || isMini },
+                    isTv = isTv,
+                    slowBufferUi = slowBufferUi,
+                    onDownloadInstead = triggerDownloadInstead,
+                    onPlayOffline = switchToOfflineCopy,
+                    onDismissSlowBuffer = { slowBufferDismissed = true },
+                    onFastSpeedHold = { holding -> isFastHold = holding },
+                    onPinchFitMode = { fit -> setOptions(options.copy(fit = fit)) },
                     onScrubChange = { active ->
                         isScrubbing = active
                         if (active) resetControls()
                     },
                     onCancelNext = { nextCountdown = null },
-                    onSkipSegment = { segment -> seekTo(segment.end) },
+                    onSkipSegment = { segment -> seekTo(minOf(segment.end, ui.duration), revealControls = false) },
+                    onSkip85 = { seekTo(ui.position + 85_000L, revealControls = false) },
+                    onOpenClipStudio = if (!isTv && activeMedia != null) ::openClipStudio else null,
                     onToggleControls = { if (controls) controls = false else resetControls() },
                     onBack = chromeBackAction,
                     onSettings = {
@@ -1111,9 +1623,9 @@ private fun MoviePlaybackSession(
                         showSettingsSheet = true
                     },
                     onLock = if (isTv || isCompactPortrait) null else ({ locked = !locked; resetControls() }),
-                    onPip = if (ui.ready) enterPipNow else null,
-                    onTogglePlayback = { togglePlayPause() },
-                    onSeek = ::seekTo,
+                    onPip = if (ui.ready && hasRenderedFrame) enterPipNow else null,
+                    onTogglePlayback = { togglePlayPause(revealControls = !isCompactPortrait) },
+                    onSeek = { pos -> seekTo(pos, revealControls = false) },
                     onPreviousEpisode = effectivePrevEpisodeAction?.let { { captureProgress(); it() } },
                     onNextEpisode = effectiveNextEpisodeAction?.let { { captureProgress(); it() } },
                     readBrightness = { currentBrightness(activity) },
@@ -1141,6 +1653,7 @@ private fun MoviePlaybackSession(
                     },
                     onRetry = {
                         failure = null
+                        slowBufferReason = null
                         if (useOffline) {
                             useOffline = false
                             if (selected == null) sources?.let(::chooseInitial)
@@ -1158,43 +1671,6 @@ private fun MoviePlaybackSession(
                     multiEpisodeCoverage = activeCoverage,
                     setNumber = activeSetNumber,
                     nextEpisodeLabel = nextEpisodeLabel,
-                    tools = { visible ->
-                        val clipSubSizeKey = when {
-                            options.subtitleSize <= 0.85f -> "SMALL"
-                            options.subtitleSize >= 1.40f -> "EXTRA_LARGE"
-                            options.subtitleSize >= 1.20f -> "LARGE"
-                            else -> "MEDIUM"
-                        }
-                        MoviesPlayerTools(
-                            title = title,
-                            episode = episode,
-                            activeSource = selected.takeUnless { useOffline },
-                            mediaUri = activeMedia?.uri,
-                            dataSource = activeMedia?.factory,
-                            position = ui.position,
-                            duration = ui.duration,
-                            activeSubtitle = externalSubtitle ?: offlineSubtitleTracks.firstOrNull(),
-                            subtitleBlackFill = options.subtitleBackground,
-                            subtitleSizeKey = clipSubSizeKey,
-                            captureRecordedCues = {
-                                liveCueRecorder.flush(player.currentPosition.coerceAtLeast(0L))
-                                liveCueRecorder.snapshot()
-                            },
-                            visible = visible && !isMini,
-                            onClipVisibilityChanged = { clipOpen ->
-                                if (clipOpen) {
-                                    if (!isFullscreen) onRequestFullscreen(true)
-                                    wasPlayingBeforeClip = player.playWhenReady
-                                    player.pause()
-                                } else {
-                                    if (wasPlayingBeforeClip && playIntent && !ended &&
-                                        lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                                    ) player.play()
-                                    wasPlayingBeforeClip = false
-                                }
-                            },
-                        )
-                    },
                 )
             }
         },
@@ -1206,16 +1682,17 @@ private fun MoviePlaybackSession(
                 sourceBadgeLabel = sourceBadgeLabel,
                 ui = ui,
                 segments = segmentOptions,
-                skipSegment = activeSegment.takeUnless { showSettingsSheet || isMinimized || loading != null || problem != null },
-                nextCountdown = nextCountdown.takeUnless { showSettingsSheet || isMinimized },
+                skipSegment = activeSegment.takeUnless { showSettingsSheet || showClipStudio || isMinimized || loading != null || problem != null },
+                nextCountdown = nextCountdown.takeUnless { showSettingsSheet || showClipStudio || isMinimized },
                 isSaved = saved,
                 onToggleSaved = onToggleSaved,
                 hasPrevEpisode = effectivePrevEpisodeAction != null,
                 hasNextEpisode = effectiveNextEpisodeAction != null,
                 onScrub = { active -> isScrubbing = active },
-                onSeek = ::seekTo,
-                onTogglePlayback = { togglePlayPause() },
-                onSkipSegment = { segment -> seekTo(segment.end) },
+                onSeek = { pos -> seekTo(pos, revealControls = false) },
+                onTogglePlayback = { togglePlayPause(revealControls = false) },
+                onSkipSegment = { segment -> seekTo(minOf(segment.end, ui.duration), revealControls = false) },
+                onSkip85 = { seekTo(ui.position + 85_000L, revealControls = false) },
                 onCancelNext = { nextCountdown = null },
                 onPreviousEpisode = effectivePrevEpisodeAction?.let { { captureProgress(); it() } },
                 onNextEpisode = effectiveNextEpisodeAction?.let { { captureProgress(); it() } },
@@ -1224,31 +1701,105 @@ private fun MoviePlaybackSession(
                     showVideoSourcesFirst = !hasRenderedFrame || loading != null || problem != null
                     showSettingsSheet = true
                 },
+                onOpenSources = {
+                    showVideoSourcesFirst = true
+                    showSettingsSheet = true
+                },
                 onMinimize = { onMinimizedChange(true) },
-                onEnterPip = if (ui.ready) enterPipNow else null,
+                onEnterPip = if (ui.ready && hasRenderedFrame) enterPipNow else null,
                 onEnterFullscreen = { onRequestFullscreen(true) },
                 onOpenTitleDetail = onOpenTitleDetail?.let { openDetail ->
                     { targetTitle ->
-                        onMinimizedChange(true)
                         openDetail(targetTitle)
                     }
                 },
+                onOpenClipStudio = if (!isTv && activeMedia != null) ::openClipStudio else null,
+                onTitleHydrated = onTitleHydrated,
+                rebuffering = showRebuffering,
+                isLoadingOrError = loading != null || problem != null,
+                isTv = isTv,
+                slowBufferUi = slowBufferUi,
+                onDownloadInstead = triggerDownloadInstead,
+                onPlayOffline = switchToOfflineCopy,
+                onDismissSlowBuffer = { slowBufferDismissed = true },
+                watchedEpisodeKeys = watchedEpisodeKeys,
+                downloadedKeys = downloadedKeys,
                 multiEpisodeCoverage = activeCoverage,
                 setNumber = activeSetNumber,
                 nextEpisodeLabel = nextEpisodeLabel,
             )
         },
         fullOverlayContent = {
+            if (showClipStudio && !inPip && activeMedia != null) {
+                val hasExtSub = externalSubtitle != null || offlineSubtitleTracks.isNotEmpty() ||
+                    selected?.subtitles.orEmpty().any {
+                        val scheme = Uri.parse(it.url).scheme
+                        scheme == "https" || scheme == "file"
+                    }
+                val hasEmbeddedSub = movieTrackChoices(ui.tracks, C.TRACK_TYPE_TEXT).isNotEmpty()
+                val hasCapturedCues = liveCueRecorder.snapshot().isNotEmpty()
+                MoviesDockedClipOverlay(
+                    durationMs = ui.duration,
+                    currentPositionMs = ui.position,
+                    range = clipRange,
+                    isPreviewPlaying = clipPreviewPlaying,
+                    controlsCollapsed = clipControlsCollapsed,
+                    burnSubtitles = clipBurnSubtitles,
+                    hasExternalSubtitles = hasExtSub,
+                    hasEmbeddedSubtitles = hasEmbeddedSub,
+                    hasCapturedEmbeddedCues = hasCapturedCues,
+                    exportState = clipExportState,
+                    segments = segmentOptions,
+                    onRangeChange = { nextRange, previewPos ->
+                        clipRange = nextRange
+                        clipPreviewPlaying = false
+                        pendingClipSeekMs = previewPos
+                    },
+                    onSetStartAtCurrent = {
+                        val next = setSnippetStartTo(clipRange, ui.position, ui.duration)
+                        clipRange = next
+                        clipPreviewPlaying = false
+                        pendingClipSeekMs = next.startMs
+                    },
+                    onSetEndAtCurrent = {
+                        val next = setSnippetEndTo(clipRange, ui.position, ui.duration)
+                        clipRange = next
+                        clipPreviewPlaying = false
+                        pendingClipSeekMs = next.endMs
+                    },
+                    onToggleCollapse = { clipControlsCollapsed = !clipControlsCollapsed },
+                    onToggleBurnSubtitles = { clipBurnSubtitles = !clipBurnSubtitles },
+                    onTogglePreview = { clipPreviewPlaying = !clipPreviewPlaying },
+                    onExportClick = {
+                        if (Build.VERSION.SDK_INT <= 28 &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            clipStoragePerm.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        } else {
+                            startClipExport()
+                        }
+                    },
+                    onCancelExport = {
+                        clipExportJob?.cancel()
+                        clipExportJob = null
+                        snippetExporter.cancel()
+                        clipExportState = SnippetExportState.Idle
+                    },
+                    onResetExport = { clipExportState = SnippetExportState.Idle },
+                    onDismiss = ::closeClipStudio,
+                )
+            }
+
             val addOnSubtitles = selected?.subtitles.orEmpty().filter { Uri.parse(it.url).scheme == "https" }
             MoviePlaybackSettingsSheet(
-                visible = showSettingsSheet && !inPip,
+                visible = showSettingsSheet && !inPip && !showClipStudio,
                 isTv = isTv,
                 showVideoSourcesFirst = showVideoSourcesFirst,
                 options = options,
                 onOptions = ::setOptions,
                 sources = sources,
                 isOffline = useOffline,
-                offlineAvailable = offlineFile?.isFile == true,
+                offlineAvailable = activeOfflineFile?.isFile == true,
                 selectedSource = selected,
                 onSelectSource = ::chooseSource,
                 onRetrySources = { lookupAttempt++ },

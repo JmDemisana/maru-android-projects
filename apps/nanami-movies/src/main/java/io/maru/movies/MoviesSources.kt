@@ -152,7 +152,12 @@ internal enum class MovieSegmentType(val field: String, val action: String) {
 }
 
 internal data class MovieSegment(val type: MovieSegmentType, val start: Long, val end: Long) {
-    fun at(position: Long, duration: Long): Boolean = position in start until end && end < duration
+    fun at(position: Long, duration: Long): Boolean {
+        if (duration <= 0L || start >= duration) return false
+        val effectiveEnd = if (type == MovieSegmentType.CREDITS) minOf(end, duration) else end
+        if (type != MovieSegmentType.CREDITS && end > duration) return false
+        return position in start until effectiveEnd
+    }
 }
 
 internal suspend fun findMovieSegments(title: MovieTitle, episode: MovieEpisode?): List<MovieSegment> {

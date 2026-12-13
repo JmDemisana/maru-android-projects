@@ -23,6 +23,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -87,6 +89,7 @@ internal fun MovieDetails(
     onDeleteDownload: ((MovieDownload) -> Unit)? = null,
     onCancelDownload: ((MovieDownload) -> Unit)? = null,
     onRetryDownload: ((MovieDownload) -> Unit)? = null,
+    onResumeDownload: ((MovieDownload) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val formFactor = rememberDeviceFormFactor()
@@ -237,7 +240,7 @@ internal fun MovieDetails(
     }
 
     val activeDownloadKeys = remember(titleDownloads) {
-        titleDownloads.filter { it.isActive }.mapTo(mutableSetOf()) { it.key }
+        titleDownloads.filter { it.isInProgressOrWaiting }.mapTo(mutableSetOf()) { it.key }
     }
     val movieDownload = remember(titleDownloads, title.kind) {
         if (title.kind == MovieKind.MOVIE) titleDownloads.firstOrNull { it.episode == null } else null
@@ -266,10 +269,14 @@ internal fun MovieDetails(
         val allWatched = group.episodes.all { progressFor(it)?.completed == true }
         (anchorKey in activeDownloadKeys) && !allWatched
     }
+    val availableSeasonGroupCount = episodeGroups.count { g -> g.episodes.any { it.available } || g.playEpisode.available }
+    val downloadedSeasonGroupCount = episodeGroups.count { g -> isDownloaded(title, g.playEpisode) }
+    val allAvailableSeasonDownloaded = availableSeasonGroupCount > 0 && downloadedSeasonGroupCount >= availableSeasonGroupCount
 
     val activeTab = when {
         title.kind == MovieKind.MOVIE && detailsTab == DetailsTab.EPISODES ->
-            if (onOpenRelated != null) DetailsTab.RELATED else DetailsTab.CAST
+            if (verified != null && onOpenRelated != null) DetailsTab.RELATED else DetailsTab.CAST
+        verified == null && detailsTab == DetailsTab.RELATED -> DetailsTab.CAST
         else -> detailsTab
     }
 
@@ -329,7 +336,7 @@ internal fun MovieDetails(
                     Text("★ $score / 10", color = NetflixGold, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                     Slider(
                         value = score.toFloat(),
-                        onValueChange = { score = it.toInt() },
+                        onValueChange = { score = it.roundToInt().coerceIn(1, 10) },
                         valueRange = 1f..10f,
                         steps = 8,
                         colors = SliderDefaults.colors(
@@ -338,6 +345,17 @@ internal fun MovieDetails(
                             inactiveTrackColor = NetflixBorder,
                         ),
                     )
+                    if (rating > 0) {
+                        TextButton(
+                            onClick = {
+                                onRate(title, 0)
+                                ratingDialog = false
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        ) {
+                            Text("Clear Existing Rating", color = Color(0xFFFF8A80), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -346,8 +364,8 @@ internal fun MovieDetails(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { if (rating > 0) onRate(title, 0); ratingDialog = false }) {
-                    Text(if (rating > 0) "Clear" else "Cancel", color = NetflixTextMuted)
+                TextButton(onClick = { ratingDialog = false }) {
+                    Text("Cancel", color = NetflixTextMuted)
                 }
             },
         )
@@ -363,7 +381,8 @@ internal fun MovieDetails(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(NetflixBlack),
+            .background(NetflixBlack)
+            .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(bottom = 36.dp + miniBottom),
     ) {
@@ -526,6 +545,7 @@ internal fun MovieDetails(
                     if (!isTv && (verified != null || titleDownloads.isNotEmpty()) && onDownload != null) {
                         val movieDownloaded = title.kind == MovieKind.MOVIE && isDownloaded(title, null)
                         val movieActive = title.kind == MovieKind.MOVIE && movieDownload?.isActive == true
+                        val movieWaitingOrPaused = title.kind == MovieKind.MOVIE && (movieDownload?.isWaiting == true || movieDownload?.isPaused == true)
                         val movieFailed = title.kind == MovieKind.MOVIE && movieDownload?.state == MovieDownloadState.FAILED
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -535,6 +555,7 @@ internal fun MovieDetails(
                             val dlEnabled = when {
                                 title.kind == MovieKind.MOVIE && movieDownloaded -> onDeleteDownload != null && movieDownload != null
                                 title.kind == MovieKind.MOVIE && movieActive -> onCancelDownload != null && movieDownload != null
+                                title.kind == MovieKind.MOVIE && movieWaitingOrPaused -> (onResumeDownload != null || onRetryDownload != null) && movieDownload != null
                                 title.kind == MovieKind.MOVIE && movieFailed -> onRetryDownload != null && movieDownload != null
                                 title.kind == MovieKind.MOVIE -> canPlay && verified != null
                                 else -> verified != null && downloadableEpisodes.isNotEmpty()
@@ -546,6 +567,8 @@ internal fun MovieDetails(
                                             deleteDownloadCandidate = movieDownload
                                         title.kind == MovieKind.MOVIE && movieActive && movieDownload != null ->
                                             onCancelDownload?.invoke(movieDownload)
+                                        title.kind == MovieKind.MOVIE && movieWaitingOrPaused && movieDownload != null ->
+                                            (onResumeDownload ?: onRetryDownload)?.invoke(movieDownload)
                                         title.kind == MovieKind.MOVIE && movieFailed && movieDownload != null ->
                                             onRetryDownload?.invoke(movieDownload)
                                         title.kind == MovieKind.MOVIE -> onDownload(title, listOf(null))
@@ -568,11 +591,16 @@ internal fun MovieDetails(
                                     imageVector = when {
                                         movieDownloaded -> Icons.Default.DownloadDone
                                         movieActive -> Icons.Default.Close
+                                        movieWaitingOrPaused -> Icons.Default.PlayArrow
                                         movieFailed -> Icons.Default.Refresh
                                         else -> Icons.Outlined.Download
                                     },
                                     contentDescription = null,
-                                    tint = if (movieDownloaded) NetflixMatchGreen else LocalContentColor.current,
+                                    tint = when {
+                                        movieDownloaded -> NetflixMatchGreen
+                                        movieWaitingOrPaused -> NetflixGold
+                                        else -> LocalContentColor.current
+                                    },
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
@@ -582,6 +610,7 @@ internal fun MovieDetails(
                                             "Remove Download (${android.text.format.Formatter.formatFileSize(context, it)})"
                                         } ?: "Remove Download"
                                         movieActive -> movieDownload?.message ?: "Downloading…"
+                                        movieWaitingOrPaused -> movieDownload?.message ?: "Resume Download"
                                         movieFailed -> "Retry Download"
                                         title.kind == MovieKind.MOVIE -> "Download"
                                         downloadableEpisodes.isEmpty() && activeUnwatchedDownloads > 0 ->
@@ -589,13 +618,31 @@ internal fun MovieDetails(
                                         downloadableEpisodes.isNotEmpty() && activeUnwatchedDownloads > 0 ->
                                             "Download Unwatched (${downloadableEpisodes.size} left • $activeUnwatchedDownloads active)"
                                         downloadableEpisodes.isNotEmpty() -> "Download Unwatched (${downloadableEpisodes.size})"
-                                        else -> "Season Downloaded"
+                                        allAvailableSeasonDownloaded -> "Season Downloaded"
+                                        else -> "All Episodes Watched"
                                     },
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+
+                            if ((movieFailed || movieWaitingOrPaused) && movieDownload != null && onDeleteDownload != null) {
+                                Surface(
+                                    onClick = { onDeleteDownload(movieDownload) },
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = NetflixElevated,
+                                    border = BorderStroke(1.dp, NetflixBorder),
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .width(46.dp)
+                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 5.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Dismiss download", tint = NetflixTextMuted)
+                                    }
+                                }
                             }
 
                             // Cast button strictly ONLY when this movie is downloaded!
@@ -819,13 +866,14 @@ internal fun MovieDetails(
             }
         }
 
-        // 3. Signature Netflix Top-Red-Bar Section Tabs
-        if (verified != null && !blocked) {
+        // 3. Signature Netflix Top-Red-Bar Section Tabs (works offline too so Cast & Details / Episodes stay reachable!)
+        val hasOfflineMetadata = titleDownloads.isNotEmpty() || title.cast.isNotEmpty() || title.directors.isNotEmpty() || title.genres.isNotEmpty() || seasons.isNotEmpty()
+        if ((verified != null || hasOfflineMetadata) && !blocked) {
             item(key = "detail_tabs") {
                 val visibleTabs = DetailsTab.entries.filter {
                     when (it) {
-                        DetailsTab.EPISODES -> title.kind == MovieKind.SERIES
-                        DetailsTab.RELATED -> onOpenRelated != null
+                        DetailsTab.EPISODES -> title.kind == MovieKind.SERIES && seasons.isNotEmpty()
+                        DetailsTab.RELATED -> verified != null && onOpenRelated != null
                         DetailsTab.CAST -> true
                     }
                 }
@@ -848,6 +896,7 @@ internal fun MovieDetails(
                             Column(
                                 modifier = Modifier
                                     .width(IntrinsicSize.Max)
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp)
                                     .selectable(selected = selected, role = Role.Tab) { detailsTab = tab },
                             ) {
                                 Box(
@@ -921,14 +970,20 @@ internal fun MovieDetails(
                         onCast = if (!isTv && epDownloaded && epDownload != null && onCastOffline != null) {
                             { onCastOffline(epDownload) }
                         } else null,
-                        onDeleteDownload = if (!isTv && epDownloaded && epDownload != null && onDeleteDownload != null) {
-                            { deleteDownloadCandidate = epDownload }
+                        onDeleteDownload = if (!isTv && epDownload != null && onDeleteDownload != null) {
+                            {
+                                if (epDownloaded) deleteDownloadCandidate = epDownload
+                                else onDeleteDownload(epDownload)
+                            }
                         } else null,
                         onCancelDownload = if (!isTv && epDownload?.isActive == true && onCancelDownload != null) {
                             { onCancelDownload(epDownload) }
                         } else null,
-                        onRetryDownload = if (!isTv && epDownload?.state == MovieDownloadState.FAILED && onRetryDownload != null) {
-                            { onRetryDownload(epDownload) }
+                        onRetryDownload = if (!isTv && (epDownload?.state == MovieDownloadState.FAILED || epDownload?.isPaused == true || epDownload?.isWaiting == true) && (onResumeDownload != null || onRetryDownload != null)) {
+                            {
+                                if (epDownload.isPaused || epDownload.isWaiting) (onResumeDownload ?: onRetryDownload)?.invoke(epDownload)
+                                else onRetryDownload?.invoke(epDownload)
+                            }
                         } else null,
                         onWatched = onWatched?.let { cb ->
                             { w ->
@@ -1068,14 +1123,17 @@ private fun MovieEpisodeCard(
 
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val isWaitingOrPaused = downloadEntry?.isWaiting == true || downloadEntry?.isPaused == true
     val hasPillAction = downloaded || (downloadEntry?.isActive == true && onCancelDownload != null) ||
-        (downloadEntry?.state == MovieDownloadState.FAILED && onRetryDownload != null) || canDownload
+        ((downloadEntry?.state == MovieDownloadState.FAILED || isWaitingOrPaused) && onRetryDownload != null) || canDownload
     val showCastPill = downloaded && onCast != null
+    val showDismissPill = !downloaded && (downloadEntry?.state == MovieDownloadState.FAILED || isWaitingOrPaused) && onDeleteDownload != null
 
     NetflixCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PagePadding),
+            .padding(horizontal = PagePadding)
+            .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.015f),
     ) {
         Row(
             modifier = Modifier
@@ -1119,10 +1177,11 @@ private fun MovieEpisodeCard(
                                     contentDescription = ep.title,
                                     modifier = Modifier.fillMaxSize(),
                                 )
+                                val hasBottomProgress = idx == cardEpisodes.lastIndex && !watched && progress?.canResume == true && progress.duration > 0L
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
-                                        .padding(4.dp)
+                                        .padding(start = 4.dp, bottom = if (hasBottomProgress) 7.dp else 4.dp)
                                         .background(Color(0xCC0A0A0D), RoundedCornerShape(4.dp))
                                         .padding(horizontal = 5.dp, vertical = 1.5.dp),
                                 ) {
@@ -1217,12 +1276,14 @@ private fun MovieEpisodeCard(
                 if (hasPillAction) {
                     val dlBorder = when {
                         downloaded -> NetflixMatchGreen.copy(alpha = 0.7f)
+                        isWaitingOrPaused -> NetflixGold.copy(alpha = 0.75f)
                         downloadEntry?.state == MovieDownloadState.FAILED -> Color(0xFFFF8A80).copy(alpha = 0.7f)
                         downloadEntry?.isActive == true -> NetflixRed.copy(alpha = 0.7f)
                         else -> NetflixBorder
                     }
                     val dlBg = when {
                         downloaded -> NetflixMatchGreen.copy(alpha = 0.14f)
+                        isWaitingOrPaused -> NetflixGold.copy(alpha = 0.12f)
                         downloadEntry?.isActive == true -> NetflixRed.copy(alpha = 0.12f)
                         else -> NetflixSurface
                     }
@@ -1236,22 +1297,22 @@ private fun MovieEpisodeCard(
                                 when {
                                     downloaded -> onDeleteDownload?.invoke()
                                     downloadEntry?.isActive == true -> onCancelDownload?.invoke()
-                                    downloadEntry?.state == MovieDownloadState.FAILED -> onRetryDownload?.invoke()
+                                    downloadEntry?.state == MovieDownloadState.FAILED || isWaitingOrPaused -> onRetryDownload?.invoke()
                                     canDownload -> onDownload?.invoke()
                                 }
                             },
                             enabled = when {
                                 downloaded -> onDeleteDownload != null
                                 downloadEntry?.isActive == true -> onCancelDownload != null
-                                downloadEntry?.state == MovieDownloadState.FAILED -> onRetryDownload != null
+                                downloadEntry?.state == MovieDownloadState.FAILED || isWaitingOrPaused -> onRetryDownload != null
                                 else -> canDownload
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(17.dp),
                             color = dlBg,
                             border = BorderStroke(1.dp, dlBorder),
-                            modifier = (if (showCastPill) Modifier.width(36.dp) else Modifier.fillMaxWidth())
-                                .height(28.dp)
-                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 14.dp),
+                            modifier = (if (showCastPill) Modifier.width(38.dp) else Modifier.weight(1f))
+                                .height(34.dp)
+                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 17.dp),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = if (showCastPill) 0.dp else 8.dp),
@@ -1263,25 +1324,31 @@ private fun MovieEpisodeCard(
                                         Icons.Default.DownloadDone,
                                         contentDescription = "Remove download",
                                         tint = NetflixMatchGreen,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     downloadEntry?.isActive == true -> Icon(
                                         Icons.Default.Close,
                                         contentDescription = "Cancel download",
                                         tint = NetflixRed,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    isWaitingOrPaused -> Icon(
+                                        Icons.Default.PlayArrow,
+                                        contentDescription = "Resume download",
+                                        tint = NetflixGold,
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     downloadEntry?.state == MovieDownloadState.FAILED -> Icon(
                                         Icons.Default.Refresh,
                                         contentDescription = "Retry download",
                                         tint = NetflixRed,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     else -> Icon(
                                         Icons.Outlined.Download,
                                         contentDescription = "Download",
                                         tint = Color.White,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                 }
                                 if (!showCastPill) {
@@ -1289,14 +1356,16 @@ private fun MovieEpisodeCard(
                                         text = when {
                                             downloaded -> "Remove"
                                             downloadEntry?.isActive == true -> "Cancel"
+                                            isWaitingOrPaused -> "Resume"
                                             downloadEntry?.state == MovieDownloadState.FAILED -> "Retry"
                                             else -> "Download"
                                         },
-                                        fontSize = 11.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         color = when {
                                             downloaded -> NetflixMatchGreen
+                                            isWaitingOrPaused -> NetflixGold
                                             downloadEntry?.isActive == true || downloadEntry?.state == MovieDownloadState.FAILED -> NetflixRed
                                             else -> Color.White
                                         },
@@ -1305,16 +1374,32 @@ private fun MovieEpisodeCard(
                             }
                         }
 
+                        if (showDismissPill && onDeleteDownload != null) {
+                            Surface(
+                                onClick = onDeleteDownload,
+                                shape = RoundedCornerShape(17.dp),
+                                color = NetflixSurface,
+                                border = BorderStroke(1.dp, NetflixBorder),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 17.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Close, contentDescription = "Dismiss download", tint = NetflixTextMuted, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+
                         if (showCastPill && onCast != null) {
                             Surface(
                                 onClick = onCast,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(17.dp),
                                 color = if (isActiveCast) NetflixRed.copy(alpha = 0.2f) else NetflixSurface,
                                 border = BorderStroke(1.dp, if (isActiveCast) NetflixRed else NetflixBorder),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(28.dp)
-                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 14.dp),
+                                    .height(34.dp)
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 17.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -1375,6 +1460,8 @@ private fun MovieEpisodeCard(
                                 fontSize = 12.sp,
                                 color = NetflixTextMuted,
                                 lineHeight = 16.5.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -1402,14 +1489,19 @@ private fun MovieEpisodeCard(
                             fontSize = 12.sp,
                             color = NetflixTextMuted,
                             lineHeight = 16.5.sp,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
                 val dlProgressText = when {
-                    downloadEntry?.state == MovieDownloadState.QUEUED -> "Queued for download"
+                    downloadEntry?.state == MovieDownloadState.QUEUED -> downloadEntry.message ?: "Queued for download"
                     downloadEntry?.state == MovieDownloadState.DOWNLOADING ->
                         downloadEntry.message ?: "Downloading ${((downloadEntry.progress?.fraction ?: 0f) * 100).toInt()}%"
+                    downloadEntry?.state == MovieDownloadState.WAITING_FOR_NETWORK -> downloadEntry.message ?: "Waiting for internet…"
+                    downloadEntry?.state == MovieDownloadState.WAITING_FOR_WIFI -> downloadEntry.message ?: "Waiting for Wi-Fi…"
+                    downloadEntry?.state == MovieDownloadState.PAUSED -> downloadEntry.message ?: "Paused"
                     downloadEntry?.state == MovieDownloadState.FAILED -> downloadEntry.message ?: "Download failed"
                     else -> null
                 }
@@ -1485,9 +1577,15 @@ private fun DownloadEpisodesDialog(
         containerColor = NetflixSurface,
         title = { Text(if (isSets) "Download Sets" else "Download Episodes", color = Color.White, fontWeight = FontWeight.ExtraBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("$available unwatched $unitPlural ready to download", color = NetflixTextMuted, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (available > 5) {
                         NetflixChip("Next 5", selected = false, onClick = { enqueue(5) })
                     }
