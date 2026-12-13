@@ -793,14 +793,22 @@ private fun MoviePlaybackSession(
                 slowBufferReason = if (liveSpeedKbps > 0) "Buffering slowly" else "Source responding slowly"
             }
         }
-        delay(4_000L)
-        if (!hasRenderedFrame && failure == null && !slowBufferDismissed) {
-            slowBufferReason = "Taking longer than usual to buffer"
+        if (liveSpeedKbps >= 1024) {
+            // Actively downloading fast (> 1 MB/s): give large MKV/4K prebuffers extra time before warning
+            delay(17_000L)
+            if (!hasRenderedFrame && failure == null && !slowBufferDismissed) {
+                slowBufferReason = "Taking a while to start"
+            }
+        } else {
+            delay(5_000L)
+            if (!hasRenderedFrame && failure == null && !slowBufferDismissed) {
+                slowBufferReason = if (liveSpeedKbps >= 1024) "Taking a while to start" else "Taking a while to buffer"
+            }
         }
         // Direct HTTP startup timeout (30s total) so direct links never spin forever
         val mediaNow = activeMedia
         if (mediaNow != null && !mediaNow.torrent && !hasRenderedFrame && failure == null) {
-            delay(15_000L)
+            delay(14_000L)
             if (!hasRenderedFrame && failure == null) {
                 failure = "Direct video stream timed out."
             }
@@ -1321,9 +1329,7 @@ private fun MoviePlaybackSession(
     ) {
         val isDownloadingNow = currentDownloadEntry != null && currentDownloadEntry.isInProgressOrWaiting
         val isOfflineReady = !useOffline && completedOfflineNow != null
-        val speedText = if (liveSpeedKbps > 0) {
-            if (liveSpeedKbps >= 1024) String.format(Locale.US, "%.1f MB/s", liveSpeedKbps / 1024.0) else "$liveSpeedKbps KB/s"
-        } else null
+        val speedText = if (liveSpeedKbps in 1..1023) "$liveSpeedKbps KB/s" else null
         val showBanner = !useOffline && !slowBufferDismissed && (slowBufferReason != null || isDownloadingNow || isOfflineReady)
         MovieSlowBufferUi(
             visible = showBanner,

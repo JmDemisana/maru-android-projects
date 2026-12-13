@@ -1453,33 +1453,45 @@ private fun EpisodePlayerScreen(
             if (isOfflinePlayback || offlineOnly || dismissedSlowBanner) slowBufferMessage = null
             return@LaunchedEffect
         }
+        fun formatSlowSpeedSuffix(kbps: Int): String = when {
+            kbps in 1..1023 -> " ($kbps KB/s)"
+            else -> ""
+        }
         val speedKbps = torrentConnection?.speedKbps ?: 0
-        val speedSuffix = if (speedKbps > 0) " ($speedKbps KB/s)" else ""
+        val speedSuffix = formatSlowSpeedSuffix(speedKbps)
 
-        if (torrentConnection?.phase == "range_wait") {
-            slowBufferMessage = "Buffering slowly$speedSuffix • Try downloading instead"
+        if (torrentConnection?.phase == "range_wait" && speedKbps < 1024) {
+            slowBufferMessage = "Buffering slowly$speedSuffix"
             return@LaunchedEffect
         }
         if (recentStallTimestamps.size >= 3) {
-            slowBufferMessage = "Frequent rebuffering$speedSuffix • Download instead for smooth playback"
+            slowBufferMessage = "Frequent rebuffering$speedSuffix"
             return@LaunchedEffect
         }
         if (!hasRenderedFrame && resolveError == null) {
             val elapsed = SystemClock.elapsedRealtime() - initialLoadStartedAt
-            val waitTarget = if (speedKbps in 1..320) 11_000L else 16_000L
+            val waitTarget = when {
+                speedKbps >= 1024 -> 28_000L
+                speedKbps in 1..320 -> 11_000L
+                else -> 16_000L
+            }
             val remaining = (waitTarget - elapsed).coerceAtLeast(0L)
             if (remaining > 0L) delay(remaining)
             if (!hasRenderedFrame && resolveError == null && !dismissedSlowBanner && pendingUndubbedStreams == null) {
                 val curSpeed = torrentConnection?.speedKbps ?: 0
-                val curSuffix = if (curSpeed > 0) " ($curSpeed KB/s)" else ""
-                slowBufferMessage = "Taking a while to buffer$curSuffix • Download instead?"
+                val curSuffix = formatSlowSpeedSuffix(curSpeed)
+                slowBufferMessage = if (curSpeed >= 1024) {
+                    "Taking a while to start"
+                } else {
+                    "Taking a while to buffer$curSuffix"
+                }
             }
         } else if (isPlayerBuffering && hasRenderedFrame && resolveError == null) {
             delay(8_000L)
             if (isPlayerBuffering && hasRenderedFrame && resolveError == null && !dismissedSlowBanner) {
                 val curSpeed = torrentConnection?.speedKbps ?: 0
-                val curSuffix = if (curSpeed > 0) " ($curSpeed KB/s)" else ""
-                slowBufferMessage = "Buffering slowly$curSuffix • Download instead?"
+                val curSuffix = formatSlowSpeedSuffix(curSpeed)
+                slowBufferMessage = "Buffering slowly$curSuffix"
             }
         }
     }
@@ -2489,7 +2501,10 @@ private fun EpisodePlayerScreen(
                                             )
                                         }
                                     } else if (showRebuffering) {
-                                        val liveSpd = torrentConnection?.speedKbps?.takeIf { it > 0 }?.let { " ($it KB/s)" }.orEmpty()
+                                        val liveSpd = torrentConnection?.speedKbps?.takeIf { it > 0 }?.let { kbps ->
+                                            if (kbps >= 1024) String.format(java.util.Locale.US, " (%.1f MB/s)", kbps / 1024.0)
+                                            else " ($kbps KB/s)"
+                                        }.orEmpty()
                                         Text(
                                             text = "Buffering…$liveSpd",
                                             style = MaterialTheme.typography.labelMedium,
@@ -2752,6 +2767,7 @@ private fun EpisodePlayerScreen(
                 isSeekable = isSeekable,
                 isPlaying = wantsPlayback && exoPlayer.playbackState != Player.STATE_ENDED,
                 isBuffering = resolveError == null && (!hasRenderedFrame || showRebuffering),
+                isLoadingOrError = !hasRenderedFrame || resolveError != null,
                 skipIntervals = skipIntervals,
                 activeSkipInterval = activeSkipInterval,
                 autoPlayCountdown = autoPlayCountdown,

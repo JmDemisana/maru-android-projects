@@ -59,6 +59,7 @@ internal fun AnimeWatchInfoSheet(
     isSeekable: Boolean,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    isLoadingOrError: Boolean = false,
     skipIntervals: List<AniSkipInterval>,
     activeSkipInterval: AniSkipInterval?,
     autoPlayCountdown: Int?,
@@ -190,23 +191,25 @@ internal fun AnimeWatchInfoSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 10.dp),
+                    .padding(top = if (isLoadingOrError) 8.dp else 2.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                PlayerTimeline(
-                    position = position,
-                    buffered = buffered,
-                    duration = duration,
-                    isSeekable = isSeekable,
-                    label = qualityBadge,
-                    skipIntervals = skipIntervals,
-                    onScrub = onScrub,
-                    onSeek = onSeek,
-                    isFullscreen = false,
-                    onToggleFullscreen = onEnterFullscreen,
-                    compact = true,
-                    showQualityBadge = false
-                )
+                if (!isLoadingOrError) {
+                    PlayerTimeline(
+                        position = position,
+                        buffered = buffered,
+                        duration = duration,
+                        isSeekable = isSeekable,
+                        label = qualityBadge,
+                        skipIntervals = skipIntervals,
+                        onScrub = onScrub,
+                        onSeek = onSeek,
+                        isFullscreen = false,
+                        onToggleFullscreen = onEnterFullscreen,
+                        compact = true,
+                        showQualityBadge = false
+                    )
+                }
 
                 // Clean Transport Row: Minimize | [Prev] -10s Play/Pause +10s [Next] | Settings
                 Row(
@@ -253,7 +256,7 @@ internal fun AnimeWatchInfoSheet(
                             onClick = onTogglePlayPause,
                             primary = true,
                             compact = true,
-                            isLoading = isBuffering
+                            isLoading = isBuffering && !isLoadingOrError
                         )
                         PlayerTransportButton(
                             icon = Icons.Default.Forward10,
@@ -355,9 +358,12 @@ internal fun AnimeWatchInfoSheet(
                 }
 
                 // Animated Slow-Buffering -> Recommend Download Instead Banner
-                val showSlowBanner = isOfflineCopyReady ||
-                    !downloadProgressLabel.isNullOrBlank() ||
-                    (!slowBufferMessage.isNullOrBlank() && onDownloadInstead != null)
+                // Hidden while PlayerLoading / PlayerProblem is already showing inline actions above
+                val showSlowBanner = !isLoadingOrError && (
+                    isOfflineCopyReady ||
+                        !downloadProgressLabel.isNullOrBlank() ||
+                        (!slowBufferMessage.isNullOrBlank() && onDownloadInstead != null)
+                    )
                 AnimatedVisibility(
                     visible = showSlowBanner,
                     enter = fadeIn() + expandVertically(),
