@@ -4,6 +4,11 @@ Nanami Anime is an Android anime player and AniList companion.
 
 [Download the latest stable APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-latest/nanami-anime-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-rotator/nanami-anime-rotator.apk)
 
+## What's new in 2.2.1
+
+- **Fullscreen `+85s OP` auto-hides cleanly.** Removed the ambient fullscreen `+85s OP` hover so `+85s OP` appears strictly alongside fullscreen media controls and fades away cleanly while watching (portrait `+85s OP` remains pinned cleanly below the video, and AniSkip intro skip pills still appear only during detected opening timestamps).
+- **In-app Rotator updater option.** Added a low-emphasis **Install Latest Rotator (Testing)** button with a pre-release confirmation prompt under **Account → Private Offline Vault & About** for testing development builds in-app without ADB, and updated **Check for Updates** on Rotator builds to also detect newer official Stable releases.
+
 ## What's new in 2.2.0
 
 - **Bluetooth earbuds & headset media controls.** Full Media3 `MediaSessionService` + activity media key bridge so Play/Pause, Next, and Previous buttons on Bluetooth earbuds, wired headsets, lockscreen, and Quick Settings work reliably across fullscreen, portrait, miniplayer, and PiP.
