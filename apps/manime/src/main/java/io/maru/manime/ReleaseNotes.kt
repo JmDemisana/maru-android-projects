@@ -27,6 +27,7 @@ internal object NanamiReleaseNotes {
     const val HEADLINE = "Smoother playback, earbuds controls, resilient downloads & dual Sub/Dub timers"
 
     val HIGHLIGHTS: List<String> = listOf(
+        "Fixed black status bar icons and cutout styling so system bar icons stay crisp white across Light and Dark themes, Android 15/16, and fullscreen exits.",
         "Bluetooth earbuds & headset Play/Pause, Next, and Previous buttons now work reliably in foreground, miniplayer, PiP, and lockscreen.",
         "Always-accessible +85s OP skip button in portrait and fullscreen controls (fading cleanly with media controls), plus silky flingable miniplayer gestures.",
         "New modern gestures: long-press for 2x speed, horizontal drag to scrub, and pinch-to-zoom Fit/Crop.",

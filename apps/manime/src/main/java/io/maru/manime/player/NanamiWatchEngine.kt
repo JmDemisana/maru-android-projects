@@ -344,6 +344,8 @@ fun NanamiWatchWindowEffect(
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
         }
     }
 
@@ -362,6 +364,8 @@ fun NanamiWatchWindowEffect(
             val mask = (if (baseline.statusVisible) WindowInsetsCompat.Type.statusBars() else 0) or
                 (if (baseline.navVisible) WindowInsetsCompat.Type.navigationBars() else 0)
             if (mask != 0) controller.show(mask)
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
         }
     }
 }

@@ -4,6 +4,10 @@ Nanami Anime is an Android anime player and AniList companion.
 
 [Download the latest stable APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-latest/nanami-anime-latest.apk) · [Download the Rotator APK](https://github.com/JmDemisana/maru-android-projects/releases/download/nanami-anime-rotator/nanami-anime-rotator.apk)
 
+## What's new in 2.2.2
+
+- **Fixed black status bar icons and edge-to-edge cutout styling.** Enforced explicit dark-mode transparent system bars with light/white status and navigation icons across Light and Dark device themes, Android 15/16 OEM skins, dialogs, and fullscreen player exits.
+
 ## What's new in 2.2.1
 
 - **Fullscreen `+85s OP` auto-hides cleanly.** Removed the ambient fullscreen `+85s OP` hover so `+85s OP` appears strictly alongside fullscreen media controls and fades away cleanly while watching (portrait `+85s OP` remains pinned cleanly below the video, and AniSkip intro skip pills still appear only during detected opening timestamps).

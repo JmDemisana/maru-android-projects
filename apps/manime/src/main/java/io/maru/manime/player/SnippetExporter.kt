@@ -314,12 +314,15 @@ internal class SnippetExporter(private val context: Context) {
         fallbackSubtitleCues: List<BurnInCue> = emptyList(),
         subtitleBlackFill: Boolean = true,
         subtitleSize: String = "MEDIUM",
+        albumSubdir: String = "Nanami Anime",
+        customDisplayName: String? = null,
         onProgress: (SnippetExportState.Exporting) -> Unit
     ): SnippetExportState.Saved {
         val appContext = context.applicationContext
         val cacheDir = File(appContext.cacheDir, "snippets").apply { mkdirs() }
         val tempFile = File(cacheDir, "clip_${System.currentTimeMillis()}.mp4")
-        val displayName = buildSnippetDisplayName(animeTitle, episodeNum, range.startMs, range.endMs)
+        val displayName = customDisplayName?.takeIf { it.isNotBlank() }
+            ?: buildSnippetDisplayName(animeTitle, episodeNum, range.startMs, range.endMs)
 
         try {
             val clipCues = if (burnSubtitles) {
@@ -366,7 +369,7 @@ internal class SnippetExporter(private val context: Context) {
 
             onProgress(SnippetExportState.Exporting(100, "Saving to Gallery…"))
             val (savedUri, galleryPath) = withContext(Dispatchers.IO) {
-                saveMp4ToGallery(appContext, tempFile, displayName)
+                saveMp4ToGallery(appContext, tempFile, displayName, albumSubdir)
             }
 
             return SnippetExportState.Saved(
@@ -507,9 +510,9 @@ internal class SnippetExporter(private val context: Context) {
     private fun saveMp4ToGallery(
         appContext: Context,
         sourceFile: File,
-        displayName: String
+        displayName: String,
+        albumSubdir: String = "Nanami Anime"
     ): Pair<Uri?, String> {
-        val albumSubdir = "Nanami Anime"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = appContext.contentResolver
             val relativePath = "${Environment.DIRECTORY_MOVIES}/$albumSubdir"
