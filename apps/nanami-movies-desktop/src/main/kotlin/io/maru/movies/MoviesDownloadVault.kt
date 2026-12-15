@@ -64,7 +64,7 @@ internal fun StremioStreamResult.magnetUri(): String? {
         append("magnet:?xt=urn:btih:")
         append(hash.lowercase())
         (providerTrackers + desktopPeerDiscoveryTrackers).distinct()
-            .forEach { tracker -> append("&tr=").append(Uri.encode(tracker)) }
+            .forEach { tracker -> append("&tr=").append(java.net.URLEncoder.encode(tracker, "UTF-8")) }
     }
 }
 
