@@ -1486,7 +1486,7 @@ fun AnimeDetailScreen(
                             wideTabs.forEachIndexed { idx, title ->
                                 val isSelected = safeWideTab == idx
                                 val isTabEnabled = when (title) {
-                                    "Cast" -> castList.isNotEmpty()
+                                    "Cast" -> castList.isNotEmpty() || castLoadFailed
                                     else -> true
                                 }
                                 val label = when (title) {
@@ -1914,7 +1914,10 @@ fun AnimeDetailScreen(
                                                         textAlign = TextAlign.Center
                                                     )
                                                     if (castLoadFailed) {
-                                                        TextButton(onClick = { retryCast++ }) {
+                                                        TextButton(
+                                                            onClick = { retryCast++ },
+                                                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                                                        ) {
                                                             Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
                                                         }
                                                     }
@@ -2042,7 +2045,10 @@ fun AnimeDetailScreen(
                                                 textAlign = TextAlign.Center
                                             )
                                             if (similarLoadError != null) {
-                                                TextButton(onClick = { retrySimilar++ }) {
+                                                TextButton(
+                                                    onClick = { retrySimilar++ },
+                                                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                                                ) {
                                                     Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
                                                 }
                                             }
@@ -2748,7 +2754,8 @@ fun AnimeDetailScreen(
                             }
                             TextButton(
                                 onClick = { retryCast++ },
-                                enabled = !isCastLoading
+                                enabled = !isCastLoading,
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
                             ) {
                                 Text(
                                     text = if (isCastLoading) "Retrying cast…" else "Retry cast lookup",

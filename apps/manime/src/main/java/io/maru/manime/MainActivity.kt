@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -27,7 +28,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -46,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -69,9 +76,13 @@ import io.maru.manime.screens.*
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.NanamiTheaterConfirmBanner
+import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterNavAction
 import io.maru.manime.tv.isAndroidTv
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -236,6 +247,13 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN && !isAndroidTv(this) && NanamiTheaterModeState.isTheaterMode.value) {
+            NanamiTheaterModeState.exitTheaterMode()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (ActiveMediaKeyBridge.dispatch(event)) return true
         // Support Bluetooth/USB Gamepad B button as smooth Back navigation on Android Tablets & TV
@@ -243,7 +261,32 @@ class MainActivity : ComponentActivity() {
             onBackPressedDispatcher.onBackPressed()
             return true
         }
+        if (event.action == KeyEvent.ACTION_DOWN && !isAndroidTv(this) && !NanamiTheaterModeState.isTheaterMode.value && !theaterBypassForPlayer) {
+            val navKey = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> "DPAD_UP" to "↑"
+                KeyEvent.KEYCODE_DPAD_DOWN -> "DPAD_DOWN" to "↓"
+                KeyEvent.KEYCODE_DPAD_LEFT -> "DPAD_LEFT" to "←"
+                KeyEvent.KEYCODE_DPAD_RIGHT -> "DPAD_RIGHT" to "→"
+                KeyEvent.KEYCODE_TAB -> "TAB" to "Tab"
+                else -> null
+            }
+            if (navKey != null) {
+                val isHoriz = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                if (!(theaterBypassForTextInput && isHoriz)) {
+                    val action = NanamiTheaterModeState.onNavigationKeyPressed(navKey.first, navKey.second)
+                    if (action != TheaterNavAction.ALREADY_IN_THEATER) return true
+                }
+            }
+        }
         return super.dispatchKeyEvent(event)
+    }
+
+    companion object {
+        @Volatile
+        internal var theaterBypassForPlayer: Boolean = false
+
+        @Volatile
+        internal var theaterBypassForTextInput: Boolean = false
     }
 
     private fun dispatchIncomingAuth(uri: Uri?) {
@@ -755,6 +798,13 @@ fun AppNavigation(
         else selectedScreen = NavigationScreen.DASHBOARD
     }
 
+    val isTheaterMode = rememberIsTheaterMode()
+    SideEffect {
+        MainActivity.theaterBypassForPlayer = activePlayback != null && !isPlayerMinimized
+        MainActivity.theaterBypassForTextInput = currentRoute is ScreenRoute.Tab &&
+            (selectedScreen == NavigationScreen.SEARCH || selectedScreen == NavigationScreen.SOCIAL)
+    }
+
     CompositionLocalProvider(LocalAniListComposerHost provides composerHost) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -762,52 +812,58 @@ fun AppNavigation(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxSize()) {
-            if (useSideRail && showNavigationBars) {
-                NavigationRail(
-                    containerColor = Color(0xFF0D0E12),
-                    contentColor = Color.White,
-                    header = {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_nanami_anime_logo),
-                            contentDescription = "Nanami Anime",
-                            modifier = Modifier
-                                .padding(top = 12.dp, bottom = 8.dp)
-                                .size(38.dp)
-                        )
-                    }
-                ) {
-                    Spacer(Modifier.height(8.dp))
-                    NavigationScreen.entries.forEach { screen ->
-                        val isSelected = selectedScreen == screen
-                        NavigationRailItem(
-                            selected = isSelected,
-                            onClick = { selectedScreen = screen },
-                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 10.dp),
-                            icon = {
-                                Icon(
-                                    imageVector = screen.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(23.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = screen.title,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
-                                )
-                            },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = CrunchyOrange,
-                                selectedTextColor = CrunchyOrange,
-                                indicatorColor = CrunchyOrange.copy(alpha = 0.14f),
-                                unselectedIconColor = Color(0xFFD5D7DF),
-                                unselectedTextColor = Color(0xFFD5D7DF)
+            AnimatedVisibility(
+                visible = useSideRail && showNavigationBars && !isTheaterMode,
+                enter = slideInHorizontally(tween(240)) { -it } + expandHorizontally(tween(240)) + fadeIn(tween(180)),
+                exit = slideOutHorizontally(tween(220)) { -it } + shrinkHorizontally(tween(220)) + fadeOut(tween(150))
+            ) {
+                Row(modifier = Modifier.fillMaxHeight()) {
+                    NavigationRail(
+                        containerColor = Color(0xFF0D0E12),
+                        contentColor = Color.White,
+                        header = {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_nanami_anime_logo),
+                                contentDescription = "Nanami Anime",
+                                modifier = Modifier
+                                    .padding(top = 12.dp, bottom = 8.dp)
+                                    .size(38.dp)
                             )
-                        )
+                        }
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        NavigationScreen.entries.forEach { screen ->
+                            val isSelected = selectedScreen == screen
+                            NavigationRailItem(
+                                selected = isSelected,
+                                onClick = { selectedScreen = screen },
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 10.dp),
+                                icon = {
+                                    Icon(
+                                        imageVector = screen.icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = screen.title,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
+                                    )
+                                },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = CrunchyOrange,
+                                    selectedTextColor = CrunchyOrange,
+                                    indicatorColor = CrunchyOrange.copy(alpha = 0.14f),
+                                    unselectedIconColor = Color(0xFFD5D7DF),
+                                    unselectedTextColor = Color(0xFFD5D7DF)
+                                )
+                            )
+                        }
                     }
+                    VerticalDivider(color = Color(0xFF1A1B20), thickness = 1.dp)
                 }
-                VerticalDivider(color = Color(0xFF1A1B20), thickness = 1.dp)
             }
 
             Scaffold(
@@ -818,6 +874,194 @@ fun AppNavigation(
                 contentWindowInsets = if (showNavigationBars) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (showNavigationBars) {
+                    AnimatedContent(
+                        targetState = isTheaterMode,
+                        transitionSpec = {
+                            (slideInVertically(tween(240)) { -it / 3 } + fadeIn(tween(200))) togetherWith
+                                (slideOutVertically(tween(180)) { -it / 3 } + fadeOut(tween(140)))
+                        },
+                        label = "android_anime_topbar_theater"
+                    ) { theater ->
+                    if (theater) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color(0xFF10121A),
+                                        1f to CrunchyBgBlack
+                                    )
+                                )
+                                .statusBarsPadding()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(64.dp)
+                                    .focusGroup()
+                                    .padding(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_nanami_anime_logo),
+                                        contentDescription = "Nanami Anime",
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("nanami", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = CrunchyOrange)
+                                        Text("anime", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState())
+                                        .focusGroup(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    NavigationScreen.entries.forEach { screen ->
+                                        val isSelected = selectedScreen == screen
+                                        val pillBg by animateColorAsState(
+                                            targetValue = if (isSelected) CrunchyOrange.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.04f),
+                                            animationSpec = tween(180),
+                                            label = "tv_anime_tab_bg"
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = pillBg,
+                                            border = BorderStroke(1.dp, if (isSelected) CrunchyOrange.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.08f)),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 999.dp, focusedScale = 1.05f)
+                                                .clickable { selectedScreen = screen }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = screen.icon,
+                                                    contentDescription = screen.title,
+                                                    tint = if (isSelected) CrunchyOrange else Color(0xFFE0E3EC),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = screen.title,
+                                                    color = if (isSelected) Color.White else Color(0xFFD5D8E4),
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Live focusable Now Playing pill whenever a video is minimized!
+                                    val miniPlaying = activePlayback?.takeIf { isPlayerMinimized }
+                                    if (miniPlaying != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = CrunchyOrange.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.2.dp, CrunchyOrange.copy(alpha = 0.85f)),
+                                            modifier = Modifier
+                                                .widthIn(max = 220.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 999.dp, focusedScale = 1.05f)
+                                                .clickable { isPlayerMinimized = false }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(Icons.Default.PlayArrow, contentDescription = "Open Now Playing", tint = CrunchyOrange, modifier = Modifier.size(16.dp))
+                                                Text(
+                                                    text = "${miniPlaying.media.title} • E${miniPlaying.episodeNum}",
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (savedAccounts.isNotEmpty()) {
+                                    Surface(
+                                        onClick = { selectedScreen = NavigationScreen.SETTINGS },
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = CrunchyCardBg,
+                                        border = BorderStroke(1.dp, if (anilistToken.isNotBlank()) CrunchyOrange else CrunchyBorder),
+                                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (effectiveUser?.avatarUrl != null) {
+                                                CrossfadeImage(
+                                                    model = effectiveUser.avatarUrl,
+                                                    contentDescription = effectiveUser.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.size(20.dp).clip(CircleShape)
+                                                )
+                                            } else {
+                                                Icon(Icons.Default.PersonOutline, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(18.dp))
+                                            }
+                                            Text(
+                                                text = if (anilistToken.isNotBlank()) anilistUsername else "Guest",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        onClick = { showTvQrAuth = true },
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = CrunchyCardBg,
+                                        border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.7f)),
+                                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Default.PersonOutline, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(16.dp))
+                                            Text("Sign In", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0f to Color.Transparent,
+                                            0.2f to CrunchyOrange.copy(alpha = 0.35f),
+                                            0.8f to CrunchyOrange.copy(alpha = 0.25f),
+                                            1f to Color.Transparent
+                                        )
+                                    )
+                            )
+                        }
+                    } else {
                     TopAppBar(
                         title = {
                             if (selectedScreen == NavigationScreen.DASHBOARD) {
@@ -986,6 +1230,8 @@ fun AppNavigation(
                             titleContentColor = Color.White
                         )
                     )
+                    }
+                    }
                 }
             },
             bottomBar = {
@@ -998,7 +1244,7 @@ fun AppNavigation(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
-                        if (!useSideRail) {
+                        if (!useSideRail && !isTheaterMode) {
                             HorizontalDivider(color = Color(0xFF1A1B20), thickness = 1.dp)
                             NavigationBar(
                                 containerColor = Color(0xFF0D0E12),
@@ -1503,6 +1749,14 @@ fun AppNavigation(
                 onSubmit = req.onSubmit
             )
         }
+
+            NanamiTheaterConfirmBanner(
+                accentColor = CrunchyOrange,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (activePlayback != null && isPlayerMinimized) 96.dp else 24.dp)
+            )
 
         // Modal priority: Force Update > What's New > Soft Update / Announcement (never stack two modals!)
         val remoteNotice = activeRemoteNotice

@@ -63,6 +63,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.maru.manime.*
 import io.maru.manime.tv.nanamiDragScroll
+import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1308,7 +1309,10 @@ fun AniListActivityCard(
                             color = MaruTextMuted,
                             fontSize = 12.sp
                         )
-                        TextButton(onClick = onRetryReplies) {
+                        TextButton(
+                            onClick = onRetryReplies,
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                        ) {
                             Text("Try again", color = CrunchyOrange)
                         }
                     }
@@ -1760,7 +1764,8 @@ fun AniListSocialScreen(
                         )
                         Button(
                             onClick = { reloadNonce++ },
-                            colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
+                            colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                            modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 20.dp)
                         ) {
                             Text("Try Again", fontWeight = FontWeight.ExtraBold)
                         }

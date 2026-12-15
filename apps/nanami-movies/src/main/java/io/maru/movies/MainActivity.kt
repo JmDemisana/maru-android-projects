@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -30,7 +31,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +55,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -66,9 +73,13 @@ import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.player.LocalNanamiPipController
 import io.maru.manime.player.NanamiPipController
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.NanamiTheaterConfirmBanner
+import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterNavAction
 import io.maru.manime.tv.isAndroidTv
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -237,9 +248,41 @@ class MainActivity : ComponentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN && !isAndroidTv(this) && NanamiTheaterModeState.isTheaterMode.value) {
+            NanamiTheaterModeState.exitTheaterMode()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (ActiveMoviesMediaKeyBridge.dispatch(event)) return true
+        if (event.action == KeyEvent.ACTION_DOWN && !isAndroidTv(this) && !NanamiTheaterModeState.isTheaterMode.value && !theaterBypassForPlayer) {
+            val navKey = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> "DPAD_UP" to "↑"
+                KeyEvent.KEYCODE_DPAD_DOWN -> "DPAD_DOWN" to "↓"
+                KeyEvent.KEYCODE_DPAD_LEFT -> "DPAD_LEFT" to "←"
+                KeyEvent.KEYCODE_DPAD_RIGHT -> "DPAD_RIGHT" to "→"
+                KeyEvent.KEYCODE_TAB -> "TAB" to "Tab"
+                else -> null
+            }
+            if (navKey != null) {
+                val isHoriz = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                if (!(theaterBypassForTextInput && isHoriz)) {
+                    val action = NanamiTheaterModeState.onNavigationKeyPressed(navKey.first, navKey.second)
+                    if (action != TheaterNavAction.ALREADY_IN_THEATER) return true
+                }
+            }
+        }
         return super.dispatchKeyEvent(event)
+    }
+
+    companion object {
+        @Volatile
+        internal var theaterBypassForPlayer: Boolean = false
+
+        @Volatile
+        internal var theaterBypassForTextInput: Boolean = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -773,54 +816,66 @@ private fun MoviesApp(
         )
     }
 
+    val isTheaterMode = rememberIsTheaterMode()
+    SideEffect {
+        MainActivity.theaterBypassForPlayer = playback != null && !isPlayerMinimized
+        MainActivity.theaterBypassForTextInput = currentRoute is MoviesRoute.Tab && selectedTab == MoviesNavTab.SEARCH
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(NetflixBlack)) {
         Row(modifier = Modifier.fillMaxSize()) {
-            if (useSideRail && showNavigationChrome) {
-                NavigationRail(
-                    containerColor = Color(0xFF0A0A0D),
-                    contentColor = Color.White,
-                    header = {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_nanami_movies_logo),
-                            contentDescription = "Nanami Movies",
-                            modifier = Modifier
-                                .padding(top = 12.dp, bottom = 8.dp)
-                                .size(38.dp),
-                        )
-                    },
-                ) {
-                    Spacer(Modifier.height(8.dp))
-                    MoviesNavTab.entries.forEach { navItem ->
-                        val isSelected = selectedTab == navItem
-                        NavigationRailItem(
-                            selected = isSelected,
-                            onClick = { selectedTab = navItem },
-                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 10.dp),
-                            icon = {
-                                Icon(
-                                    imageVector = navItem.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(23.dp),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = navItem.title,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                )
-                            },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = NetflixRed,
-                                selectedTextColor = NetflixRed,
-                                indicatorColor = NetflixRed.copy(alpha = 0.16f),
-                                unselectedIconColor = Color(0xFFD5D7DF),
-                                unselectedTextColor = Color(0xFFD5D7DF),
-                            ),
-                        )
+            AnimatedVisibility(
+                visible = useSideRail && showNavigationChrome && !isTheaterMode,
+                enter = slideInHorizontally(tween(240)) { -it } + expandHorizontally(tween(240)) + fadeIn(tween(180)),
+                exit = slideOutHorizontally(tween(220)) { -it } + shrinkHorizontally(tween(220)) + fadeOut(tween(150)),
+            ) {
+                Row(modifier = Modifier.fillMaxHeight()) {
+                    NavigationRail(
+                        containerColor = Color(0xFF0A0A0D),
+                        contentColor = Color.White,
+                        header = {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_nanami_movies_logo),
+                                contentDescription = "Nanami Movies",
+                                modifier = Modifier
+                                    .padding(top = 12.dp, bottom = 8.dp)
+                                    .size(38.dp),
+                            )
+                        },
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        MoviesNavTab.entries.forEach { navItem ->
+                            val isSelected = selectedTab == navItem
+                            NavigationRailItem(
+                                selected = isSelected,
+                                onClick = { selectedTab = navItem },
+                                modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 10.dp),
+                                icon = {
+                                    Icon(
+                                        imageVector = navItem.icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(23.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = navItem.title,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    )
+                                },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = NetflixRed,
+                                    selectedTextColor = NetflixRed,
+                                    indicatorColor = NetflixRed.copy(alpha = 0.16f),
+                                    unselectedIconColor = Color(0xFFD5D7DF),
+                                    unselectedTextColor = Color(0xFFD5D7DF),
+                                ),
+                            )
+                        }
                     }
+                    VerticalDivider(color = Color(0xFF1A1A22), thickness = 1.dp)
                 }
-                VerticalDivider(color = Color(0xFF1A1A22), thickness = 1.dp)
             }
 
             Scaffold(
@@ -837,6 +892,197 @@ private fun MoviesApp(
                 contentWindowInsets = if (showNavigationChrome) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
                 topBar = {
                     if (showNavigationChrome) {
+                        AnimatedContent(
+                            targetState = isTheaterMode,
+                            transitionSpec = {
+                                (slideInVertically(tween(240)) { -it / 3 } + fadeIn(tween(200))) togetherWith
+                                    (slideOutVertically(tween(180)) { -it / 3 } + fadeOut(tween(140)))
+                            },
+                            label = "android_movies_topbar_theater",
+                        ) { theater ->
+                        if (theater) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0f to Color(0xFF120E12),
+                                            1f to NetflixBlack,
+                                        )
+                                    )
+                                    .statusBarsPadding(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(64.dp)
+                                        .focusGroup()
+                                        .padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_nanami_movies_logo),
+                                            contentDescription = "Nanami Movies",
+                                            modifier = Modifier.size(30.dp),
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("nanami", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = NetflixRed)
+                                            Text("movies", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(rememberScrollState())
+                                            .focusGroup(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        MoviesNavTab.entries.forEach { navItem ->
+                                            val isSelected = selectedTab == navItem
+                                            val pillBg by animateColorAsState(
+                                                targetValue = if (isSelected) NetflixRed.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f),
+                                                animationSpec = tween(180),
+                                                label = "tv_movies_tab_bg",
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = pillBg,
+                                                border = BorderStroke(1.dp, if (isSelected) NetflixRed.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.08f)),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 999.dp, focusedScale = 1.05f)
+                                                    .clickable { selectedTab = navItem },
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = navItem.icon,
+                                                        contentDescription = navItem.title,
+                                                        tint = if (isSelected) NetflixRed else Color(0xFFE0E3EC),
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Text(
+                                                        text = navItem.title,
+                                                        color = if (isSelected) Color.White else Color(0xFFD5D8E4),
+                                                        fontSize = 13.sp,
+                                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        val miniPlaying = playback?.takeIf { isPlayerMinimized }
+                                        if (miniPlaying != null) {
+                                            val miniLabel = miniPlaying.episode?.let { ep ->
+                                                "${miniPlaying.title.title} • S${ep.season}:E${ep.episode}"
+                                            } ?: miniPlaying.title.title
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = NetflixRed.copy(alpha = 0.18f),
+                                                border = BorderStroke(1.2.dp, NetflixRed.copy(alpha = 0.85f)),
+                                                modifier = Modifier
+                                                    .widthIn(max = 220.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 999.dp, focusedScale = 1.05f)
+                                                    .clickable { isPlayerMinimized = false },
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Icon(Icons.Default.PlayArrow, contentDescription = "Open Now Playing", tint = NetflixRed, modifier = Modifier.size(16.dp))
+                                                    Text(
+                                                        text = miniLabel,
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (savedSimklAccounts.isNotEmpty()) {
+                                        Surface(
+                                            onClick = { selectedTab = MoviesNavTab.ACCOUNT },
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = NetflixCardBg,
+                                            border = BorderStroke(1.dp, if (accountKey != null) NetflixRed else NetflixBorder),
+                                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 18.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                if (activeSimklAccount?.avatarUrl != null && accountKey != null) {
+                                                    CrossfadeArtwork(
+                                                        model = activeSimklAccount?.avatarUrl,
+                                                        contentDescription = activeSimklAccount?.label,
+                                                        modifier = Modifier.size(20.dp).clip(CircleShape),
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Default.PersonOutline, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(18.dp))
+                                                }
+                                                Text(
+                                                    text = if (accountKey != null) {
+                                                        activeSimklAccount?.username ?: activeSimklAccount?.label?.removePrefix("@") ?: "SIMKL"
+                                                    } else "Guest",
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Surface(
+                                            onClick = { showTvQrAuth = true },
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = NetflixCardBg,
+                                            border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.7f)),
+                                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 18.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(Icons.Default.PersonOutline, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
+                                                Text("Sign In", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                0f to Color.Transparent,
+                                                0.2f to NetflixRed.copy(alpha = 0.42f),
+                                                0.8f to NetflixRed.copy(alpha = 0.25f),
+                                                1f to Color.Transparent,
+                                            )
+                                        ),
+                                )
+                            }
+                        } else {
                         TopAppBar(
                             title = {
                                 if (selectedTab == MoviesNavTab.HOME) {
@@ -1011,6 +1257,8 @@ private fun MoviesApp(
                                 titleContentColor = Color.White,
                             ),
                         )
+                        }
+                        }
                     }
                 },
                 bottomBar = {
@@ -1023,7 +1271,7 @@ private fun MoviesApp(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
                             }
-                            if (!useSideRail) {
+                            if (!useSideRail && !isTheaterMode) {
                                 HorizontalDivider(color = Color(0xFF1A1A22), thickness = 1.dp)
                                 NavigationBar(
                                     containerColor = Color(0xFF0A0A0D),
@@ -1452,6 +1700,14 @@ private fun MoviesApp(
                 },
             )
         }
+
+        NanamiTheaterConfirmBanner(
+            accentColor = NetflixRed,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (!isTv && playback != null && isPlayerMinimized) 96.dp else 24.dp),
+        )
 
         // Modal priority: Force Update > What's New > Soft Update / Announcement (never stack two modals)
         val remoteNotice = activeRemoteNotice

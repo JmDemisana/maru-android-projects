@@ -752,7 +752,10 @@ internal fun MovieDetails(
                     color = NetflixRed,
                     trackColor = NetflixBorder,
                 )
-                details?.isFailure == true -> TextButton(onClick = { retry++ }) {
+                details?.isFailure == true -> TextButton(
+                    onClick = { retry++ },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 8.dp),
+                ) {
                     Text("Couldn't load full details. Tap to retry", color = NetflixRed)
                 }
                 verified == null -> Text("This title is currently unavailable.", color = NetflixTextMuted)

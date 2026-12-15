@@ -743,7 +743,18 @@ class LibMpvPlayer {
         val cleanHex = colorHex.trim().takeIf { it.startsWith("#") && it.length == 7 } ?: "#FFFFFF"
         a.mpv_set_property_string(h, "sub-color", cleanHex)
         val alpha = bgOpacity.coerceIn(0f, 1f)
-        a.mpv_set_property_string(h, "sub-back-color", String.format(Locale.US, "0/0/0/%.2f", alpha))
+        if (alpha > 0.01f) {
+            // Override styled ASS/SSA fonts & border style so Black Fill always renders cleanly like Android.
+            a.mpv_set_property_string(h, "sub-ass-override", "force")
+            a.mpv_set_property_string(h, "sub-border-style", "background-box")
+            a.mpv_set_property_string(h, "sub-border-size", "0")
+            a.mpv_set_property_string(h, "sub-back-color", String.format(Locale.US, "0/0/0/%.2f", alpha))
+        } else {
+            a.mpv_set_property_string(h, "sub-ass-override", "scale")
+            a.mpv_set_property_string(h, "sub-border-style", "outline-and-shadow")
+            a.mpv_set_property_string(h, "sub-border-size", "2.4")
+            a.mpv_set_property_string(h, "sub-back-color", "0/0/0/0.00")
+        }
     }
 
     private fun setOpt(a: LibMpvApi, h: Pointer, key: String, value: String) {

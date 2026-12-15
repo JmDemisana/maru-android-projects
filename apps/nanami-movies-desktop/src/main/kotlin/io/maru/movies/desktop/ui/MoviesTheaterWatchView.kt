@@ -1476,29 +1476,49 @@ internal fun MoviesFloatingMiniplayerCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxSize().clickable { controller.expand() }.padding(end = 8.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusGroup()
+                    .padding(end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                MoviesMpvVideoSurface(
-                    frame = frame,
-                    videoFitMode = "CROP",
-                    onViewportChanged = { _, _ -> controller.mpv.setRenderTargetSize(480, 270) },
-                    modifier = Modifier.width(120.dp).fillMaxHeight()
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(session.title.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val sub = session.currentEpisode?.let { "S${it.season}:E${it.episode} • ${it.title}" } ?: (session.title.year ?: "Movie")
-                    Text(sub, color = NetflixTextMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 6.dp, bottomEnd = 6.dp))
+                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 8.dp, focusedScale = 1.01f)
+                        .clickable { controller.expand() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MoviesMpvVideoSurface(
+                        frame = frame,
+                        videoFitMode = "CROP",
+                        onViewportChanged = { _, _ -> controller.mpv.setRenderTargetSize(480, 270) },
+                        modifier = Modifier.width(120.dp).fillMaxHeight()
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(session.title.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val sub = session.currentEpisode?.let { "S${it.season}:E${it.episode} • ${it.title}" } ?: (session.title.year ?: "Movie")
+                        Text(sub, color = NetflixTextMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                IconButton(onClick = { controller.mpv.togglePlayPause() }) {
+                IconButton(
+                    onClick = { controller.mpv.togglePlayPause() },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)
+                ) {
                     if (mpvState.loaded && mpvState.buffering && !mpvState.paused) {
                         CircularProgressIndicator(color = NetflixRed, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         Icon(if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = "Play / Pause", tint = Color.White)
                     }
                 }
-                IconButton(onClick = { controller.closeSession() }) {
+                IconButton(
+                    onClick = { controller.closeSession() },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)
+                ) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = NetflixTextMuted)
                 }
             }

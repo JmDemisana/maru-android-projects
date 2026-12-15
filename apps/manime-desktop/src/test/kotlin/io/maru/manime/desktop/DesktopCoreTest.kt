@@ -15,6 +15,8 @@ import io.maru.manime.desktop.ui.formatClockSec
 import io.maru.manime.extensions.HentaiCityResolver
 import io.maru.manime.extensions.HentaiGasmResolver
 import io.maru.manime.torrent.torrentEpisodeNumber
+import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterNavAction
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -121,5 +123,35 @@ class DesktopCoreTest {
             "$ANILIST_RATE_LIMIT_MESSAGE\nTrying again in 30s…",
             describeAniListSearchFailure(rateLimitErr, countdownSeconds = 30)
         )
+    }
+
+    @Test
+    fun theaterModeRequiresSameKeyConfirmationAndExitsOnClick() {
+        NanamiTheaterModeState.resetForTests()
+        assertFalse(NanamiTheaterModeState.isTheaterMode.value)
+        assertEquals(
+            TheaterNavAction.ARMED_PROMPT,
+            NanamiTheaterModeState.onNavigationKeyPressed("KEY_DOWN", "↓", nowMs = 1_000L)
+        )
+        assertFalse(NanamiTheaterModeState.isTheaterMode.value)
+        // Different key re-arms without entering yet
+        assertEquals(
+            TheaterNavAction.ARMED_PROMPT,
+            NanamiTheaterModeState.onNavigationKeyPressed("KEY_RIGHT", "→", nowMs = 1_500L)
+        )
+        assertFalse(NanamiTheaterModeState.isTheaterMode.value)
+        // Same key within 4s confirms Theater Mode
+        assertEquals(
+            TheaterNavAction.ENTERED_THEATER,
+            NanamiTheaterModeState.onNavigationKeyPressed("KEY_RIGHT", "→", nowMs = 2_000L)
+        )
+        assertTrue(NanamiTheaterModeState.isTheaterMode.value)
+        assertEquals(
+            TheaterNavAction.ALREADY_IN_THEATER,
+            NanamiTheaterModeState.onNavigationKeyPressed("KEY_DOWN", "↓", nowMs = 2_500L)
+        )
+        // Mouse click cleanly exits Theater Mode
+        NanamiTheaterModeState.exitTheaterMode()
+        assertFalse(NanamiTheaterModeState.isTheaterMode.value)
     }
 }

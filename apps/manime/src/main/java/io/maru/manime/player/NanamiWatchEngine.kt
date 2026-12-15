@@ -23,6 +23,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import io.maru.manime.tv.isAndroidTv
+import io.maru.manime.tv.nanamiFocusHighlight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -714,7 +716,9 @@ fun NanamiWatchLayout(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Row(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusGroup(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Spacer(modifier = Modifier.width(120.dp).fillMaxHeight())
@@ -722,6 +726,8 @@ fun NanamiWatchLayout(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .clip(RoundedCornerShape(6.dp))
+                                .nanamiFocusHighlight(accentColor, cornerRadius = 6.dp, focusedScale = 1.01f)
                                 .clickable(enabled = isMiniNow) { latestOnMinimizedChange(false) }
                                 .padding(horizontal = 10.dp),
                             verticalArrangement = Arrangement.Center
@@ -744,7 +750,9 @@ fun NanamiWatchLayout(
                         }
                         IconButton(
                             onClick = onTogglePlayPause,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier
+                                .size(40.dp)
+                                .nanamiFocusHighlight(accentColor, cornerRadius = 20.dp)
                         ) {
                             if (isBuffering) {
                                 CircularProgressIndicator(
@@ -766,6 +774,7 @@ fun NanamiWatchLayout(
                             modifier = Modifier
                                 .padding(end = 4.dp)
                                 .size(38.dp)
+                                .nanamiFocusHighlight(accentColor, cornerRadius = 19.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,

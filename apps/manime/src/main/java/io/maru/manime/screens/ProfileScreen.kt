@@ -476,7 +476,10 @@ fun ProfileScreen(
                         color = MaruTextMuted,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onLoginClick) {
+                    TextButton(
+                        onClick = onLoginClick,
+                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                    ) {
                         Text("Connect", color = CrunchyOrange, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
@@ -683,7 +686,8 @@ fun ProfileScreen(
                                                         ?.let(::retryFailedDownload)
                                                 }
                                             },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
                                         ) {
                                             Icon(
                                                 Icons.Default.Refresh,
@@ -808,7 +812,10 @@ fun ProfileScreen(
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Couldn't refresh your AniList lists right now.", color = MaruTextMuted)
-                            TextButton(onClick = onRetry) { Text("Try again", color = CrunchyOrange) }
+                            TextButton(
+                                onClick = onRetry,
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                            ) { Text("Try again", color = CrunchyOrange) }
                         }
                     }
                 } else if (listForTab.isEmpty()) {

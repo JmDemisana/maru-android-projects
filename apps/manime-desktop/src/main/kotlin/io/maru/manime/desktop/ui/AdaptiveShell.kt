@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -723,6 +724,7 @@ fun DeviceVolumeHud(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
+                    .nanamiFocusHighlight(accentColor, cornerRadius = 16.dp, focusedScale = 1.04f)
                     .background(if (volume.muted) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
                     .clickable(onClick = onToggleMute),
                 contentAlignment = Alignment.Center
@@ -735,5 +737,465 @@ fun DeviceVolumeHud(
                 )
             }
         }
+    }
+}
+
+/**
+ * Crunchyroll TV-inspired Top Navigation Bar for Theater Mode (Desktop + TV remote navigation).
+ * Moves all tabs AND Desktop simulated controls (Vol -/+, Back, PiP, Exit) cleanly to the top bar,
+ * plus adds a live focusable "Now Playing" pill whenever a miniplayer session is active.
+ */
+@Composable
+fun NanamiTheaterTopBar(
+    activeTab: MainTab,
+    isSubScreen: Boolean,
+    onSelectTab: (MainTab) -> Unit,
+    activeDownloadCount: Int,
+    nowPlayingLabel: String?,
+    nowPlayingPaused: Boolean,
+    onExpandNowPlaying: () -> Unit,
+    activeUsername: String,
+    activeAvatarUrl: String?,
+    isLoggedIn: Boolean,
+    savedAccounts: List<SavedAniListAccount>,
+    isRefreshing: Boolean = false,
+    onRefreshClick: (() -> Unit)? = null,
+    onSignInClick: () -> Unit,
+    onSwitchAccount: (SavedAniListAccount) -> Unit,
+    onUseGuest: () -> Unit,
+    canEnterPip: Boolean,
+    onSystemVolumeUp: () -> Unit,
+    onSystemVolumeDown: () -> Unit,
+    onBackClick: () -> Unit,
+    onHomeClick: () -> Unit,
+    onPipClick: () -> Unit,
+    onExitClick: () -> Unit,
+    brandIcon: ImageBitmap?,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var exitArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(exitArmed) {
+        if (exitArmed) {
+            delay(3_000L)
+            exitArmed = false
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0xFF10121A),
+                    1f to CrunchyBgBlack
+                )
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isSubScreen) 58.dp else 66.dp)
+                .focusGroup()
+                .padding(horizontal = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Brand lockup
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 10.dp, focusedScale = 1.04f)
+                    .clickable(onClick = onHomeClick)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                if (brandIcon != null) {
+                    Image(
+                        bitmap = brandIcon,
+                        contentDescription = "Nanami Anime",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = CrunchyOrange, fontWeight = FontWeight.ExtraBold)) { append("nanami") }
+                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) { append("anime") }
+                    },
+                    fontSize = 17.sp,
+                    maxLines = 1
+                )
+            }
+
+            if (isSubScreen) {
+                // Compact Back + Home pills on sub-screens so remote navigation is effortless
+                TheaterTopActionPill(
+                    label = "Back",
+                    accentColor = CrunchyOrange,
+                    onClick = onBackClick,
+                    leadingIcon = {
+                        TheaterBackTriangleIcon(tint = Color.White)
+                    }
+                )
+                TheaterTopActionPill(
+                    label = "Home",
+                    accentColor = CrunchyOrange,
+                    onClick = onHomeClick,
+                    leadingIcon = {
+                        Icon(Icons.Filled.Home, contentDescription = null, tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp))
+                    }
+                )
+            } else {
+                // Horizontal Crunchyroll TV Tab Strip
+                Row(
+                    modifier = Modifier.focusGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        val selected = tab == activeTab
+                        val pillBg by animateColorAsState(
+                            targetValue = if (selected) CrunchyOrange.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.04f),
+                            animationSpec = tween(180),
+                            label = "theater_tab_bg"
+                        )
+                        val contentTint by animateColorAsState(
+                            targetValue = if (selected) CrunchyOrange else Color(0xFFE0E3EC),
+                            animationSpec = tween(180),
+                            label = "theater_tab_tint"
+                        )
+                        val badge = if (tab == MainTab.LISTS) activeDownloadCount else 0
+
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = pillBg,
+                            border = BorderStroke(1.dp, if (selected) CrunchyOrange.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.07f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 999.dp, focusedScale = 1.05f)
+                                .clickable { onSelectTab(tab) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label,
+                                    tint = contentTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = tab.label,
+                                    color = if (selected) Color.White else Color(0xFFD5D8E4),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                if (badge > 0) {
+                                    Surface(shape = CircleShape, color = CrunchyOrange) {
+                                        Text(
+                                            text = if (badge > 99) "99+" else badge.toString(),
+                                            color = Color.Black,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Black,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live focusable Now Playing pill whenever a video is minimized!
+            AnimatedVisibility(
+                visible = !nowPlayingLabel.isNullOrBlank(),
+                enter = fadeIn(tween(180)) + slideInHorizontally(tween(200)) { -it / 3 },
+                exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -it / 3 }
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = CrunchyOrange.copy(alpha = 0.16f),
+                    border = BorderStroke(1.2.dp, CrunchyOrange.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .widthIn(max = 240.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 999.dp, focusedScale = 1.05f)
+                        .clickable(onClick = onExpandNowPlaying)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (nowPlayingPaused) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = "Open Now Playing",
+                            tint = CrunchyOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = nowPlayingLabel.orEmpty(),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            // Right Cluster: Refresh + Account + Desktop Nav Controls moved to the top bar!
+            Row(
+                modifier = Modifier.focusGroup(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                if (!isSubScreen && onRefreshClick != null) {
+                    TheaterTopIconButton(
+                        contentDescription = "Refresh",
+                        accentColor = CrunchyOrange,
+                        enabled = !isRefreshing,
+                        onClick = onRefreshClick
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                        } else {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Color(0xFFDCE0EC), modifier = Modifier.size(17.dp))
+                        }
+                    }
+                }
+
+                if (!isSubScreen && (activeTab != MainTab.ACCOUNT || isLoggedIn || savedAccounts.isNotEmpty())) {
+                    Box {
+                        Surface(
+                            shape = CircleShape,
+                            color = CrunchyCardBg,
+                            border = BorderStroke(1.dp, if (isLoggedIn) CrunchyOrange.copy(alpha = 0.8f) else CrunchyBorder),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 999.dp, focusedScale = 1.04f)
+                                .clickable {
+                                    if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
+                                    else menuExpanded = true
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (!activeAvatarUrl.isNullOrBlank()) {
+                                    CrossfadeImage(
+                                        model = activeAvatarUrl,
+                                        contentDescription = activeUsername,
+                                        modifier = Modifier.size(19.dp).clip(CircleShape)
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(18.dp))
+                                }
+                                Text(
+                                    text = if (isLoggedIn && activeUsername.isNotBlank()) activeUsername else "Sign In",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            modifier = Modifier.background(CrunchySurface).widthIn(min = 215.dp)
+                        ) {
+                            savedAccounts.forEach { acc ->
+                                val isActive = isLoggedIn && acc.username.equals(activeUsername, ignoreCase = true)
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (isActive) "${acc.username} (Active)" else acc.username,
+                                            color = if (isActive) CrunchyOrange else Color.White,
+                                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onSwitchAccount(acc)
+                                    }
+                                )
+                            }
+                            HorizontalDivider(color = CrunchyBorder)
+                            DropdownMenuItem(
+                                text = { Text("Add AniList Account", color = CrunchyTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSignInClick()
+                                }
+                            )
+                            if (isLoggedIn) {
+                                DropdownMenuItem(
+                                    text = { Text("Switch to Guest Mode", color = MaruTextMuted, fontSize = 13.sp) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onUseGuest()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.width(1.dp).height(22.dp).background(Color.White.copy(alpha = 0.14f)))
+
+                // Desktop Navigation Controls moved up to the Top Bar in Theater Mode!
+                TheaterTopIconButton(
+                    contentDescription = "Volume Down",
+                    accentColor = CrunchyOrange,
+                    onClick = onSystemVolumeDown
+                ) {
+                    Icon(Icons.Filled.Remove, contentDescription = "Volume Down", tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp))
+                }
+                TheaterTopIconButton(
+                    contentDescription = "Volume Up",
+                    accentColor = CrunchyOrange,
+                    onClick = onSystemVolumeUp
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Volume Up", tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp))
+                }
+                if (!isSubScreen) {
+                    TheaterTopIconButton(
+                        contentDescription = "Back",
+                        accentColor = CrunchyOrange,
+                        onClick = onBackClick
+                    ) {
+                        TheaterBackTriangleIcon(tint = Color(0xFFDCE0EC))
+                    }
+                }
+                if (canEnterPip) {
+                    TheaterTopIconButton(
+                        contentDescription = "Picture in Picture",
+                        accentColor = CrunchyTeal,
+                        onClick = onPipClick
+                    ) {
+                        Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = CrunchyTeal, modifier = Modifier.size(16.dp))
+                    }
+                }
+                TheaterTopIconButton(
+                    contentDescription = if (exitArmed) "Press X again to close" else "Close App",
+                    accentColor = if (exitArmed) Color(0xFFFF6B6B) else CrunchyOrange,
+                    highlighted = exitArmed,
+                    onClick = {
+                        if (exitArmed) {
+                            exitArmed = false
+                            onExitClick()
+                        } else {
+                            exitArmed = true
+                            DesktopToastBus.emit("Press X again to close the app")
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close App",
+                        tint = if (exitArmed) Color(0xFFFF6B6B) else Color(0xFFDCE0EC),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        0.2f to CrunchyOrange.copy(alpha = 0.35f),
+                        0.8f to CrunchyOrange.copy(alpha = 0.25f),
+                        1f to Color.Transparent
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+private fun TheaterTopActionPill(
+    label: String,
+    accentColor: Color,
+    onClick: () -> Unit,
+    leadingIcon: @Composable () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .nanamiFocusHighlight(accentColor, cornerRadius = 999.dp, focusedScale = 1.05f)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            leadingIcon()
+            Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun TheaterTopIconButton(
+    contentDescription: String,
+    accentColor: Color,
+    enabled: Boolean = true,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (highlighted) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, if (highlighted) accentColor else Color.White.copy(alpha = 0.10f)),
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .nanamiFocusHighlight(accentColor, cornerRadius = 17.dp, focusedScale = 1.06f)
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            icon()
+        }
+    }
+}
+
+@Composable
+private fun TheaterBackTriangleIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(13.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.78f, h * 0.14f)
+            lineTo(w * 0.18f, h * 0.50f)
+            lineTo(w * 0.78f, h * 0.86f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }

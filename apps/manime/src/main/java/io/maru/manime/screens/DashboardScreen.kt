@@ -68,6 +68,7 @@ import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.nanamiPagerDragScroll
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -272,16 +273,28 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
+    val isTheaterMode = rememberIsTheaterMode()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val isWidescreen = isWidescreenWidth(screenWidthDp)
-    val showShelfArrows = isWidescreen && !isTv
-    val posterWidth = when {
+    val showShelfArrows = isWidescreen && !isTv && !isTheaterMode
+    val showHeroArrows = (isWidescreen && !isTv) || isTheaterMode
+    val targetPosterWidth = when {
+        isTheaterMode -> if (screenWidthDp >= 1280) 204.dp else 184.dp
         screenWidthDp < 360 -> 132.dp
         screenWidthDp >= 1280 -> 186.dp
         isWidescreen -> 170.dp
         else -> 152.dp
     }
-    val horizontalPad = if (isWidescreen) 24.dp else 16.dp
+    val posterWidth by animateDpAsState(
+        targetValue = targetPosterWidth,
+        animationSpec = tween(260),
+        label = "anime_poster_w"
+    )
+    val horizontalPad by animateDpAsState(
+        targetValue = if (isTheaterMode) 28.dp else if (isWidescreen) 24.dp else 16.dp,
+        animationSpec = tween(240),
+        label = "anime_hpad"
+    )
     val knownDubIds by KnownDubRegistry.dubbedIds.collectAsState()
 
     var selectedFilter by rememberSaveable { mutableStateOf(AnimeHomeFilter.ALL) }
@@ -642,7 +655,7 @@ fun DashboardScreen(
                                 }
                             }
 
-                            if (showShelfArrows && spotlightItems.size > 1) {
+                            if (showHeroArrows && spotlightItems.size > 1) {
                                 Surface(
                                     onClick = {
                                         val target = (pagerState.currentPage - 1 + spotlightItems.size) % spotlightItems.size
@@ -656,7 +669,10 @@ fun DashboardScreen(
                                         .padding(start = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
-                                        .focusProperties { canFocus = false }
+                                        .then(
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                            else Modifier.focusProperties { canFocus = false }
+                                        )
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous", tint = Color.White)
@@ -675,7 +691,10 @@ fun DashboardScreen(
                                         .padding(end = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
-                                        .focusProperties { canFocus = false }
+                                        .then(
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                            else Modifier.focusProperties { canFocus = false }
+                                        )
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next", tint = Color.White)
@@ -836,10 +855,14 @@ fun DashboardScreen(
                             textAlign = TextAlign.Center,
                             modifier = Modifier.widthIn(max = 520.dp)
                         )
-                        TextButton(onClick = {
-                            shelvesRefreshTick++
-                            onRefresh()
-                        }, enabled = !isLoading) {
+                        TextButton(
+                            onClick = {
+                                shelvesRefreshTick++
+                                onRefresh()
+                            },
+                            enabled = !isLoading,
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                        ) {
                             Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -973,9 +996,12 @@ fun DashboardScreen(
                             textAlign = TextAlign.Center,
                             modifier = Modifier.widthIn(max = 520.dp)
                         )
-                        TextButton(onClick = {
-                            shelvesRefreshTick++
-                        }) {
+                        TextButton(
+                            onClick = {
+                                shelvesRefreshTick++
+                            },
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                        ) {
                             Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -1278,7 +1304,10 @@ private fun AnimeHomeCollectionScreen(
                             color = MaruTextMuted,
                             textAlign = TextAlign.Center
                         )
-                        TextButton(onClick = { requestTick++ }) {
+                        TextButton(
+                            onClick = { requestTick++ },
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                        ) {
                             Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -1315,7 +1344,10 @@ private fun AnimeHomeCollectionScreen(
                                 if (loading) {
                                     CircularProgressIndicator(color = CrunchyOrange, modifier = Modifier.size(24.dp))
                                 } else {
-                                    TextButton(onClick = { requestTick++ }) {
+                                    TextButton(
+                                        onClick = { requestTick++ },
+                                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                                    ) {
                                         Text(
                                             if (error) "Try again" else "Load More",
                                             color = CrunchyOrange,

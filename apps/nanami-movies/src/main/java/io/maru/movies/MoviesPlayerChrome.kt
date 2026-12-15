@@ -575,6 +575,7 @@ internal fun MoviePlayerChrome(
                                         border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.7f)),
                                         shape = RoundedCornerShape(6.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                        modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
                                     ) {
                                         Text(
                                             text = if (slowBufferUi.isDownloading) {
@@ -594,6 +595,7 @@ internal fun MoviePlayerChrome(
                                         colors = ButtonDefaults.buttonColors(containerColor = NetflixMatchGreen, contentColor = Color.Black),
                                         shape = RoundedCornerShape(6.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                        modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                                     ) {
                                         Text("Play Offline Copy", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                                     }
@@ -603,6 +605,7 @@ internal fun MoviePlayerChrome(
                                     border = BorderStroke(1.dp, NetflixBorder),
                                     shape = RoundedCornerShape(6.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
                                 ) {
                                     Text("Sources", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }

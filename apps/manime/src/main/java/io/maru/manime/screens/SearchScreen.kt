@@ -243,7 +243,10 @@ fun SearchScreen(
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = CrunchyOrange) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
+                        IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                        ) {
                             Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = Color.White)
                         }
                     }
@@ -411,7 +414,10 @@ fun SearchScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        TextButton(onClick = onLoginClick) {
+                                        TextButton(
+                                            onClick = onLoginClick,
+                                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                                        ) {
                                             Text("Connect", color = CrunchyOrange, fontWeight = FontWeight.Bold)
                                         }
                                     }
@@ -597,7 +603,10 @@ private fun SearchMessage(message: String, action: String? = null, onAction: () 
         ) {
             Text(message, color = MaruTextMuted, textAlign = TextAlign.Center)
             if (action != null) {
-                TextButton(onClick = onAction) {
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                ) {
                     Text(action, color = CrunchyOrange, fontWeight = FontWeight.Bold)
                 }
             }

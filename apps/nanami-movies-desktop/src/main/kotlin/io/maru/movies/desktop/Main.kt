@@ -60,6 +60,10 @@ import io.maru.manime.desktop.engine.GamepadAction
 import io.maru.manime.desktop.engine.LibMpvPlayer
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.DesktopNavFocusState
+import io.maru.manime.tv.NanamiTheaterConfirmBanner
+import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterNavAction
+import io.maru.manime.tv.rememberIsTheaterMode
 import io.maru.movies.*
 import io.maru.movies.desktop.engine.MoviesDesktopPlatform
 import io.maru.movies.desktop.engine.MoviesDesktopStore
@@ -271,10 +275,38 @@ fun main() {
             return true
         }
 
-        fun exitNavModeFromPointer() {
+        fun handleNavKeyForTheater(dir: FocusDirection, keyId: String, keyLabel: String): Boolean {
+            val ws = playbackController.session.value
+            val inExpandedPlayer = ws != null && !ws.isMinimized && !ws.isPip
+            if (inExpandedPlayer || NanamiTheaterModeState.isTheaterMode.value) {
+                return moveNavFocus(dir)
+            }
+            return when (NanamiTheaterModeState.onNavigationKeyPressed(keyId, keyLabel)) {
+                TheaterNavAction.ALREADY_IN_THEATER -> moveNavFocus(dir)
+                TheaterNavAction.ARMED_PROMPT -> true
+                TheaterNavAction.ENTERED_THEATER -> {
+                    DesktopToastBus.emit("Theater Mode • Click anywhere to return to Desktop")
+                    appScope.launch {
+                        delay(100L)
+                        moveNavFocus(FocusDirection.Next)
+                    }
+                    true
+                }
+            }
+        }
+
+        fun exitNavModeFromPointer(isMouseClick: Boolean) {
+            if (!isMouseClick && NanamiTheaterModeState.isTheaterMode.value) {
+                return
+            }
+            val wasTheater = NanamiTheaterModeState.isTheaterMode.value
             val wasNav = DesktopNavFocusState.isNavMode.value
-            DesktopNavFocusState.exitNavMode()
-            if (wasNav && !isTextInputRouteRef.value) {
+            if (isMouseClick) {
+                NanamiTheaterModeState.exitTheaterMode()
+            } else {
+                DesktopNavFocusState.exitNavMode()
+            }
+            if ((wasNav || wasTheater) && !isTextInputRouteRef.value) {
                 appScope.launch { focusManagerRef.value?.clearFocus(force = true) }
             }
         }
@@ -302,7 +334,7 @@ fun main() {
                 if (ev is MouseEvent) {
                     when (ev.id) {
                         MouseEvent.MOUSE_PRESSED -> {
-                            exitNavModeFromPointer()
+                            exitNavModeFromPointer(isMouseClick = true)
                             if (ev.button == 4) appScope.launch { navBackInvoker.value.invoke() }
                         }
                         MouseEvent.MOUSE_MOVED, MouseEvent.MOUSE_DRAGGED -> {
@@ -311,7 +343,7 @@ fun main() {
                             if (lastMouseX == Int.MIN_VALUE || abs(x - lastMouseX) + abs(y - lastMouseY) > 6) {
                                 lastMouseX = x
                                 lastMouseY = y
-                                exitNavModeFromPointer()
+                                exitNavModeFromPointer(isMouseClick = false)
                             }
                         }
                     }
@@ -346,32 +378,34 @@ fun main() {
                             if (fsHidden) {
                                 DesktopNavFocusState.enterNavMode()
                                 playbackController.showFullscreenControls()
-                            } else moveNavFocus(FocusDirection.Up)
+                            } else handleNavKeyForTheater(FocusDirection.Up, "GP_UP", "Up")
                         }
                         GamepadAction.DOWN -> {
                             if (fsHidden) {
                                 DesktopNavFocusState.enterNavMode()
                                 playbackController.showFullscreenControls()
-                            } else moveNavFocus(FocusDirection.Down)
+                            } else handleNavKeyForTheater(FocusDirection.Down, "GP_DOWN", "Down")
                         }
                         GamepadAction.LEFT -> {
                             if (fsHidden) {
                                 DesktopNavFocusState.enterNavMode()
                                 mpvPlayer.seekRelative(-10.0)
                                 playbackController.showFullscreenControls()
-                            } else moveNavFocus(FocusDirection.Left)
+                            } else handleNavKeyForTheater(FocusDirection.Left, "GP_LEFT", "Left")
                         }
                         GamepadAction.RIGHT -> {
                             if (fsHidden) {
                                 DesktopNavFocusState.enterNavMode()
                                 mpvPlayer.seekRelative(10.0)
                                 playbackController.showFullscreenControls()
-                            } else moveNavFocus(FocusDirection.Right)
+                            } else handleNavKeyForTheater(FocusDirection.Right, "GP_RIGHT", "Right")
                         }
                         GamepadAction.CONFIRM -> {
                             if (fsHidden) {
                                 DesktopNavFocusState.enterNavMode()
                                 playbackController.showFullscreenControls()
+                            } else if (!NanamiTheaterModeState.isTheaterMode.value && !activeVideoStage) {
+                                handleNavKeyForTheater(FocusDirection.Next, "GP_A", "A")
                             } else if (!rootHasFocus) {
                                 moveNavFocus(FocusDirection.Next)
                             } else {
@@ -446,11 +480,12 @@ fun main() {
                         event = keyEvent,
                         controller = playbackController,
                         rootHasFocus = rootHasFocus,
+                        isTextInputRoute = isTextInputRouteRef.value,
                         onBack = navBackInvoker.value,
                         onSelectTab = tabSelectInvoker.value,
                         onRefresh = refreshInvoker.value,
                         onToggleDeviceMute = ::toggleDeviceMute,
-                        onInitialArrow = { dir -> moveNavFocus(dir) }
+                        onNavKey = { dir, keyId, label -> handleNavKeyForTheater(dir, keyId, label) }
                     )
                 }
             ) {
@@ -477,10 +512,10 @@ fun main() {
                         .onKeyEvent { keyEvent ->
                             if (keyEvent.type != KeyEventType.KeyDown) return@onKeyEvent false
                             when (keyEvent.key) {
-                                Key.DirectionUp -> moveNavFocus(FocusDirection.Up)
-                                Key.DirectionDown -> moveNavFocus(FocusDirection.Down)
-                                Key.DirectionLeft -> moveNavFocus(FocusDirection.Left)
-                                Key.DirectionRight -> moveNavFocus(FocusDirection.Right)
+                                Key.DirectionUp -> handleNavKeyForTheater(FocusDirection.Up, "KEY_UP", "↑")
+                                Key.DirectionDown -> handleNavKeyForTheater(FocusDirection.Down, "KEY_DOWN", "↓")
+                                Key.DirectionLeft -> handleNavKeyForTheater(FocusDirection.Left, "KEY_LEFT", "←")
+                                Key.DirectionRight -> handleNavKeyForTheater(FocusDirection.Right, "KEY_RIGHT", "→")
                                 else -> false
                             }
                         }
@@ -963,6 +998,8 @@ private fun NanamiMoviesDesktopApp(
         onTextInputActiveChanged(currentRoute is MoviesDesktopRoute.Tab && activeTab == MoviesDesktopTab.SEARCH)
     }
 
+    val isTheaterMode = rememberIsTheaterMode()
+    val mpvState by playbackController.mpvState.collectAsState()
     val isExpandedWatch = watchSession != null && !watchSession!!.isMinimized && !watchSession!!.isPip
     val isVideoFs = isExpandedWatch && watchSession!!.isVideoFullscreen
     val showMiniplayer = watchSession != null && watchSession!!.isMinimized
@@ -978,9 +1015,9 @@ private fun NanamiMoviesDesktopApp(
         Box(modifier = Modifier.fillMaxSize().background(NetflixBlack)) {
             Row(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
-                    visible = !isVideoFs,
-                    enter = slideInHorizontally(tween(220)) { -it } + expandHorizontally(tween(220)) + fadeIn(tween(180)),
-                    exit = slideOutHorizontally(tween(200)) { -it } + shrinkHorizontally(tween(200)) + fadeOut(tween(150))
+                    visible = !isVideoFs && !isTheaterMode,
+                    enter = slideInHorizontally(tween(240)) { -it } + expandHorizontally(tween(240)) + fadeIn(tween(180)),
+                    exit = slideOutHorizontally(tween(220)) { -it } + shrinkHorizontally(tween(220)) + fadeOut(tween(150))
                 ) {
                     MoviesAdaptiveNavigationRail(
                         activeTab = activeTab,
@@ -1002,39 +1039,90 @@ private fun NanamiMoviesDesktopApp(
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().background(NetflixBlack)) {
                     Column(modifier = Modifier.fillMaxSize().background(NetflixBlack)) {
                         AnimatedVisibility(
-                            visible = !isSubScreen,
-                            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(130))
+                            visible = !isSubScreen || isTheaterMode,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
                         ) {
-                            MoviesTopBar(
-                                activeTab = activeTab,
-                                activeAccount = activeSimklAccount,
-                                isLoggedIn = accountKey != null,
-                                savedAccounts = savedSimklAccounts,
-                                isRefreshing = isSyncingQueue,
-                                onRefreshClick = if (activeTab == MoviesDesktopTab.HOME || activeTab == MoviesDesktopTab.LIST) {
+                            AnimatedContent(
+                                targetState = isTheaterMode,
+                                transitionSpec = {
+                                    (slideInVertically(tween(240)) { -it / 3 } + fadeIn(tween(200))) togetherWith
+                                        (slideOutVertically(tween(180)) { -it / 3 } + fadeOut(tween(140)))
+                                },
+                                label = "movies_desktop_topbar_mode"
+                            ) { theater ->
+                                val refreshAction: (() -> Unit)? = if (activeTab == MoviesDesktopTab.HOME || activeTab == MoviesDesktopTab.LIST) {
                                     {
                                         refreshNonce++
                                         syncSignal.trySend(Unit)
                                         DesktopToastBus.emit("Refreshing...")
                                     }
-                                } else null,
-                                onBrandClick = { selectTab(MoviesDesktopTab.HOME) },
-                                onSignInClick = { showQrAuthDialog = true },
-                                onSwitchAccount = { acc ->
-                                    scope.launch {
-                                        runCatching { simkl.selectAccount(acc.id) }
-                                        refreshAccountModels()
+                                } else null
+                                if (theater) {
+                                    val nowPlayingLabel = watchSession?.takeIf { it.isMinimized }?.let { ws ->
+                                        ws.currentEpisode?.let { ep -> "${ws.title.title} • S${ep.season}:E${ep.episode}" } ?: ws.title.title
                                     }
-                                },
-                                onManageAccount = { selectTab(MoviesDesktopTab.ACCOUNT) },
-                                onUseGuest = {
-                                    scope.launch {
-                                        runCatching { simkl.selectAccount(null) }
-                                        refreshAccountModels()
-                                    }
+                                    MoviesTheaterTopBar(
+                                        activeTab = activeTab,
+                                        isSubScreen = isSubScreen,
+                                        onSelectTab = ::selectTab,
+                                        activeDownloadCount = activeDownloadCount,
+                                        nowPlayingLabel = nowPlayingLabel,
+                                        nowPlayingPaused = mpvState.paused,
+                                        onExpandNowPlaying = { playbackController.expand() },
+                                        activeAccount = activeSimklAccount,
+                                        isLoggedIn = accountKey != null,
+                                        savedAccounts = savedSimklAccounts,
+                                        isRefreshing = isSyncingQueue,
+                                        onRefreshClick = refreshAction,
+                                        onSignInClick = { showQrAuthDialog = true },
+                                        onSwitchAccount = { acc ->
+                                            scope.launch {
+                                                runCatching { simkl.selectAccount(acc.id) }
+                                                refreshAccountModels()
+                                            }
+                                        },
+                                        onUseGuest = {
+                                            scope.launch {
+                                                runCatching { simkl.selectAccount(null) }
+                                                refreshAccountModels()
+                                            }
+                                        },
+                                        canEnterPip = watchSession != null,
+                                        onSystemVolumeUp = onSystemVolumeUp,
+                                        onSystemVolumeDown = onSystemVolumeDown,
+                                        onBackClick = { handleBack() },
+                                        onHomeClick = { selectTab(MoviesDesktopTab.HOME) },
+                                        onPipClick = { playbackController.togglePip() },
+                                        onExitClick = onExitApp,
+                                        brandIcon = brandIcon
+                                    )
+                                } else if (!isSubScreen) {
+                                    MoviesTopBar(
+                                        activeTab = activeTab,
+                                        activeAccount = activeSimklAccount,
+                                        isLoggedIn = accountKey != null,
+                                        savedAccounts = savedSimklAccounts,
+                                        isRefreshing = isSyncingQueue,
+                                        onRefreshClick = refreshAction,
+                                        onBrandClick = { selectTab(MoviesDesktopTab.HOME) },
+                                        onSignInClick = { showQrAuthDialog = true },
+                                        onSwitchAccount = { acc ->
+                                            scope.launch {
+                                                runCatching { simkl.selectAccount(acc.id) }
+                                                refreshAccountModels()
+                                            }
+                                        },
+                                        onManageAccount = { selectTab(MoviesDesktopTab.ACCOUNT) },
+                                        onUseGuest = {
+                                            scope.launch {
+                                                runCatching { simkl.selectAccount(null) }
+                                                refreshAccountModels()
+                                            }
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
 
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1220,14 +1308,19 @@ private fun NanamiMoviesDesktopApp(
                 }
             }
 
-            // Phone-Style Floating Device Volume HUD beside the sidebar + / - rocker
+            // Phone-Style Floating Device Volume HUD (beside sidebar in Desktop mode, under top bar in Theater Mode!)
             AnimatedVisibility(
                 visible = volumeHudState != null,
-                enter = slideInHorizontally(tween(170)) { -it / 2 } + fadeIn(tween(150)),
-                exit = slideOutHorizontally(tween(160)) { -it / 2 } + fadeOut(tween(140)),
+                enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { if (isTheaterMode) -it / 2 else it / 2 },
+                exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { if (isTheaterMode) -it / 2 else it / 2 },
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 94.dp, bottom = 112.dp)
+                    .align(if (isTheaterMode) Alignment.TopEnd else Alignment.BottomStart)
+                    .padding(
+                        start = if (isTheaterMode) 0.dp else 94.dp,
+                        bottom = if (isTheaterMode) 0.dp else 112.dp,
+                        top = if (isTheaterMode) 74.dp else 0.dp,
+                        end = if (isTheaterMode) 24.dp else 0.dp
+                    )
             ) {
                 volumeHudState?.let { vol ->
                     MoviesDeviceVolumeHud(
@@ -1237,6 +1330,14 @@ private fun NanamiMoviesDesktopApp(
                     )
                 }
             }
+
+            // Theater Mode confirmation toast pill
+            NanamiTheaterConfirmBanner(
+                accentColor = NetflixRed,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (showMiniplayer) 104.dp else 28.dp)
+            )
 
             // Smooth Animated Toast Overlay
             AnimatedVisibility(
@@ -1362,11 +1463,12 @@ private fun handleMoviesGlobalKeyEvent(
     event: KeyEvent,
     controller: MoviesDesktopPlaybackController,
     rootHasFocus: Boolean,
+    isTextInputRoute: Boolean,
     onBack: () -> Boolean,
     onSelectTab: (MoviesDesktopTab) -> Unit,
     onRefresh: () -> Unit,
     onToggleDeviceMute: () -> Unit,
-    onInitialArrow: (FocusDirection) -> Boolean
+    onNavKey: (FocusDirection, String, String) -> Boolean
 ): Boolean {
     if (event.type != KeyEventType.KeyDown) return false
     if (event.key == Key.Escape || event.key == Key.Back) return onBack()
@@ -1376,7 +1478,13 @@ private fun handleMoviesGlobalKeyEvent(
         return true
     }
 
+    val watch = controller.session.value
+    val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen && !watch.settingsSheetOpen
+
     if (event.key == Key.Tab) {
+        if (!activeWatch && !NanamiTheaterModeState.isTheaterMode.value) {
+            return onNavKey(FocusDirection.Next, "KEY_TAB", "Tab")
+        }
         DesktopNavFocusState.enterNavMode()
         return false
     }
@@ -1395,9 +1503,6 @@ private fun handleMoviesGlobalKeyEvent(
         }
     }
 
-    val watch = controller.session.value
-    val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen && !watch.settingsSheetOpen
-
     if (activeWatch && watch!!.isVideoFullscreen) {
         val isDirOrOk = event.key in setOf(
             Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Enter, Key.NumPadEnter
@@ -1413,15 +1518,24 @@ private fun handleMoviesGlobalKeyEvent(
         }
     }
 
-    if (!rootHasFocus) {
-        val dir = when (event.key) {
-            Key.DirectionUp -> FocusDirection.Up
-            Key.DirectionDown -> FocusDirection.Down
-            Key.DirectionLeft -> FocusDirection.Left
-            Key.DirectionRight -> FocusDirection.Right
-            else -> null
+    val navTriple = when (event.key) {
+        Key.DirectionUp -> Triple(FocusDirection.Up, "KEY_UP", "↑")
+        Key.DirectionDown -> Triple(FocusDirection.Down, "KEY_DOWN", "↓")
+        Key.DirectionLeft -> Triple(FocusDirection.Left, "KEY_LEFT", "←")
+        Key.DirectionRight -> Triple(FocusDirection.Right, "KEY_RIGHT", "→")
+        else -> null
+    }
+    if (navTriple != null && !activeWatch) {
+        val inTheater = NanamiTheaterModeState.isTheaterMode.value
+        val isHoriz = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
+        if (!inTheater && !(isTextInputRoute && isHoriz)) {
+            return onNavKey(navTriple.first, navTriple.second, navTriple.third)
         }
-        if (dir != null) return onInitialArrow(dir)
+        if (inTheater && !rootHasFocus) {
+            return onNavKey(navTriple.first, navTriple.second, navTriple.third)
+        }
+    } else if (navTriple != null && !rootHasFocus) {
+        return onNavKey(navTriple.first, navTriple.second, navTriple.third)
     }
 
     if (!activeWatch) return false

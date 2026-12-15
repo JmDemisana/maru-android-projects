@@ -20,6 +20,7 @@ import io.maru.manime.*
 import io.maru.manime.desktop.DesktopBuildInfo
 import io.maru.manime.desktop.engine.DesktopPlatform
 import io.maru.manime.desktop.engine.DesktopStore
+import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.launch
 
 @Composable
@@ -73,7 +74,7 @@ internal fun NanamiSupportActions() {
                     }
                 },
                 enabled = !installing,
-                modifier = Modifier.fillMaxWidth().height(42.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp).nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                 shape = RoundedCornerShape(6.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
             ) {
@@ -96,7 +97,7 @@ internal fun NanamiSupportActions() {
                     }
                 },
                 enabled = !checking,
-                modifier = Modifier.fillMaxWidth().height(42.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp).nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                 shape = RoundedCornerShape(6.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
             ) {
@@ -108,7 +109,7 @@ internal fun NanamiSupportActions() {
 
         OutlinedButton(
             onClick = { DesktopPlatform.revealInExplorer(DesktopStore.appDataDir()) },
-            modifier = Modifier.fillMaxWidth().height(40.dp),
+            modifier = Modifier.fillMaxWidth().height(40.dp).nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp),
             shape = RoundedCornerShape(6.dp),
             border = BorderStroke(1.dp, CrunchyBorder)
         ) {
@@ -132,7 +133,8 @@ internal fun NanamiSupportActions() {
                         else "Already on latest Rotator (${formatNanamiVersionLabel(DesktopBuildInfo.VERSION_NAME)})"
                     }
                 },
-                enabled = !checking && !installing
+                enabled = !checking && !installing,
+                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1f)
             ) {
                 Text(
                     text = "Install Latest Rotator (Testing)",

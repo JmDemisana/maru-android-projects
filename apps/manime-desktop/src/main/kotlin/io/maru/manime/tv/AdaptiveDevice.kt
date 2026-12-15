@@ -1,19 +1,32 @@
 package io.maru.manime.tv
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
@@ -30,15 +43,151 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
+
+internal enum class TheaterNavAction {
+    ALREADY_IN_THEATER,
+    ARMED_PROMPT,
+    ENTERED_THEATER,
+}
+
+internal data class TheaterConfirmPrompt(
+    val keyId: String,
+    val keyLabel: String,
+    val armedAtMs: Long,
+)
+
+/**
+ * Tracks Theater Mode (Crunchyroll/Netflix TV remote UI) on Desktop.
+ * Pressing any navigation key arms a confirmation pill; pressing the same key again
+ * enters Theater Mode. Clicking anywhere with a mouse smoothly exits back to Desktop UI.
+ */
+object NanamiTheaterModeState {
+    private const val CONFIRM_WINDOW_MS = 4_000L
+
+    private val _isTheaterMode = MutableStateFlow(false)
+    val isTheaterMode: StateFlow<Boolean> = _isTheaterMode.asStateFlow()
+
+    private val _confirmPrompt = MutableStateFlow<TheaterConfirmPrompt?>(null)
+    val confirmPrompt: StateFlow<TheaterConfirmPrompt?> = _confirmPrompt.asStateFlow()
+
+    fun syncTvDefault(isTv: Boolean) {
+        if (isTv && !_isTheaterMode.value) {
+            _isTheaterMode.value = true
+            _confirmPrompt.value = null
+            DesktopNavFocusState.enterNavMode()
+        }
+    }
+
+    fun onNavigationKeyPressed(
+        keyId: String,
+        keyLabel: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): TheaterNavAction {
+        if (_isTheaterMode.value) {
+            DesktopNavFocusState.enterNavMode()
+            return TheaterNavAction.ALREADY_IN_THEATER
+        }
+        val prev = _confirmPrompt.value
+        if (prev != null && prev.keyId == keyId && (nowMs - prev.armedAtMs) in 0L..CONFIRM_WINDOW_MS) {
+            _confirmPrompt.value = null
+            _isTheaterMode.value = true
+            DesktopNavFocusState.enterNavMode()
+            return TheaterNavAction.ENTERED_THEATER
+        }
+        _confirmPrompt.value = TheaterConfirmPrompt(keyId = keyId, keyLabel = keyLabel, armedAtMs = nowMs)
+        return TheaterNavAction.ARMED_PROMPT
+    }
+
+    fun clearPendingPrompt() {
+        if (_confirmPrompt.value != null) _confirmPrompt.value = null
+    }
+
+    fun exitTheaterMode() {
+        _confirmPrompt.value = null
+        if (_isTheaterMode.value) {
+            _isTheaterMode.value = false
+        }
+        DesktopNavFocusState.exitNavMode()
+    }
+
+    internal fun resetForTests() {
+        _confirmPrompt.value = null
+        _isTheaterMode.value = false
+        DesktopNavFocusState.exitNavMode()
+    }
+}
+
+@Composable
+internal fun rememberIsTheaterMode(): Boolean {
+    val mode by NanamiTheaterModeState.isTheaterMode.collectAsState()
+    return mode
+}
+
+@Composable
+internal fun NanamiTheaterConfirmBanner(
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val prompt by NanamiTheaterModeState.confirmPrompt.collectAsState()
+    LaunchedEffect(prompt?.armedAtMs) {
+        if (prompt != null) {
+            delay(4_000L)
+            NanamiTheaterModeState.clearPendingPrompt()
+        }
+    }
+    AnimatedVisibility(
+        visible = prompt != null,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+        exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
+        modifier = modifier,
+    ) {
+        val current = prompt ?: return@AnimatedVisibility
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xF212131A),
+            border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.85f)),
+            shadowElevation = 18.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = accentColor.copy(alpha = 0.2f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                ) {
+                    Text(
+                        text = current.keyLabel,
+                        color = accentColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                Text(
+                    text = "Press ${current.keyLabel} again to enter Theater Mode",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
 
 /**
  * Tracks whether Desktop is currently in keyboard/gamepad/remote navigation mode
@@ -255,15 +404,20 @@ internal fun Modifier.nanamiFocusHighlight(
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val navMode by DesktopNavFocusState.isNavMode.collectAsState()
-    val showRing = focused && navMode
+    val isTheater by NanamiTheaterModeState.isTheaterMode.collectAsState()
+    val showRing = focused && (navMode || isTheater)
+    val effectiveScale = if (isTheater && focusedScale > 1.001f) maxOf(focusedScale, 1.045f) else focusedScale
     val scale by animateFloatAsState(
-        targetValue = if (showRing) focusedScale else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (showRing) effectiveScale else 1f,
+        animationSpec = spring(
+            dampingRatio = if (isTheater) Spring.DampingRatioLowBouncy else Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
         label = "desk_focus_scale"
     )
     val ringAlpha by animateFloatAsState(
         targetValue = if (showRing) 1f else 0f,
-        animationSpec = tween(durationMillis = 130),
+        animationSpec = tween(durationMillis = 140),
         label = "desk_focus_alpha"
     )
     this

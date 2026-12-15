@@ -2,6 +2,8 @@ package io.maru.movies.desktop
 
 import android.content.Context
 import io.maru.manime.desktop.engine.LibMpvPlayer
+import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterNavAction
 import io.maru.movies.MovieEpisode
 import io.maru.movies.MoviesPreferences
 import io.maru.movies.MoviesRemoteNoticeManager
@@ -92,5 +94,21 @@ class MoviesDesktopCoreTest {
         )
         assertEquals(1, tracks.count { it.type == "audio" })
         assertEquals(1, tracks.count { it.type == "sub" })
+    }
+
+    @Test
+    fun theaterModeConfirmationAndMouseExitWorkInMoviesDesktop() {
+        NanamiTheaterModeState.resetForTests()
+        assertEquals(
+            TheaterNavAction.ARMED_PROMPT,
+            NanamiTheaterModeState.onNavigationKeyPressed("KEY_UP", "↑", nowMs = 5_000L)
+        )
+        assertEquals(
+            TheaterNavAction.ENTERED_THEATER,
+            NanamiTheaterModeState.onNavigationKeyPressed("KEY_UP", "↑", nowMs = 5_800L)
+        )
+        assertTrue(NanamiTheaterModeState.isTheaterMode.value)
+        NanamiTheaterModeState.exitTheaterMode()
+        assertFalse(NanamiTheaterModeState.isTheaterMode.value)
     }
 }

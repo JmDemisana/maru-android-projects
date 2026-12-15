@@ -161,13 +161,17 @@ fun UserProfileScreen(
                     textAlign = TextAlign.Center
                 )
                 if (profileLoadFailed) {
-                    TextButton(onClick = { retryProfile++ }) {
+                    TextButton(
+                        onClick = { retryProfile++ },
+                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                    ) {
                         Text("Try again", color = CrunchyOrange)
                     }
                 }
                 Button(
                     onClick = onBack,
-                    colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
+                    modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 20.dp)
                 ) {
                     Text("Go Back", fontWeight = FontWeight.ExtraBold)
                 }
@@ -500,7 +504,10 @@ fun UserProfileScreen(
                                         if (list.requestedPage != null) {
                                             CircularProgressIndicator(color = CrunchyOrange, modifier = Modifier.size(24.dp))
                                         } else {
-                                            TextButton(onClick = list::loadNextPage) {
+                                            TextButton(
+                                                onClick = list::loadNextPage,
+                                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                                            ) {
                                                 Text(if (list.loadFailed) "Couldn't load more. Try again" else "Load more", color = CrunchyOrange)
                                             }
                                         }
@@ -524,7 +531,10 @@ private fun ProfileListError(message: String, onRetry: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(message, color = MaruTextMuted, textAlign = TextAlign.Center)
-            TextButton(onClick = onRetry) { Text("Try again", color = CrunchyOrange) }
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+            ) { Text("Try again", color = CrunchyOrange) }
         }
     }
 }

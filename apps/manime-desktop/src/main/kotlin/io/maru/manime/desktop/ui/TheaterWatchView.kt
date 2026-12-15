@@ -1419,28 +1419,48 @@ fun FloatingMiniplayerCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxSize().clickable { controller.expand() }.padding(end = 8.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusGroup()
+                    .padding(end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                MpvVideoSurface(
-                    frame = frame,
-                    videoFitMode = "CROP",
-                    onViewportChanged = { _, _ -> controller.mpv.setRenderTargetSize(480, 270) },
-                    modifier = Modifier.width(120.dp).fillMaxHeight()
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(session.playback.media.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("E${session.currentEpisode.episodeNumber} • ${session.currentEpisode.title}", color = MaruTextMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 6.dp, bottomEnd = 6.dp))
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp, focusedScale = 1.01f)
+                        .clickable { controller.expand() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MpvVideoSurface(
+                        frame = frame,
+                        videoFitMode = "CROP",
+                        onViewportChanged = { _, _ -> controller.mpv.setRenderTargetSize(480, 270) },
+                        modifier = Modifier.width(120.dp).fillMaxHeight()
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(session.playback.media.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("E${session.currentEpisode.episodeNumber} • ${session.currentEpisode.title}", color = MaruTextMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                IconButton(onClick = { controller.mpv.togglePlayPause() }) {
+                IconButton(
+                    onClick = { controller.mpv.togglePlayPause() },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                ) {
                     if (mpvState.loaded && mpvState.buffering && !mpvState.paused) {
                         CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         Icon(if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = "Play / Pause", tint = Color.White)
                     }
                 }
-                IconButton(onClick = { controller.closeSession() }) {
+                IconButton(
+                    onClick = { controller.closeSession() },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                ) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = MaruTextMuted)
                 }
             }

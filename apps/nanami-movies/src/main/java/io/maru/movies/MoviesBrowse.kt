@@ -76,6 +76,7 @@ import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.nanamiPagerDragScroll
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -193,17 +194,29 @@ internal fun MoviesHomeScreen(
     val scope = rememberCoroutineScope()
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
+    val isTheaterMode = rememberIsTheaterMode()
     val isDesktop = isDesktopDevice()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val isWidescreen = isWidescreenWidth(screenWidthDp)
-    val showShelfArrows = isWidescreen && !isTv
-    val horizontalPad = if (isWidescreen) 24.dp else PagePadding
-    val posterWidth = when {
+    val showShelfArrows = isWidescreen && !isTv && !isTheaterMode
+    val showHeroArrows = (isWidescreen && !isTv) || isTheaterMode
+    val horizontalPad by animateDpAsState(
+        targetValue = if (isTheaterMode) 28.dp else if (isWidescreen) 24.dp else PagePadding,
+        animationSpec = tween(240),
+        label = "movies_hpad",
+    )
+    val targetPosterWidth = when {
+        isTheaterMode -> if (screenWidthDp >= 1280) 200.dp else 182.dp
         screenWidthDp < 360 -> 126.dp
         screenWidthDp >= 1280 -> 182.dp
         isWidescreen -> 166.dp
         else -> 142.dp
     }
+    val posterWidth by animateDpAsState(
+        targetValue = targetPosterWidth,
+        animationSpec = tween(260),
+        label = "movies_poster_w",
+    )
 
     var filter by rememberSaveable { mutableStateOf(HomeFilter.ALL) }
     var collectionKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -487,7 +500,7 @@ internal fun MoviesHomeScreen(
                                 )
                             }
 
-                            if (showShelfArrows && spotlightItems.size > 1) {
+                            if (showHeroArrows && spotlightItems.size > 1) {
                                 Surface(
                                     onClick = {
                                         val target = (pagerState.currentPage - 1 + spotlightItems.size) % spotlightItems.size
@@ -501,7 +514,10 @@ internal fun MoviesHomeScreen(
                                         .padding(start = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
-                                        .focusProperties { canFocus = false },
+                                        .then(
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp)
+                                            else Modifier.focusProperties { canFocus = false }
+                                        ),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous", tint = Color.White)
@@ -520,7 +536,10 @@ internal fun MoviesHomeScreen(
                                         .padding(end = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
-                                        .focusProperties { canFocus = false },
+                                        .then(
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp)
+                                            else Modifier.focusProperties { canFocus = false }
+                                        ),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next", tint = Color.White)
@@ -1611,6 +1630,7 @@ private fun MoviesDownloadsVaultTab(
                         TextButton(
                             onClick = { scope.launch { runCatching { vault.resumeAll(context) } } },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 8.dp),
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(3.dp))
@@ -1715,10 +1735,19 @@ private fun VaultDownloadCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onPlay),
+                    .focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.01f)
+                        .clickable(onClick = onPlay),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                 Box(
                     modifier = Modifier
                         .width(104.dp)
@@ -1794,42 +1823,43 @@ private fun VaultDownloadCard(
                         },
                     )
                 }
+                }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
                         item.isActive -> {
-                            IconButton(onClick = onPause) {
+                            IconButton(onClick = onPause, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(Icons.Default.Pause, contentDescription = "Pause", tint = Color.White)
                             }
-                            IconButton(onClick = onCancel) {
+                            IconButton(onClick = onCancel, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(Icons.Default.Close, contentDescription = "Cancel", tint = NetflixTextMuted)
                             }
                         }
                         item.isPaused || item.isWaiting -> {
-                            IconButton(onClick = onResume) {
+                            IconButton(onClick = onResume, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = "Resume", tint = NetflixMatchGreen)
                             }
-                            IconButton(onClick = onDelete) {
+                            IconButton(onClick = onDelete, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = NetflixTextMuted)
                             }
                         }
                         isComplete -> {
-                            IconButton(onClick = onCast) {
+                            IconButton(onClick = onCast, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(
                                     imageVector = if (isActiveCast) Icons.Default.CastConnected else Icons.Default.Cast,
                                     contentDescription = "Cast to TV",
                                     tint = if (isActiveCast) NetflixRed else Color.White,
                                 )
                             }
-                            IconButton(onClick = onDelete) {
+                            IconButton(onClick = onDelete, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = NetflixTextMuted)
                             }
                         }
                         else -> {
-                            IconButton(onClick = onRetry) {
+                            IconButton(onClick = onRetry, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Retry", tint = NetflixRed)
                             }
-                            IconButton(onClick = onDelete) {
+                            IconButton(onClick = onDelete, modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = NetflixTextMuted)
                             }
                         }
@@ -1990,7 +2020,10 @@ internal fun MoviesSearchScreen(
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = NetflixRed) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
+                        IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                        ) {
                             Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = Color.White)
                         }
                     }
@@ -2201,7 +2234,10 @@ private fun MovieCollectionScreen(
                 footer = if (offset != null) {
                     {
                         if (loading) CircularProgressIndicator(color = NetflixRed, modifier = Modifier.size(24.dp))
-                        else TextButton(onClick = { request++ }) {
+                        else TextButton(
+                            onClick = { request++ },
+                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 8.dp),
+                        ) {
                             Text(if (error) "Try again" else "Load More", color = NetflixRed, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -2410,7 +2446,10 @@ private fun EmptyState(message: String, retry: (() -> Unit)? = null) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(message, color = NetflixTextMuted, textAlign = TextAlign.Center)
             if (retry != null) {
-                TextButton(onClick = retry) {
+                TextButton(
+                    onClick = retry,
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 8.dp),
+                ) {
                     Text("Try again", color = NetflixRed, fontWeight = FontWeight.Bold)
                 }
             }

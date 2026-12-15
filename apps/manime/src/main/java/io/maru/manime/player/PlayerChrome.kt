@@ -336,7 +336,8 @@ internal fun PlayerProblem(
                     contentColor = Color.Black
                 ),
                 shape = RoundedCornerShape(6.dp),
-                contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding
+                contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
+                modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 6.dp)
             ) {
                 Text(retryLabel, fontWeight = FontWeight.ExtraBold, fontSize = if (compact) 12.sp else 14.sp)
             }
@@ -345,7 +346,8 @@ internal fun PlayerProblem(
                     onClick = onDownloadInstead,
                     border = BorderStroke(1.dp, CrunchyTeal),
                     shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyTeal, cornerRadius = 6.dp)
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, tint = CrunchyTeal, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
