@@ -207,7 +207,7 @@ fun TheaterWatchView(
                     )
 
                     // Opening Content Advisory Strip (auto-fades after 6s)
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = session.showAdvisory && session.advisory != null && mpvState.loaded,
                         enter = fadeIn(),
                         exit = fadeOut(),
@@ -227,7 +227,7 @@ fun TheaterWatchView(
                     }
 
                     // Active AniSkip Skip Opening / Ending floating pill
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = activeSkip != null && mpvState.loaded && !session.clipStudioOpen,
                         enter = fadeIn(),
                         exit = fadeOut(),
@@ -346,7 +346,7 @@ fun TheaterWatchView(
                         }
 
                         // Floating Control Deck in Fullscreen
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = fullscreenControlsVisible && !session.clipStudioOpen,
                             enter = fadeIn(),
                             exit = fadeOut(),
@@ -396,7 +396,7 @@ fun TheaterWatchView(
             }
 
             // UNIFIED RIGHT-SIDE 360dp SLIDE-IN PLAYBACK SETTINGS SHEET
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = session.settingsSheetOpen,
                 enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
                 exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),

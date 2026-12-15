@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 @Structure.FieldOrder("event_id", "error", "reply_userdata", "data")
-open class MpvEvent : Structure() {
+open class MpvEvent : Structure {
     @JvmField var event_id: Int = 0
     @JvmField var error: Int = 0
     @JvmField var reply_userdata: Long = 0L
@@ -43,7 +43,7 @@ open class MpvEvent : Structure() {
 }
 
 @Structure.FieldOrder("reason", "error")
-open class MpvEventEndFile : Structure() {
+open class MpvEventEndFile : Structure {
     @JvmField var reason: Int = 0
     @JvmField var error: Int = 0
 

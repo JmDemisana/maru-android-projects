@@ -608,7 +608,7 @@ object DesktopTorrentEngine {
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val st = handle.status()
-                if (st.errorCode().isError) throw IOException("Torrent error: ${st.errorCode().message()}")
+                if (st.errorCode().isError) throw IOException("Torrent download error (${st.errorCode()})")
                 val doneBytes = st.totalWantedDone()
                 val pct = if (expectedBytes > 0L) ((doneBytes * 100L) / expectedBytes).toInt().coerceIn(0, 100)
                 else (st.progress() * 100f).roundToInt().coerceIn(0, 100)
