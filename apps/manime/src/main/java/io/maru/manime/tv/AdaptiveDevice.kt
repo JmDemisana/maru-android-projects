@@ -58,13 +58,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
-internal enum class TheaterNavAction {
+enum class TheaterNavAction {
     ALREADY_IN_THEATER,
     ARMED_PROMPT,
     ENTERED_THEATER,
 }
 
-internal data class TheaterConfirmPrompt(
+data class TheaterConfirmPrompt(
     val keyId: String,
     val keyLabel: String,
     val armedAtMs: Long,

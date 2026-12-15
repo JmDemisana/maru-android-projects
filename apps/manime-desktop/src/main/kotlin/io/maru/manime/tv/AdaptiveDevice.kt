@@ -56,13 +56,13 @@ import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
 
-internal enum class TheaterNavAction {
+enum class TheaterNavAction {
     ALREADY_IN_THEATER,
     ARMED_PROMPT,
     ENTERED_THEATER,
 }
 
-internal data class TheaterConfirmPrompt(
+data class TheaterConfirmPrompt(
     val keyId: String,
     val keyLabel: String,
     val armedAtMs: Long,

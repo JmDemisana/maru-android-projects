@@ -1030,7 +1030,7 @@ fun AppNavigation(
                                     }
                                 } else {
                                     Surface(
-                                        onClick = { showTvQrAuth = true },
+                                        onClick = { openAuthDialog(clearCookies = false) },
                                         shape = RoundedCornerShape(18.dp),
                                         color = CrunchyCardBg,
                                         border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.7f)),

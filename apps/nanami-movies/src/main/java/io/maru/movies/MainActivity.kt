@@ -1051,7 +1051,7 @@ private fun MoviesApp(
                                         }
                                     } else {
                                         Surface(
-                                            onClick = { showTvQrAuth = true },
+                                            onClick = { openSimklWebAuth(false) },
                                             shape = RoundedCornerShape(18.dp),
                                             color = NetflixCardBg,
                                             border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.7f)),
