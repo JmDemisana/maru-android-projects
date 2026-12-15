@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import io.maru.manime.tv.isAndroidTv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -132,12 +133,13 @@ class NanamiPipController {
         sourceRect: Rect? = sourceRectHint,
         aspectRatio: Rational = this.aspectRatio
     ) {
+        val effectiveEligible = eligible && (activity == null || !isAndroidTv(activity))
         val clampedRatio = clampPipAspectRatio(aspectRatio)
-        val changed = isEligible != eligible ||
+        val changed = isEligible != effectiveEligible ||
             isPlaying != playing ||
             sourceRectHint != sourceRect ||
             this.aspectRatio != clampedRatio
-        isEligible = eligible
+        isEligible = effectiveEligible
         isPlaying = playing
         sourceRectHint = sourceRect
         this.aspectRatio = clampedRatio
@@ -161,6 +163,7 @@ class NanamiPipController {
 
     fun syncParams(activity: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (isAndroidTv(activity)) return
         if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         runCatching {
             activity.setPictureInPictureParams(buildParams(activity))
@@ -169,6 +172,7 @@ class NanamiPipController {
 
     fun handleUserLeaveHint(activity: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (isAndroidTv(activity)) return
         if (!isEligible || activity.isInPictureInPictureMode) return
         if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         runCatching {
@@ -178,6 +182,7 @@ class NanamiPipController {
 
     fun enterPipNow(activity: Activity): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (isAndroidTv(activity)) return false
         if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
         return runCatching {
             activity.enterPictureInPictureMode(buildParams(activity))

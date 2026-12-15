@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.maru.manime.tv.isDesktopDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,7 +57,7 @@ internal data class RemoteNotice(
  * Strictly fail-open offline so downloaded episodes always remain playable with zero network.
  */
 internal object RemoteNoticeManager {
-    private const val APP_ID = "anime-android"
+    private fun appId(): String = if (isDesktopDevice()) "anime-desktop" else "anime-android"
     private val NOTICE_URLS = listOf(
         "https://maruchan.pages.dev/apps/remote-notice.json",
         "https://raw.githubusercontent.com/JmDemisana/maru-website-cloudflare/main/public/apps/remote-notice.json"
@@ -91,7 +92,7 @@ internal object RemoteNoticeManager {
                 } ?: continue
                 return@withContext pickMatchingNotice(
                     rawJson = raw,
-                    appId = APP_ID,
+                    appId = appId(),
                     channel = channel,
                     versionName = versionName,
                     versionCode = versionCode,

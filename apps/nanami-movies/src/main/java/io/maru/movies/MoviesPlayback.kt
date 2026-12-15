@@ -1507,25 +1507,37 @@ private fun MoviePlaybackSession(
                                             if (isTv && !controls && !showSettingsSheet && ui.seekable) {
                                                 seekTo(ui.position - 10_000L, revealControls = false)
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controls) resetControls()
+                                                false
+                                            }
                                         }
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                             if (isTv && !controls && !showSettingsSheet && ui.seekable) {
                                                 seekTo(ui.position + 10_000L, revealControls = false)
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controls) resetControls()
+                                                false
+                                            }
                                         }
                                         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                                             if (isTv && !controls && !showSettingsSheet) {
                                                 resetControls()
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controls) resetControls()
+                                                false
+                                            }
                                         }
                                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                                             if (isTv && !controls && !showSettingsSheet) {
                                                 togglePlayPause(revealControls = true)
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controls) resetControls()
+                                                false
+                                            }
                                         }
                                         else -> false
                                     }

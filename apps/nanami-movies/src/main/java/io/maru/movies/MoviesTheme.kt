@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -122,6 +123,9 @@ internal fun Modifier.pressableClick(
     pressedScale: Float = 0.962f,
     role: Role? = Role.Button,
     applyFocusHighlight: Boolean = true,
+    focusAccent: Color = NetflixRed,
+    cornerRadius: Dp = 6.dp,
+    focusedScale: Float = 1.022f,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
@@ -139,7 +143,7 @@ internal fun Modifier.pressableClick(
     this
         .then(
             if (applyFocusHighlight) {
-                Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.03f)
+                Modifier.nanamiFocusHighlight(focusAccent, cornerRadius = cornerRadius, focusedScale = focusedScale)
             } else {
                 Modifier
             }
@@ -409,7 +413,15 @@ internal fun NetflixChip(
         shape = shape,
         color = if (selected) accent else Color(0xFF191920),
         border = BorderStroke(1.dp, if (selected) accent else Color(0xFF32323E)),
-        modifier = Modifier.pressableClick(pressedScale = 0.94f, onClick = onClick),
+        modifier = Modifier
+            .clip(shape)
+            .pressableClick(
+                pressedScale = 0.94f,
+                focusAccent = if (selected) Color.White else accent,
+                cornerRadius = if (pill) 999.dp else 6.dp,
+                focusedScale = 1f,
+                onClick = onClick,
+            ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),

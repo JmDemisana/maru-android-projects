@@ -479,7 +479,7 @@ fun DashboardScreen(
                         .focusGroup()
                         .nanamiDragScroll(filterScrollState, Orientation.Horizontal)
                         .horizontalScroll(filterScrollState)
-                        .padding(horizontal = horizontalPad, vertical = 4.dp),
+                        .padding(horizontal = horizontalPad, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -737,7 +737,7 @@ fun DashboardScreen(
                                     .fillMaxWidth()
                                     .focusGroup()
                                     .nanamiDragScroll(rowState, Orientation.Horizontal),
-                                contentPadding = PaddingValues(horizontal = horizontalPad),
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 items(filteredWatchingList, key = { "watch_${it.mediaId}" }) { anime ->
@@ -880,7 +880,7 @@ fun DashboardScreen(
                                     .fillMaxWidth()
                                     .focusGroup()
                                     .nanamiDragScroll(rowState, Orientation.Horizontal),
-                                contentPadding = PaddingValues(horizontal = horizontalPad),
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 items(simulcastList, key = { "sim_${it.mediaId}" }) { anime ->
@@ -995,11 +995,17 @@ private fun AnimeHomeChip(
     onClick: () -> Unit
 ) {
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
+        shape = CircleShape,
         color = if (selected) CrunchyOrange else CrunchyCardBg,
         border = BorderStroke(1.dp, if (selected) CrunchyOrange else CrunchyBorder),
-        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
+        modifier = Modifier
+            .clip(CircleShape)
+            .nanamiFocusHighlight(
+                accentColor = if (selected) Color.White else CrunchyOrange,
+                cornerRadius = 999.dp,
+                focusedScale = 1f
+            )
+            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),

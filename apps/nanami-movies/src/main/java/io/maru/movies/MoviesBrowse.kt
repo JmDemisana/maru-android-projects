@@ -15,14 +15,18 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +41,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
@@ -48,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -64,7 +70,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isDesktopDevice
+import io.maru.manime.tv.isWidescreenWidth
+import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiPagerDragScroll
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -181,7 +191,19 @@ internal fun MoviesHomeScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val posterWidth = if (LocalConfiguration.current.screenWidthDp < 360) 126.dp else 142.dp
+    val formFactor = rememberDeviceFormFactor()
+    val isTv = formFactor == NanamiDeviceFormFactor.TV
+    val isDesktop = isDesktopDevice()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isWidescreen = isWidescreenWidth(screenWidthDp)
+    val showShelfArrows = isWidescreen && !isTv
+    val horizontalPad = if (isWidescreen) 24.dp else PagePadding
+    val posterWidth = when {
+        screenWidthDp < 360 -> 126.dp
+        screenWidthDp >= 1280 -> 182.dp
+        isWidescreen -> 166.dp
+        else -> 142.dp
+    }
 
     var filter by rememberSaveable { mutableStateOf(HomeFilter.ALL) }
     var collectionKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -365,16 +387,15 @@ internal fun MoviesHomeScreen(
             .orEmpty()
     }
 
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = { reload++ },
-        modifier = Modifier
-            .fillMaxSize()
-            .background(NetflixBlack),
-    ) {
+    val homeContent: @Composable BoxScope.() -> Unit = {
         val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+        val homeListState = rememberLazyListState()
+        val filterScroll = rememberScrollState()
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            state = homeListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .nanamiDragScroll(homeListState, Orientation.Vertical),
             contentPadding = PaddingValues(bottom = 36.dp + miniBottom),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
@@ -383,8 +404,10 @@ internal fun MoviesHomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = PagePadding, vertical = 4.dp),
+                        .focusGroup()
+                        .nanamiDragScroll(filterScroll, Orientation.Horizontal)
+                        .horizontalScroll(filterScroll)
+                        .padding(horizontal = horizontalPad, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -406,7 +429,7 @@ internal fun MoviesHomeScreen(
                 }
             }
 
-            // 1. Full-Bleed Edge-to-Edge Netflix Hero Spotlight (Matching Nanami Anime's clean immersion!)
+            // 1. Full-Bleed Edge-to-Edge Netflix Hero Spotlight
             if (spotlightItems.isNotEmpty()) {
                 item(key = "netflix_billboard_${filter.name}") {
                     val pagerState = rememberPagerState(pageCount = { spotlightItems.size })
@@ -416,48 +439,94 @@ internal fun MoviesHomeScreen(
                         startingHeroId = null
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HorizontalPager(
-                            state = pagerState,
-                            key = { idx -> spotlightItems.getOrNull(idx)?.ref?.key ?: idx },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 320.dp),
-                        ) { page ->
-                            val hero = spotlightItems[page]
-                            val isHeroSaved = hero.ref in saved
-                            val isStarting = startingHeroId == hero.ref.key
-                            NetflixHeroBillboard(
-                                title = hero,
-                                saved = isHeroSaved,
-                                starting = isStarting,
-                                onOpen = { open(hero) },
-                                onToggleSave = { toggleSaved(hero) },
-                                onPlay = {
-                                    if (isStarting) return@NetflixHeroBillboard
-                                    heroLaunchJob?.cancel()
-                                    heroLaunchJob = scope.launch {
-                                        startingHeroId = hero.ref.key
-                                        try {
-                                            val full = attempt { catalog.details(hero.kind, hero.imdbId) }.getOrNull()
-                                            val targetEpisode = if (full?.kind == MovieKind.SERIES) {
-                                                val heroHistory = (recent + history).filter { it.title == full.ref }
-                                                val resumeEntry = heroHistory.filter(WatchProgress::canResume).maxByOrNull(WatchProgress::updated)
-                                                val completedKeys = heroHistory.filter(WatchProgress::completed)
-                                                    .mapTo(mutableSetOf()) { "${it.season}:${it.episode}" }
-                                                full.episodes.firstOrNull {
-                                                    resumeEntry != null && it.season == resumeEntry.season && it.episode == resumeEntry.episode && it.available
-                                                } ?: full.episodes.firstOrNull {
-                                                    it.season > 0 && it.available && "${it.season}:${it.episode}" !in completedKeys
-                                                } ?: full.episodes.firstOrNull { it.season > 0 && it.available }
-                                            } else null
-                                            if (full == null || (full.kind == MovieKind.SERIES && targetEpisode == null)) open(hero)
-                                            else playFeatured(full, targetEpisode)
-                                        } finally {
-                                            if (startingHeroId == hero.ref.key) startingHeroId = null
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalPager(
+                                state = pagerState,
+                                key = { idx -> spotlightItems.getOrNull(idx)?.ref?.key ?: idx },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .nanamiPagerDragScroll(pagerState)
+                                    .heightIn(min = if (isWidescreen) 376.dp else 320.dp),
+                            ) { page ->
+                                val hero = spotlightItems[page]
+                                val isHeroSaved = hero.ref in saved
+                                val isStarting = startingHeroId == hero.ref.key
+                                NetflixHeroBillboard(
+                                    title = hero,
+                                    saved = isHeroSaved,
+                                    starting = isStarting,
+                                    isWidescreen = isWidescreen,
+                                    hasSideArrows = showShelfArrows && spotlightItems.size > 1,
+                                    onOpen = { open(hero) },
+                                    onToggleSave = { toggleSaved(hero) },
+                                    onPlay = {
+                                        if (isStarting) return@NetflixHeroBillboard
+                                        heroLaunchJob?.cancel()
+                                        heroLaunchJob = scope.launch {
+                                            startingHeroId = hero.ref.key
+                                            try {
+                                                val full = attempt { catalog.details(hero.kind, hero.imdbId) }.getOrNull()
+                                                val targetEpisode = if (full?.kind == MovieKind.SERIES) {
+                                                    val heroHistory = (recent + history).filter { it.title == full.ref }
+                                                    val resumeEntry = heroHistory.filter(WatchProgress::canResume).maxByOrNull(WatchProgress::updated)
+                                                    val completedKeys = heroHistory.filter(WatchProgress::completed)
+                                                        .mapTo(mutableSetOf()) { "${it.season}:${it.episode}" }
+                                                    full.episodes.firstOrNull {
+                                                        resumeEntry != null && it.season == resumeEntry.season && it.episode == resumeEntry.episode && it.available
+                                                    } ?: full.episodes.firstOrNull {
+                                                        it.season > 0 && it.available && "${it.season}:${it.episode}" !in completedKeys
+                                                    } ?: full.episodes.firstOrNull { it.season > 0 && it.available }
+                                                } else null
+                                                if (full == null || (full.kind == MovieKind.SERIES && targetEpisode == null)) open(hero)
+                                                else playFeatured(full, targetEpisode)
+                                            } finally {
+                                                if (startingHeroId == hero.ref.key) startingHeroId = null
+                                            }
                                         }
+                                    },
+                                )
+                            }
+
+                            if (showShelfArrows && spotlightItems.size > 1) {
+                                Surface(
+                                    onClick = {
+                                        val target = (pagerState.currentPage - 1 + spotlightItems.size) % spotlightItems.size
+                                        scope.launch { pagerState.animateScrollToPage(target) }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xAA0C0D12),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 12.dp)
+                                        .width(36.dp)
+                                        .height(54.dp)
+                                        .focusProperties { canFocus = false },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous", tint = Color.White)
                                     }
-                                },
-                            )
+                                }
+                                Surface(
+                                    onClick = {
+                                        val target = (pagerState.currentPage + 1) % spotlightItems.size
+                                        scope.launch { pagerState.animateScrollToPage(target) }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xAA0C0D12),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 12.dp)
+                                        .width(36.dp)
+                                        .height(54.dp)
+                                        .focusProperties { canFocus = false },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next", tint = Color.White)
+                                    }
+                                }
+                            }
                         }
 
                         if (spotlightItems.size > 1) {
@@ -483,7 +552,10 @@ internal fun MoviesHomeScreen(
                                             .padding(horizontal = 3.dp)
                                             .width(dotWidth)
                                             .height(6.dp)
-                                            .background(dotColor, CircleShape),
+                                            .clip(CircleShape)
+                                            .background(dotColor, CircleShape)
+                                            .focusProperties { canFocus = false }
+                                            .clickable { scope.launch { pagerState.animateScrollToPage(idx) } },
                                     )
                                 }
                             }
@@ -496,13 +568,13 @@ internal fun MoviesHomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(310.dp)
+                            .height(if (isWidescreen) 376.dp else 310.dp)
                             .background(shimmer),
                     )
                 }
             }
 
-            // 2. Continue Watching Lane (Tapping opens Info Screen just like Nanami Anime!)
+            // 2. Continue Watching Lane
             val continuing = continueTitles.visible(hideMature).filter { title ->
                 when (filter) {
                     HomeFilter.ALL -> true
@@ -517,26 +589,38 @@ internal fun MoviesHomeScreen(
             if (continuing.isNotEmpty()) {
                 item(key = "lane_continue_watching") {
                     val progressMap = remember(recent) { recent.associateBy(WatchProgress::title) }
+                    val contRowState = rememberLazyListState()
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = "Continue Watching",
                             fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = PagePadding),
+                            modifier = Modifier.padding(horizontal = horizontalPad),
                         )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = PagePadding),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        MovieShelfArrowWrapper(
+                            rowState = contRowState,
+                            itemCount = continuing.size,
+                            showArrows = showShelfArrows,
                         ) {
-                            items(continuing, key = { "cont_${it.ref.key}" }) { title ->
-                                val prog = progressMap[title.ref]
-                                if (prog != null) {
-                                    NetflixContinueCard(
-                                        title = title,
-                                        progress = prog,
-                                        onClick = { open(title) },
-                                    )
+                            LazyRow(
+                                state = contRowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusGroup()
+                                    .nanamiDragScroll(contRowState, Orientation.Horizontal),
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(continuing, key = { "cont_${it.ref.key}" }) { title ->
+                                    val prog = progressMap[title.ref]
+                                    if (prog != null) {
+                                        NetflixContinueCard(
+                                            title = title,
+                                            progress = prog,
+                                            onClick = { open(title) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -553,6 +637,8 @@ internal fun MoviesHomeScreen(
                         ratings = ratings,
                         watchedRefs = watchedRefs,
                         posterWidth = posterWidth,
+                        horizontalPad = horizontalPad,
+                        showArrows = showShelfArrows,
                         more = null,
                         open = open,
                     )
@@ -562,9 +648,10 @@ internal fun MoviesHomeScreen(
             // 3. Netflix Top 10 Row with Oversized Outlined Rank Numbers
             if (topTenItems.size >= 5) {
                 item(key = "lane_top_10_${filter.name}") {
+                    val topRowState = rememberLazyListState()
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            modifier = Modifier.padding(horizontal = PagePadding),
+                            modifier = Modifier.padding(horizontal = horizontalPad),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -593,19 +680,30 @@ internal fun MoviesHomeScreen(
                                 color = Color.White,
                             )
                         }
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = PagePadding),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        MovieShelfArrowWrapper(
+                            rowState = topRowState,
+                            itemCount = topTenItems.size,
+                            showArrows = showShelfArrows,
                         ) {
-                            itemsIndexed(topTenItems, key = { _, item -> "top10_${item.ref.key}" }) { index, item ->
-                                NetflixPosterCard(
-                                    title = item,
-                                    userRating = ratings[item.ref] ?: 0,
-                                    watched = item.ref in watchedRefs,
-                                    rankNumber = index + 1,
-                                    onClick = { open(item) },
-                                    modifier = Modifier.width(156.dp),
-                                )
+                            LazyRow(
+                                state = topRowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusGroup()
+                                    .nanamiDragScroll(topRowState, Orientation.Horizontal),
+                                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                itemsIndexed(topTenItems, key = { _, item -> "top10_${item.ref.key}" }) { index, item ->
+                                    NetflixPosterCard(
+                                        title = item,
+                                        userRating = ratings[item.ref] ?: 0,
+                                        watched = item.ref in watchedRefs,
+                                        rankNumber = index + 1,
+                                        onClick = { open(item) },
+                                        modifier = Modifier.width(if (isWidescreen) 176.dp else 156.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -620,6 +718,8 @@ internal fun MoviesHomeScreen(
                     ratings = ratings,
                     watchedRefs = watchedRefs,
                     posterWidth = posterWidth,
+                    horizontalPad = horizontalPad,
+                    showArrows = showShelfArrows,
                     more = { collectionKey = shelf.encode() },
                     open = open,
                 )
@@ -635,6 +735,24 @@ internal fun MoviesHomeScreen(
                 }
             }
         }
+    }
+
+    if (isDesktop) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NetflixBlack),
+            content = homeContent,
+        )
+    } else {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { reload++ },
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NetflixBlack),
+            content = homeContent,
+        )
     }
 }
 
@@ -672,6 +790,8 @@ private fun NetflixHeroBillboard(
     title: MovieTitle,
     saved: Boolean,
     starting: Boolean,
+    isWidescreen: Boolean = false,
+    hasSideArrows: Boolean = false,
     onOpen: () -> Unit,
     onToggleSave: () -> Unit,
     onPlay: () -> Unit,
@@ -684,7 +804,8 @@ private fun NetflixHeroBillboard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(330.dp)
+            .height(if (isWidescreen) 376.dp else 330.dp)
+            .focusProperties { canFocus = false }
             .clickable(onClick = onOpen),
     ) {
         // Strictly use clean 1080p backdrop (never low-res poster with burned-in text!)
@@ -693,6 +814,19 @@ private fun NetflixHeroBillboard(
             contentDescription = title.title,
             modifier = Modifier.matchParentSize(),
         )
+        if (isWidescreen) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color(0xCC000000),
+                            0.46f to Color(0x55000000),
+                            1.0f to Color(0x14000000),
+                        ),
+                    ),
+            )
+        }
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -709,8 +843,21 @@ private fun NetflixHeroBillboard(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(start = PagePadding, end = PagePadding, top = 64.dp, bottom = 10.dp),
+                .then(if (isWidescreen) Modifier.widthIn(max = 680.dp) else Modifier.fillMaxWidth())
+                .padding(
+                    start = when {
+                        isWidescreen && hasSideArrows -> 68.dp
+                        isWidescreen -> 28.dp
+                        else -> PagePadding
+                    },
+                    end = when {
+                        isWidescreen && hasSideArrows -> 68.dp
+                        isWidescreen -> 28.dp
+                        else -> PagePadding
+                    },
+                    top = 64.dp,
+                    bottom = if (isWidescreen) 18.dp else 10.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // 100% Transparent ClearLogoImage (zero dark bar behind logos, graceful text fallback!)
@@ -1086,7 +1233,9 @@ internal fun MoviesMyListScreen(
             state = pagerState,
             beyondViewportPageCount = 1,
             key = { page -> visibleCategories.getOrNull(page)?.name ?: page },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .nanamiPagerDragScroll(pagerState),
         ) { page ->
             val activeCat = visibleCategories.getOrNull(page) ?: return@HorizontalPager
             if (activeCat == MoviesLibraryCategory.DOWNLOADS && !isTv) {
@@ -1300,9 +1449,11 @@ private fun MoviesDownloadsVaultTab(
 
     if (downloads.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            MoviesCastInfoNoticeCard(
-                modifier = Modifier.padding(horizontal = PagePadding, vertical = 12.dp),
-            )
+            if (!isDesktopDevice()) {
+                MoviesCastInfoNoticeCard(
+                    modifier = Modifier.padding(horizontal = PagePadding, vertical = 12.dp),
+                )
+            }
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1312,7 +1463,8 @@ private fun MoviesDownloadsVaultTab(
                     Icon(Icons.Default.DownloadForOffline, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(46.dp))
                     Text("No Downloads Yet", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "Tap Download on any movie or episode to watch offline or cast to your TV.",
+                        if (isDesktopDevice()) "Click Download on any movie or episode to watch offline."
+                        else "Tap Download on any movie or episode to watch offline or cast to your TV.",
                         color = NetflixTextMuted,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
@@ -1415,16 +1567,22 @@ private fun MoviesDownloadsVaultTab(
     }
 
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+    val dlGridState = rememberLazyGridState()
     LazyVerticalGrid(
+        state = dlGridState,
         columns = GridCells.Adaptive(posterMinSize),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .nanamiDragScroll(dlGridState, Orientation.Vertical),
         contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 12.dp, bottom = 12.dp + miniBottom),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MoviesCastInfoNoticeCard()
+                if (!isDesktopDevice()) {
+                    MoviesCastInfoNoticeCard()
+                }
                 if (completedDownloads.isNotEmpty()) {
                     Text(
                         text = "${completedDownloads.size} saved • ${Formatter.formatFileSize(context, totalBytes)} • Hold a cover to delete",
@@ -1748,7 +1906,9 @@ internal fun MoviesSearchScreen(
     }
 
     LaunchedEffect(browseGridState.isScrollInProgress) {
-        if (browseGridState.isScrollInProgress) dismissKeyboard()
+        if (!isDesktopDevice() && formFactor != NanamiDeviceFormFactor.TV && browseGridState.isScrollInProgress) {
+            dismissKeyboard()
+        }
     }
 
     LaunchedEffect(term, searchSubmit) {
@@ -2052,20 +2212,80 @@ private fun MovieCollectionScreen(
 }
 
 @Composable
+private fun MovieShelfArrowWrapper(
+    rowState: LazyListState,
+    itemCount: Int,
+    showArrows: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    Box(modifier = Modifier.fillMaxWidth()) {
+        content()
+        if (showArrows && itemCount > 1) {
+            if (rowState.canScrollBackward) {
+                Surface(
+                    onClick = {
+                        val target = (rowState.firstVisibleItemIndex - 4).coerceAtLeast(0)
+                        scope.launch { rowState.animateScrollToItem(target) }
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xCC0C0D12),
+                    border = BorderStroke(1.dp, NetflixBorder),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 6.dp)
+                        .width(34.dp)
+                        .height(54.dp)
+                        .focusProperties { canFocus = false },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Scroll Left", tint = Color.White)
+                    }
+                }
+            }
+            if (rowState.canScrollForward) {
+                Surface(
+                    onClick = {
+                        val target = (rowState.firstVisibleItemIndex + 4).coerceAtMost((itemCount - 1).coerceAtLeast(0))
+                        scope.launch { rowState.animateScrollToItem(target) }
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xCC0C0D12),
+                    border = BorderStroke(1.dp, NetflixBorder),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp)
+                        .width(34.dp)
+                        .height(54.dp)
+                        .focusProperties { canFocus = false },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Scroll Right", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun TitleShelf(
     label: String,
     titles: List<MovieTitle>,
     ratings: Map<TitleRef, Int> = emptyMap(),
     watchedRefs: Set<TitleRef> = emptySet(),
     posterWidth: androidx.compose.ui.unit.Dp = 142.dp,
+    horizontalPad: androidx.compose.ui.unit.Dp = PagePadding,
+    showArrows: Boolean = false,
     more: (() -> Unit)? = null,
     open: (MovieTitle) -> Unit,
 ) {
+    val rowState = rememberLazyListState()
     Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = PagePadding),
+                .padding(horizontal = horizontalPad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -2089,19 +2309,30 @@ internal fun TitleShelf(
                 }
             }
         }
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = PagePadding),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        MovieShelfArrowWrapper(
+            rowState = rowState,
+            itemCount = titles.size,
+            showArrows = showArrows,
         ) {
-            items(titles, key = { it.ref.key }) { title ->
-                Box(modifier = Modifier.animateItem()) {
-                    NetflixPosterCard(
-                        title = title,
-                        userRating = ratings[title.ref] ?: 0,
-                        watched = title.ref in watchedRefs,
-                        onClick = { open(title) },
-                        modifier = Modifier.width(posterWidth),
-                    )
+            LazyRow(
+                state = rowState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusGroup()
+                    .nanamiDragScroll(rowState, Orientation.Horizontal),
+                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(titles, key = { it.ref.key }) { title ->
+                    Box(modifier = Modifier.animateItem()) {
+                        NetflixPosterCard(
+                            title = title,
+                            userRating = ratings[title.ref] ?: 0,
+                            watched = title.ref in watchedRefs,
+                            onClick = { open(title) },
+                            modifier = Modifier.width(posterWidth),
+                        )
+                    }
                 }
             }
         }
@@ -2118,9 +2349,15 @@ private fun PosterGrid(
     footer: (@Composable () -> Unit)? = null,
 ) {
     val formFactor = rememberDeviceFormFactor()
-    val gridMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 124.dp else 156.dp
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val gridMinSize = when {
+        formFactor == NanamiDeviceFormFactor.PHONE -> 124.dp
+        screenWidthDp >= 1280 -> 174.dp
+        else -> 156.dp
+    }
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
     val layoutDirection = LocalLayoutDirection.current
+    val gridState = rememberLazyGridState()
     val effectivePadding = PaddingValues(
         start = contentPadding.calculateStartPadding(layoutDirection),
         top = contentPadding.calculateTopPadding(),
@@ -2128,8 +2365,11 @@ private fun PosterGrid(
         bottom = contentPadding.calculateBottomPadding() + miniBottom,
     )
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(gridMinSize),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .nanamiDragScroll(gridState, Orientation.Vertical),
         contentPadding = effectivePadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),

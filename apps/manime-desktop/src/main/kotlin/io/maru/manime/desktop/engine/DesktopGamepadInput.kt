@@ -66,7 +66,7 @@ object DesktopGamepadInput {
     private var thread: Thread? = null
 
     fun start(onAction: (GamepadAction) -> Unit) {
-        if (!DesktopPlatform.isWindows()) return
+        if (!System.getProperty("os.name").orEmpty().contains("win", ignoreCase = true)) return
         val api = XInputApi.INSTANCE ?: return
         if (!running.compareAndSet(false, true)) return
 

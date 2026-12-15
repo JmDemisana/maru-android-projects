@@ -428,37 +428,48 @@ class LibMpvPlayer {
         startSec: Double,
         endSec: Double,
         burnSubTrackId: Int?,
+        externalSubtitlePath: String? = null,
         onProgress: (Int) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         val mediaUrl = currentMediaUrl ?: return@withContext Result.failure(IllegalStateException("No video loaded"))
         val loadedApi = api ?: return@withContext Result.failure(IllegalStateException("libmpv not initialized"))
         val clipDuration = (endSec - startSec).coerceAtLeast(1.0)
         outputFile.parentFile?.mkdirs()
+        if (outputFile.exists()) runCatching { outputFile.delete() }
 
         val enc = loadedApi.mpv_create()
             ?: return@withContext Result.failure(IllegalStateException("Could not create clip encoder"))
+        var encodeErr: String? = null
         try {
+            setOpt(loadedApi, enc, "hwdec", "no")
             setOpt(loadedApi, enc, "o", outputFile.absolutePath)
             setOpt(loadedApi, enc, "of", "mp4")
+            setOpt(loadedApi, enc, "ofopts", "movflags=+faststart")
             setOpt(loadedApi, enc, "ovc", "libx264")
-            setOpt(loadedApi, enc, "ovcopts", "pix_fmt=yuv420p,crf=20,preset=veryfast")
+            setOpt(loadedApi, enc, "ovcopts", "pix_fmt=yuv420p,crf=21,preset=veryfast")
             setOpt(loadedApi, enc, "oac", "aac")
             setOpt(loadedApi, enc, "oacopts", "b=160k")
             setOpt(loadedApi, enc, "start", String.format(Locale.US, "%.3f", startSec.coerceAtLeast(0.0)))
             setOpt(loadedApi, enc, "end", String.format(Locale.US, "%.3f", endSec))
             setOpt(loadedApi, enc, "ytdl", "no")
+            setOpt(loadedApi, enc, "sub-auto", "no")
             setOpt(loadedApi, enc, "user-agent", StremioAddonClient.BROWSER_UA)
-            if (burnSubTrackId != null && burnSubTrackId > 0) {
+            if (!externalSubtitlePath.isNullOrBlank()) {
+                setOpt(loadedApi, enc, "sub-files", externalSubtitlePath)
+                setOpt(loadedApi, enc, "sid", "1")
+            } else if (burnSubTrackId != null && burnSubTrackId > 0) {
                 setOpt(loadedApi, enc, "sid", burnSubTrackId.toString())
             } else {
                 setOpt(loadedApi, enc, "sid", "no")
             }
             applyHttpHeaders(loadedApi, enc, currentHeaders)
             val rc = loadedApi.mpv_initialize(enc)
-            if (rc < 0) return@withContext Result.failure(IllegalStateException("Encoder init failed ($rc)"))
+            if (rc < 0) {
+                runCatching { loadedApi.mpv_terminate_destroy(enc) }
+                return@withContext Result.failure(IllegalStateException("Clip encoder init failed ($rc)"))
+            }
             runCmd(loadedApi, enc, "loadfile", mediaUrl, "replace")
 
-            var encodeErr: String? = null
             while (true) {
                 val evPtr = loadedApi.mpv_wait_event(enc, 0.2)
                 if (evPtr != null) {
@@ -480,19 +491,22 @@ class LibMpvPlayer {
                     onProgress(pct)
                 }
             }
-            if (encodeErr != null) {
-                outputFile.delete()
-                Result.failure(IllegalStateException(encodeErr))
-            } else if (!outputFile.isFile || outputFile.length() < 1024L) {
-                Result.failure(IllegalStateException("Exported clip file was empty."))
-            } else {
-                onProgress(100)
-                Result.success(outputFile)
-            }
         } catch (t: Throwable) {
-            Result.failure(t)
+            encodeErr = t.message ?: t.javaClass.simpleName
         } finally {
+            // CRITICAL: terminate & destroy enc FIRST so libmpv flushes and writes the MP4 moov trailer!
             runCatching { loadedApi.mpv_terminate_destroy(enc) }
+        }
+
+        if (encodeErr != null) {
+            runCatching { outputFile.delete() }
+            Result.failure(IllegalStateException(encodeErr))
+        } else if (!outputFile.isFile || outputFile.length() < 1024L) {
+            runCatching { outputFile.delete() }
+            Result.failure(IllegalStateException("Exported clip file was empty."))
+        } else {
+            onProgress(100)
+            Result.success(outputFile)
         }
     }
 

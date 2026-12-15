@@ -229,6 +229,14 @@ class MainActivity : ComponentActivity() {
         applyDarkSystemBars()
     }
 
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_BUTTON_B) {
+            onBackPressedDispatcher.onBackPressed()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (ActiveMoviesMediaKeyBridge.dispatch(event)) return true
         return super.dispatchKeyEvent(event)

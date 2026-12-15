@@ -108,6 +108,7 @@ fun SettingsScreen(
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
     val isDesktop = isDesktopDevice()
+    val usesUnifiedSignIn = isTv || isDesktop || formFactor == NanamiDeviceFormFactor.TABLET
     var pendingRemoveAccount by remember { mutableStateOf<SavedAniListAccount?>(null) }
     var confirmRemoveActiveAccount by remember { mutableStateOf(false) }
     val versionName = remember(context) {
@@ -320,7 +321,7 @@ fun SettingsScreen(
                         Button(
                             onClick = {
                                 when {
-                                    isTv -> onOpenQrAuth()
+                                    usesUnifiedSignIn -> onOpenQrAuth()
                                     isLoggedIn || savedAccounts.isNotEmpty() -> onAddAccountClick()
                                     else -> onLoginClick()
                                 }
@@ -332,15 +333,13 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(4.dp)
                         ) {
                             Icon(
-                                imageVector = if (isTv) Icons.Default.QrCode2 else Icons.Default.PersonAdd,
+                                imageVector = if (usesUnifiedSignIn) Icons.Default.QrCode2 else Icons.Default.PersonAdd,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = when {
-                                    isTv && savedAccounts.isNotEmpty() -> "Add Account (QR)"
-                                    isTv -> "Sign In with QR Code"
                                     savedAccounts.isNotEmpty() -> "Add Account"
                                     else -> "Connect AniList"
                                 },
@@ -349,7 +348,7 @@ fun SettingsScreen(
                             )
                         }
 
-                        if (!isTv) {
+                        if (!usesUnifiedSignIn) {
                             OutlinedButton(
                                 onClick = onOpenQrAuth,
                                 modifier = Modifier
@@ -386,7 +385,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (!isTv && !isDesktop && isLoggedIn) {
+                    if (!usesUnifiedSignIn && isLoggedIn) {
                         OutlinedButton(
                             onClick = onGuestModeClick,
                             modifier = Modifier
@@ -495,7 +494,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     GlassSectionHeader(
-                        title = "Playback & Gestures",
+                        title = if (isTv || isDesktop) "Playback & Tracking" else "Playback & Gestures",
                         icon = Icons.Default.PlayCircleOutline,
                         color = CrunchyOrange
                     )
@@ -711,9 +710,9 @@ fun SettingsScreen(
                         GlassFeatureRow(
                             label = if (isDesktop) "Seed Completed Downloads" else "Seed Downloads on Wi-Fi",
                             subtitle = if (isDesktop) {
-                                "Shares completed torrent pieces (using zero extra disk space) to keep rare and older anime fast for everyone"
+                                "Helps keep rare and older anime fast and available for everyone (uses zero extra storage)"
                             } else {
-                                "Shares completed torrent pieces over Wi-Fi (using zero extra storage or mobile data) to keep rare and older anime alive and fast for everyone"
+                                "Helps keep rare and older anime fast and available over Wi-Fi (uses zero extra storage or mobile data)"
                             },
                             checked = seedDownloadOnWifi,
                             onCheckedChange = onToggleSeedDownloadOnWifi

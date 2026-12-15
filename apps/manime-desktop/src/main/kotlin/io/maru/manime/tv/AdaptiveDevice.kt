@@ -275,25 +275,32 @@ internal fun Modifier.nanamiFocusHighlight(
         .drawWithContent {
             drawContent()
             if (ringAlpha > 0.01f) {
-                val r = cornerRadius.toPx()
                 val stroke = strokeWidth.toPx()
-                val half = stroke / 2f
-                val insetSize = Size(
-                    width = (size.width - stroke).coerceAtLeast(0f),
-                    height = (size.height - stroke).coerceAtLeast(0f)
+                val glowStroke = stroke * 2.0f
+                val glowInset = glowStroke / 2f
+                val ringInset = stroke / 2f
+                val maxR = minOf(size.width, size.height) / 2f
+                val r = cornerRadius.toPx().coerceAtMost(maxR)
+                val glowR = (r - glowInset).coerceAtLeast(0f)
+                val ringR = (r - ringInset).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = accentColor.copy(alpha = 0.24f * ringAlpha),
+                    topLeft = Offset(glowInset, glowInset),
+                    size = Size(
+                        width = (size.width - glowStroke).coerceAtLeast(0f),
+                        height = (size.height - glowStroke).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = CornerRadius(glowR, glowR),
+                    style = Stroke(width = glowStroke),
                 )
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.22f * ringAlpha),
-                    topLeft = Offset(half, half),
-                    size = insetSize,
-                    cornerRadius = CornerRadius(r, r),
-                    style = Stroke(width = stroke * 2.2f),
-                )
-                drawRoundRect(
-                    color = accentColor.copy(alpha = 0.92f * ringAlpha),
-                    topLeft = Offset(half, half),
-                    size = insetSize,
-                    cornerRadius = CornerRadius(r, r),
+                    color = accentColor.copy(alpha = 0.96f * ringAlpha),
+                    topLeft = Offset(ringInset, ringInset),
+                    size = Size(
+                        width = (size.width - stroke).coerceAtLeast(0f),
+                        height = (size.height - stroke).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = CornerRadius(ringR, ringR),
                     style = Stroke(width = stroke),
                 )
             }

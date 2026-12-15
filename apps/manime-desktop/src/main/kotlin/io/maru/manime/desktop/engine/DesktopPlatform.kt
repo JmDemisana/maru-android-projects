@@ -2,10 +2,16 @@ package io.maru.manime.desktop.engine
 
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.platform.win32.COM.Unknown
+import com.sun.jna.platform.win32.Guid
 import com.sun.jna.platform.win32.Kernel32
+import com.sun.jna.platform.win32.Ole32
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
+import com.sun.jna.ptr.FloatByReference
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary
 import com.sun.net.httpserver.HttpServer
 import io.maru.manime.AniListClient
@@ -33,6 +39,111 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JFileChooser
+
+data class DeviceVolumeState(
+    val percent: Int,
+    val muted: Boolean
+)
+
+private class ComVTableObject(ptr: Pointer) : Unknown(ptr) {
+    fun invokeInt(vtableIndex: Int, vararg args: Any?): Int {
+        val full = Array<Any?>(args.size + 1) { i -> if (i == 0) pointer else args[i - 1] }
+        return _invokeNativeInt(vtableIndex, full)
+    }
+}
+
+private object WindowsMasterVolume {
+    private val CLSID_MM_DEVICE_ENUMERATOR = Guid.CLSID("BCDE0395-E52F-467C-8E3D-C4579291692E")
+    private val IID_IMM_DEVICE_ENUMERATOR = Guid.IID("A95664D2-9614-4F35-A746-DE8DB63617E6")
+    private val IID_IAUDIO_ENDPOINT_VOLUME = Guid.IID("5CDF2C82-841E-4546-9722-0CF74078229A")
+    private const val CLSCTX_ALL = 23
+
+    private fun <T> withEndpointVolume(block: (ComVTableObject) -> T): T? {
+        val hrInit = runCatching { Ole32.INSTANCE.CoInitializeEx(Pointer.NULL, Ole32.COINIT_MULTITHREADED) }.getOrNull()
+        val shouldUninit = hrInit != null && (hrInit.intValue() == 0 || hrInit.intValue() == 1)
+        var enumerator: ComVTableObject? = null
+        var device: ComVTableObject? = null
+        var endpoint: ComVTableObject? = null
+        return try {
+            val enumRef = PointerByReference()
+            val hrEnum = Ole32.INSTANCE.CoCreateInstance(
+                CLSID_MM_DEVICE_ENUMERATOR,
+                Pointer.NULL,
+                CLSCTX_ALL,
+                IID_IMM_DEVICE_ENUMERATOR,
+                enumRef
+            )
+            if (hrEnum.intValue() < 0 || enumRef.value == null) return null
+            enumerator = ComVTableObject(enumRef.value)
+
+            val devRef = PointerByReference()
+            // IMMDeviceEnumerator::GetDefaultAudioEndpoint (vtable 4): eRender=0, eConsole=0
+            if (enumerator.invokeInt(4, 0, 0, devRef) < 0 || devRef.value == null) return null
+            device = ComVTableObject(devRef.value)
+
+            val epRef = PointerByReference()
+            // IMMDevice::Activate (vtable 3)
+            if (device.invokeInt(3, IID_IAUDIO_ENDPOINT_VOLUME, CLSCTX_ALL, Pointer.NULL, epRef) < 0 || epRef.value == null) return null
+            endpoint = ComVTableObject(epRef.value)
+            block(endpoint)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { endpoint?.Release() }
+            runCatching { device?.Release() }
+            runCatching { enumerator?.Release() }
+            if (shouldUninit) runCatching { Ole32.INSTANCE.CoUninitialize() }
+        }
+    }
+
+    fun read(): DeviceVolumeState? = withEndpointVolume { ep ->
+        val lvl = FloatByReference()
+        val muted = IntByReference()
+        if (ep.invokeInt(9, lvl) < 0) return@withEndpointVolume null
+        ep.invokeInt(15, muted)
+        DeviceVolumeState(
+            percent = (lvl.value * 100f).let { kotlin.math.round(it).toInt() }.coerceIn(0, 100),
+            muted = muted.value != 0
+        )
+    }
+
+    fun step(deltaPercent: Int): DeviceVolumeState? = withEndpointVolume { ep ->
+        val lvl = FloatByReference()
+        val muted = IntByReference()
+        if (ep.invokeInt(9, lvl) < 0) return@withEndpointVolume null
+        ep.invokeInt(15, muted)
+        val curPct = kotlin.math.round(lvl.value * 100f).toInt().coerceIn(0, 100)
+        val nextPct = (curPct + deltaPercent).coerceIn(0, 100)
+        ep.invokeInt(7, nextPct / 100f, Pointer.NULL)
+        var nextMuted = muted.value != 0
+        if (deltaPercent > 0 && nextMuted) {
+            ep.invokeInt(14, 0, Pointer.NULL)
+            nextMuted = false
+        }
+        DeviceVolumeState(percent = nextPct, muted = nextMuted)
+    }
+
+    fun setPercent(percent: Int): DeviceVolumeState? = withEndpointVolume { ep ->
+        val clamped = percent.coerceIn(0, 100)
+        ep.invokeInt(7, clamped / 100f, Pointer.NULL)
+        val muted = clamped == 0
+        ep.invokeInt(14, if (muted) 1 else 0, Pointer.NULL)
+        DeviceVolumeState(percent = clamped, muted = muted)
+    }
+
+    fun toggleMute(): DeviceVolumeState? = withEndpointVolume { ep ->
+        val lvl = FloatByReference()
+        val muted = IntByReference()
+        if (ep.invokeInt(9, lvl) < 0) return@withEndpointVolume null
+        ep.invokeInt(15, muted)
+        val nextMuted = muted.value == 0
+        ep.invokeInt(14, if (nextMuted) 1 else 0, Pointer.NULL)
+        DeviceVolumeState(
+            percent = kotlin.math.round(lvl.value * 100f).toInt().coerceIn(0, 100),
+            muted = nextMuted
+        )
+    }
+}
 
 private interface Win32VolumeUser32 : StdCallLibrary {
     fun keybd_event(bVk: Byte, bScan: Byte, dwFlags: Int, dwExtraInfo: Pointer?)
@@ -103,18 +214,30 @@ object DesktopPlatform {
     }
 
     /**
-     * Triggers the real Windows hardware master volume rocker (+ / -) for the desktop
-     * phone-simulated sidebar dock.
+     * Reads or adjusts the real Windows device master volume via CoreAudio (IAudioEndpointVolume),
+     * falling back to VK_VOLUME_UP/DOWN media key events if CoreAudio is unavailable.
      */
-    fun stepSystemVolume(up: Boolean) {
-        if (!isWindows()) return
+    fun getDeviceVolume(): DeviceVolumeState? =
+        if (isWindows()) WindowsMasterVolume.read() else null
+
+    fun stepSystemVolume(up: Boolean, stepPercent: Int = 4): DeviceVolumeState? {
+        if (!isWindows()) return null
+        val updated = WindowsMasterVolume.step(if (up) stepPercent else -stepPercent)
+        if (updated != null) return updated
         runCatching {
-            val user32 = Win32VolumeUser32.INSTANCE ?: return
+            val user32 = Win32VolumeUser32.INSTANCE ?: return null
             val vk = if (up) Win32VolumeUser32.VK_VOLUME_UP else Win32VolumeUser32.VK_VOLUME_DOWN
             user32.keybd_event(vk, 0, 0, null)
             user32.keybd_event(vk, 0, Win32VolumeUser32.KEYEVENTF_KEYUP, null)
         }
+        return WindowsMasterVolume.read()
     }
+
+    fun setSystemVolumePercent(percent: Int): DeviceVolumeState? =
+        if (isWindows()) WindowsMasterVolume.setPercent(percent) else null
+
+    fun toggleSystemMute(): DeviceVolumeState? =
+        if (isWindows()) WindowsMasterVolume.toggleMute() else null
 
     /**
      * Installs a lightweight Windows WH_KEYBOARD_LL media-key listener so Bluetooth earbuds &

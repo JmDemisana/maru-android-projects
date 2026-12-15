@@ -1,5 +1,6 @@
 package io.maru.manime.desktop.ui
 
+import android.widget.DesktopToastBus
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -19,12 +20,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -41,6 +46,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -50,7 +56,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
+import io.maru.manime.desktop.engine.DeviceVolumeState
 import io.maru.manime.tv.nanamiFocusHighlight
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 enum class MainTab(
     val label: String,
@@ -351,13 +360,44 @@ fun DesktopPhoneDockControls(
                 )
             }
 
+            var exitArmed by remember(exitTooltipIsFullscreen) { mutableStateOf(false) }
+            LaunchedEffect(exitArmed) {
+                if (exitArmed) {
+                    delay(3_000L)
+                    exitArmed = false
+                }
+            }
+            val exitBg by animateColorAsState(
+                targetValue = if (exitArmed) MaruDanger else Color.Transparent,
+                animationSpec = tween(160),
+                label = "exitArmBg"
+            )
             PhoneDockIconButton(
                 icon = if (exitTooltipIsFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Close,
-                contentDescription = if (exitTooltipIsFullscreen) "Exit Video Fullscreen" else "Exit Nanami Anime",
-                hoverBg = MaruDanger.copy(alpha = 0.20f),
-                hoverTint = Color(0xFFFF7B7B),
-                modifier = Modifier.width(52.dp).height(40.dp).clip(RoundedCornerShape(20.dp)),
-                onClick = onExit
+                contentDescription = when {
+                    exitTooltipIsFullscreen -> "Exit Video Fullscreen"
+                    exitArmed -> "Press X again to close Nanami Anime"
+                    else -> "Exit Nanami Anime"
+                },
+                hoverBg = if (exitArmed) MaruDanger else MaruDanger.copy(alpha = 0.20f),
+                hoverTint = if (exitArmed) Color.White else Color(0xFFFF7B7B),
+                defaultTint = if (exitArmed) Color.White else Color(0xFFD5D8E4),
+                modifier = Modifier
+                    .width(52.dp)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(exitBg),
+                onClick = {
+                    if (exitTooltipIsFullscreen) {
+                        onExit()
+                    } else if (exitArmed) {
+                        exitArmed = false
+                        onExit()
+                    } else {
+                        exitArmed = true
+                        DesktopToastBus.emit("Press X again to close the app")
+                    }
+                }
             )
         }
     }
@@ -369,6 +409,7 @@ private fun PhoneDockIconButton(
     contentDescription: String,
     hoverBg: Color,
     hoverTint: Color,
+    defaultTint: Color = Color(0xFFD5D8E4),
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -384,7 +425,7 @@ private fun PhoneDockIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (hovered) hoverTint else Color(0xFFD5D8E4),
+            tint = if (hovered) hoverTint else defaultTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -497,14 +538,14 @@ fun NanamiTopBar(
         ) {
             if (onRefreshClick != null) {
                 Surface(
-                    onClick = onRefreshClick,
-                    enabled = !isRefreshing,
                     shape = CircleShape,
                     color = CrunchyCardBg,
                     border = BorderStroke(1.dp, CrunchyBorder),
                     modifier = Modifier
                         .size(32.dp)
-                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 16.dp)
+                        .clip(CircleShape)
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 16.dp, focusedScale = 1f)
+                        .clickable(enabled = !isRefreshing, onClick = onRefreshClick)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (isRefreshing) {
@@ -525,95 +566,182 @@ fun NanamiTopBar(
                 }
             }
 
-            Box {
-                Surface(
-                    onClick = {
-                        if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
-                        else menuExpanded = true
-                    },
-                    shape = RoundedCornerShape(18.dp),
-                    color = CrunchyCardBg,
-                    border = BorderStroke(1.dp, if (isLoggedIn) CrunchyOrange else CrunchyBorder),
-                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (activeTab != MainTab.ACCOUNT || isLoggedIn || savedAccounts.isNotEmpty()) {
+                Box {
+                    Surface(
+                        shape = CircleShape,
+                        color = CrunchyCardBg,
+                        border = BorderStroke(1.dp, if (isLoggedIn) CrunchyOrange else CrunchyBorder),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 999.dp, focusedScale = 1f)
+                            .clickable {
+                                if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
+                                else menuExpanded = true
+                            }
                     ) {
-                        if (!activeAvatarUrl.isNullOrBlank()) {
-                            CrossfadeImage(
-                                model = activeAvatarUrl,
-                                contentDescription = activeUsername,
-                                modifier = Modifier.size(20.dp).clip(CircleShape)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.AccountCircle,
-                                contentDescription = null,
-                                tint = CrunchyOrange,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Text(
-                            text = if (isLoggedIn && activeUsername.isNotBlank()) activeUsername else "Sign In",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (isLoggedIn || savedAccounts.isNotEmpty()) {
-                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(CrunchySurface).widthIn(min = 215.dp)
-                ) {
-                    savedAccounts.forEach { acc ->
-                        val isActive = isLoggedIn && acc.username.equals(activeUsername, ignoreCase = true)
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (isActive) "${acc.username} (Active)" else acc.username,
-                                    color = if (isActive) CrunchyOrange else Color.White,
-                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
-                                    fontSize = 13.sp
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (!activeAvatarUrl.isNullOrBlank()) {
+                                CrossfadeImage(
+                                    model = activeAvatarUrl,
+                                    contentDescription = activeUsername,
+                                    modifier = Modifier.size(20.dp).clip(CircleShape)
                                 )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onSwitchAccount(acc)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.AccountCircle,
+                                    contentDescription = null,
+                                    tint = CrunchyOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                        )
-                    }
-                    HorizontalDivider(color = CrunchyBorder)
-                    DropdownMenuItem(
-                        text = { Text("Add AniList Account", color = CrunchyTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
-                        onClick = {
-                            menuExpanded = false
-                            onSignInClick()
+                            Text(
+                                text = if (isLoggedIn && activeUsername.isNotBlank()) activeUsername else "Sign In",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (isLoggedIn || savedAccounts.isNotEmpty()) {
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(16.dp))
+                            }
                         }
-                    )
-                    if (isLoggedIn) {
+                    }
+
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.background(CrunchySurface).widthIn(min = 215.dp)
+                    ) {
+                        savedAccounts.forEach { acc ->
+                            val isActive = isLoggedIn && acc.username.equals(activeUsername, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isActive) "${acc.username} (Active)" else acc.username,
+                                        color = if (isActive) CrunchyOrange else Color.White,
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSwitchAccount(acc)
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = CrunchyBorder)
                         DropdownMenuItem(
-                            text = { Text("Switch to Guest Mode", color = MaruTextMuted, fontSize = 13.sp) },
+                            text = { Text("Add AniList Account", color = CrunchyTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
                             onClick = {
                                 menuExpanded = false
-                                onUseGuest()
+                                onSignInClick()
                             }
                         )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Account & Settings", color = Color.White, fontSize = 13.sp) },
-                        onClick = {
-                            menuExpanded = false
-                            onManageAccount()
+                        if (isLoggedIn) {
+                            DropdownMenuItem(
+                                text = { Text("Switch to Guest Mode", color = MaruTextMuted, fontSize = 13.sp) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onUseGuest()
+                                }
+                            )
                         }
-                    )
+                        if (activeTab != MainTab.ACCOUNT) {
+                            DropdownMenuItem(
+                                text = { Text("Account & Settings", color = Color.White, fontSize = 13.sp) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onManageAccount()
+                                }
+                            )
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Sleek Android-style floating vertical Device Volume HUD that appears beside the sidebar
+ * hardware + / - rocker whenever Windows master volume changes (zero internal player volume!).
+ */
+@Composable
+fun DeviceVolumeHud(
+    volume: DeviceVolumeState,
+    accentColor: Color = CrunchyOrange,
+    onSetPercent: (Int) -> Unit,
+    onToggleMute: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fillFrac = if (volume.muted) 0f else (volume.percent / 100f).coerceIn(0f, 1f)
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0xEC12141B),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        shadowElevation = 20.dp,
+        modifier = modifier.width(52.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = if (volume.muted) "0%" else "${volume.percent}%",
+                color = if (volume.muted) MaruTextMuted else Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(28.dp)
+                    .height(132.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            val frac = (1f - (offset.y / size.height.toFloat())).coerceIn(0f, 1f)
+                            onSetPercent((frac * 100f).roundToInt())
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { change, _ ->
+                            change.consume()
+                            val frac = (1f - (change.position.y / size.height.toFloat())).coerceIn(0f, 1f)
+                            onSetPercent((frac * 100f).roundToInt())
+                        }
+                    },
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(fillFrac)
+                        .background(accentColor)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (volume.muted) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                    .clickable(onClick = onToggleMute),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (volume.muted || volume.percent == 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Toggle Device Mute",
+                    tint = if (volume.muted) accentColor else Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

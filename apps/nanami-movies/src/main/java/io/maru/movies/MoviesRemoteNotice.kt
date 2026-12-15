@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.maru.manime.readResponse
+import io.maru.manime.tv.isDesktopDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -57,7 +58,7 @@ internal data class MoviesRemoteNotice(
  * Strictly fail-open offline so downloaded movies & episodes always stay playable offline.
  */
 internal object MoviesRemoteNoticeManager {
-    private const val APP_ID = "movies-android"
+    private fun appId(): String = if (isDesktopDevice()) "movies-desktop" else "movies-android"
     private val NOTICE_URLS = listOf(
         "https://maruchan.pages.dev/apps/remote-notice.json",
         "https://raw.githubusercontent.com/JmDemisana/maru-website-cloudflare/main/public/apps/remote-notice.json",
@@ -92,7 +93,7 @@ internal object MoviesRemoteNoticeManager {
                 } ?: continue
                 return@withContext pickMatchingNotice(
                     rawJson = raw,
-                    appId = APP_ID,
+                    appId = appId(),
                     channel = channel,
                     versionName = versionName,
                     versionCode = versionCode,

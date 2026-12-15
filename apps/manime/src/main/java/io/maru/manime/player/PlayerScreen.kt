@@ -374,6 +374,10 @@ private fun EpisodePlayerScreen(
     var videoBoundsRect by remember { mutableStateOf<Rect?>(null) }
     var wasInPip by remember { mutableStateOf(false) }
     val pipController = LocalNanamiPipController.current
+    val supportsPip = remember(context, isTv) {
+        !isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var videoResizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
@@ -597,6 +601,7 @@ private fun EpisodePlayerScreen(
     }
 
     fun enterPip() {
+        if (!supportsPip) return
         val activity = context as? Activity ?: return
         if (pipController != null) {
             pipController.enterPipNow(activity)
@@ -1839,7 +1844,7 @@ private fun EpisodePlayerScreen(
         pipController?.onSeekDelta = { delta -> latestJumpBy(delta) }
         pipController?.updateState(
             activity = activity,
-            eligible = !isTv && !isMinimized && isCurrentlyPlaying && hasRenderedFrame && resolveError == null,
+            eligible = supportsPip && !isMinimized && isCurrentlyPlaying && hasRenderedFrame && resolveError == null,
             playing = isCurrentlyPlaying,
             sourceRect = videoBoundsRect,
             aspectRatio = videoAspectRatio
@@ -1956,26 +1961,38 @@ private fun EpisodePlayerScreen(
                                             if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && isSeekable) {
                                                 jumpBy(-10_000L)
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controlsShowing) controlsInteraction++
+                                                false
+                                            }
                                         }
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                             if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && isSeekable) {
                                                 jumpBy(10_000L)
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controlsShowing) controlsInteraction++
+                                                false
+                                            }
                                         }
                                         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                                             if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null && canToggleChrome) {
                                                 showControls = true
                                                 controlsInteraction++
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controlsShowing) controlsInteraction++
+                                                false
+                                            }
                                         }
                                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                                             if (isTv && !controlsShowing && !showFullSettingsPage && !showSnippetEditor && resolveError == null) {
                                                 togglePlayPause()
                                                 true
-                                            } else false
+                                            } else {
+                                                if (controlsShowing) controlsInteraction++
+                                                false
+                                            }
                                         }
                                         else -> false
                                     }
@@ -2408,7 +2425,7 @@ private fun EpisodePlayerScreen(
                                     showControls = false
                                 }
                             } else null,
-                            onPipClick = if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            onPipClick = if (supportsPip) {
                                 { enterPip() }
                             } else null,
                             onSettings = { openPlaybackSettings() }
@@ -2821,7 +2838,7 @@ private fun EpisodePlayerScreen(
                         showSnippetEditor = true
                     }
                 } else null,
-                onEnterPip = if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                onEnterPip = if (supportsPip) {
                     { enterPip() }
                 } else null,
                 onEnterFullscreen = { onRequestFullscreen(true) },

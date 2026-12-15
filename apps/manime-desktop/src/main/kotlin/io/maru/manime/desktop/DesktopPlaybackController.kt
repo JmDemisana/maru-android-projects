@@ -47,18 +47,23 @@ data class WatchSessionState(
     val slowBufferingDismissed: Boolean = false,
     val isMinimized: Boolean = false,
     val isVideoFullscreen: Boolean = false,
+    val fullscreenControlsVisible: Boolean = true,
+    val fullscreenControlsTick: Long = 0L,
     val isPip: Boolean = false,
     val settingsSheetOpen: Boolean = false,
-    val settingsSheetTab: String = "TRACKS",
+    val settingsSourcesFirst: Boolean = false,
     val clipStudioOpen: Boolean = false,
     val clipRange: SnippetRange = SnippetRange(0L, SNIPPET_DEFAULT_DURATION_MS),
     val clipBurnSubtitles: Boolean = true,
     val clipControlsCollapsed: Boolean = false,
     val clipExportState: SnippetExportState = SnippetExportState.Idle,
-    val aspectCrop: Boolean = false,
+    val videoFitMode: String = "FIT", // "FIT" | "CROP" | "STRETCH"
+    val activeAudioMode: String = "SUB",
     val subtitleDelaySec: Double = 0.0,
     val progressSyncedForEpisode: Boolean = false
-)
+) {
+    val aspectCrop: Boolean get() = videoFitMode == "CROP"
+}
 
 /**
  * Playback orchestrator connecting Android's ActiveAnimePlayback, MAnimePrefs,
@@ -88,6 +93,26 @@ class DesktopPlaybackController(
 
     init {
         startMonitorLoop()
+        observeLivePlayerPrefs()
+    }
+
+    private fun observeLivePlayerPrefs() {
+        scope.launch {
+            combine(prefs.subtitleSize, prefs.subtitleBlackFill) { sz, bg -> sz to bg }
+                .collect { (sz, bg) ->
+                    mpv.applySubtitleStyle(
+                        scale = subtitleScaleForPref(sz),
+                        marginY = 26,
+                        colorHex = "#FFFFFF",
+                        bgOpacity = if (bg) 0.65f else 0.0f
+                    )
+                }
+        }
+        scope.launch {
+            prefs.playbackSpeed.collect { spd ->
+                mpv.setSpeed(spd.toDouble())
+            }
+        }
     }
 
     fun startPlayback(playback: ActiveAnimePlayback) {
@@ -159,11 +184,11 @@ class DesktopPlaybackController(
         resolveJob = scope.launch {
             val rememberPos = prefs.rememberPosition.first()
             val resumeSec = if (rememberPos) prefs.getPositionFlow(playback.media.mediaId, currentEp.episodeNumber).first().toDouble() else 0.0
-            val vol = prefs.desktopVolume.first()
-            val muted = prefs.desktopMuted.first()
             val speed = prefs.playbackSpeed.first().toDouble()
             val subScale = subtitleScaleForPref(prefs.subtitleSize.first())
             val subBg = if (prefs.subtitleBlackFill.first()) 0.65f else 0.0f
+            val initAudio = playback.initialAudioMode.ifBlank { prefs.preferredAudio.first() }
+            _session.update { it?.copy(activeAudioMode = initAudio) }
 
             if (offline != null) {
                 val sidecar = NanamiCastSubtitleHelper.findSidecarForVideo(File(offline.vaultFilePath))
@@ -171,8 +196,8 @@ class DesktopPlaybackController(
                 mpv.loadMedia(
                     url = offline.vaultFilePath,
                     startSec = resumeSec,
-                    volume = vol,
-                    muted = muted,
+                    volume = 100,
+                    muted = false,
                     speed = speed,
                     externalSubtitle = sidecar,
                     subtitleScale = subScale,
@@ -279,8 +304,6 @@ class DesktopPlaybackController(
         TorrentStreamService.stopStream()
         slowBufferStartMs = System.currentTimeMillis()
 
-        val vol = prefs.desktopVolume.first()
-        val muted = prefs.desktopMuted.first()
         val speed = prefs.playbackSpeed.first().toDouble()
         val subScale = subtitleScaleForPref(prefs.subtitleSize.first())
         val subBg = if (prefs.subtitleBlackFill.first()) 0.65f else 0.0f
@@ -304,8 +327,8 @@ class DesktopPlaybackController(
                 url = stream.url,
                 headers = stream.headers,
                 startSec = startSec,
-                volume = vol,
-                muted = muted,
+                volume = 100,
+                muted = false,
                 speed = speed,
                 externalSubtitle = deferredSub,
                 subtitleScale = subScale,
@@ -340,8 +363,8 @@ class DesktopPlaybackController(
                     mpv.loadMedia(
                         url = localUrl,
                         startSec = startSec,
-                        volume = vol,
-                        muted = muted,
+                        volume = 100,
+                        muted = false,
                         speed = speed,
                         externalSubtitle = deferredSub,
                         subtitleScale = subScale,
@@ -439,8 +462,6 @@ class DesktopPlaybackController(
         val pos = mpvState.value.positionSec
         TorrentStreamService.stopStream()
         scope.launch {
-            val vol = prefs.desktopVolume.first()
-            val muted = prefs.desktopMuted.first()
             val speed = prefs.playbackSpeed.first().toDouble()
             val subScale = subtitleScaleForPref(prefs.subtitleSize.first())
             val subBg = if (prefs.subtitleBlackFill.first()) 0.65f else 0.0f
@@ -457,14 +478,44 @@ class DesktopPlaybackController(
             mpv.loadMedia(
                 url = completed.vaultFilePath,
                 startSec = pos,
-                volume = vol,
-                muted = muted,
+                volume = 100,
+                muted = false,
                 speed = speed,
                 externalSubtitle = sidecar,
                 subtitleScale = subScale,
                 subtitleBgOpacity = subBg
             )
             DesktopToastBus.emit("Switched to Offline Copy!")
+        }
+    }
+
+    fun switchAudioMode(mode: String) {
+        val cur = _session.value ?: return
+        val normalized = if (mode.equals("DUB", ignoreCase = true)) "DUB" else "SUB"
+        _session.update { it?.copy(activeAudioMode = normalized) }
+        scope.launch {
+            prefs.setPreferredAudio(normalized)
+            val embedded = mpvState.value.audioTracks.firstOrNull { track ->
+                val lang = (track.lang.orEmpty() + " " + track.title.orEmpty()).lowercase()
+                if (normalized == "DUB") lang.contains("en") || lang.contains("dub")
+                else lang.contains("ja") || lang.contains("jp") || lang.contains("orig")
+            }
+            if (embedded != null) {
+                mpv.selectAudioTrack(embedded.id)
+                return@launch
+            }
+            if (!cur.isOfflineFile) {
+                val pos = mpvState.value.positionSec
+                val matching = cur.streams.firstOrNull {
+                    it.audioType.equals(normalized, ignoreCase = true) || it.audioType.equals("DUAL_AUDIO", ignoreCase = true)
+                }
+                if (matching != null && matching != cur.selectedStream) {
+                    val isAdult = isExplicitAdultAnime(cur.playback.media.isAdult, cur.playback.media.genres)
+                    playStreamLink(matching, startSec = pos, isAdult = isAdult)
+                } else {
+                    startPlayback(cur.playback.copy(initialAudioMode = normalized))
+                }
+            }
         }
     }
 
@@ -507,12 +558,22 @@ class DesktopPlaybackController(
         val range = cur.clipRange
         val safeName = cur.playback.media.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(36)
         val out = File(DesktopStore.clipsDir(), "${safeName}_E${cur.currentEpisode.episodeNumber}_${System.currentTimeMillis()}.mp4")
-        val subTrackId = if (cur.clipBurnSubtitles) mpvState.value.subTracks.firstOrNull { it.selected }?.id else null
+        val activeSub = if (cur.clipBurnSubtitles) mpvState.value.subTracks.firstOrNull { it.selected } else null
+        val subTrackId = activeSub?.takeIf { !it.external }?.id
+        val externalSubPath = activeSub?.takeIf { it.external }?.externalFilename
+        val wasPlaying = !mpvState.value.paused
+        if (wasPlaying) mpv.setPaused(true)
 
         clipExportJob?.cancel()
-        _session.update { it?.copy(clipExportState = SnippetExportState.Exporting(5, "Preparing yuv420p export...")) }
+        _session.update { it?.copy(clipExportState = SnippetExportState.Exporting(5, "Preparing MP4 clip...")) }
         clipExportJob = scope.launch {
-            val res = mpv.exportClip(out, range.startMs / 1000.0, range.endMs / 1000.0, subTrackId) { pct ->
+            val res = mpv.exportClip(
+                outputFile = out,
+                startSec = range.startMs / 1000.0,
+                endSec = range.endMs / 1000.0,
+                burnSubTrackId = subTrackId,
+                externalSubtitlePath = externalSubPath
+            ) { pct ->
                 _session.update { it?.copy(clipExportState = SnippetExportState.Exporting(pct, "Encoding MP4 ($pct%)...")) }
             }
             res.onSuccess { file ->
@@ -546,23 +607,43 @@ class DesktopPlaybackController(
     }
 
     fun expand() = _session.update { it?.copy(isMinimized = false, isPip = false) }
-    fun toggleVideoFullscreen() = _session.update { it?.copy(isVideoFullscreen = !it.isVideoFullscreen, isPip = false, isMinimized = false) }
+    fun toggleVideoFullscreen() = _session.update {
+        val nextFs = !it.isVideoFullscreen
+        it?.copy(
+            isVideoFullscreen = nextFs,
+            fullscreenControlsVisible = true,
+            fullscreenControlsTick = System.currentTimeMillis(),
+            isPip = false,
+            isMinimized = false
+        )
+    }
+    fun showFullscreenControls() = _session.update {
+        it?.copy(fullscreenControlsVisible = true, fullscreenControlsTick = System.currentTimeMillis())
+    }
+    fun hideFullscreenControls() = _session.update {
+        it?.copy(fullscreenControlsVisible = false)
+    }
+    fun pingFullscreenControls() = _session.update {
+        if (it != null && it.fullscreenControlsVisible) {
+            it.copy(fullscreenControlsTick = System.currentTimeMillis())
+        } else it
+    }
     fun togglePip() = _session.update {
         if (it == null) null else it.copy(isPip = !it.isPip, isVideoFullscreen = false, isMinimized = false, settingsSheetOpen = false, clipStudioOpen = false)
     }
     fun toggleSettingsSheet() = _session.update {
         it?.copy(
             settingsSheetOpen = !it.settingsSheetOpen,
-            settingsSheetTab = if (!it.settingsSheetOpen) "TRACKS" else it.settingsSheetTab
+            settingsSourcesFirst = false
         )
     }
-    fun openSettingsSheet(tab: String = "TRACKS") = _session.update {
-        it?.copy(settingsSheetOpen = true, settingsSheetTab = tab, clipStudioOpen = false)
+    fun openSettingsSheet(sourcesFirst: Boolean = false) = _session.update {
+        it?.copy(settingsSheetOpen = true, settingsSourcesFirst = sourcesFirst, clipStudioOpen = false)
     }
-    fun selectSettingsSheetTab(tab: String) = _session.update {
-        it?.copy(settingsSheetTab = tab)
+    fun setVideoFitMode(mode: String) = _session.update { it?.copy(videoFitMode = mode) }
+    fun toggleAspectCrop() = _session.update {
+        it?.copy(videoFitMode = if (it.videoFitMode == "CROP") "FIT" else "CROP")
     }
-    fun toggleAspectCrop() = _session.update { it?.copy(aspectCrop = !it.aspectCrop) }
     fun dismissSlowBuffering() = _session.update { it?.copy(slowBufferingDismissed = true) }
 
     fun setSubtitleDelay(deltaSec: Double) {

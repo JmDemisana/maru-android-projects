@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,6 +58,7 @@ import io.maru.manime.auth.NanamiQrAuthDialog
 import io.maru.manime.desktop.engine.DesktopGamepadInput
 import io.maru.manime.desktop.engine.DesktopPlatform
 import io.maru.manime.desktop.engine.DesktopStore
+import io.maru.manime.desktop.engine.DeviceVolumeState
 import io.maru.manime.desktop.engine.GamepadAction
 import io.maru.manime.desktop.engine.LibMpvPlayer
 import io.maru.manime.desktop.ui.*
@@ -251,14 +253,49 @@ fun main() {
             }
         }
 
-        fun stepPlayerVolume(delta: Int) {
-            val next = (playbackController.mpvState.value.volume + delta).coerceIn(0, 150)
-            mpvPlayer.setMuted(false)
-            mpvPlayer.setVolume(next)
-            appScope.launch {
-                prefs.setDesktopMuted(false)
-                prefs.setDesktopVolume(next)
+        var volumeHudState by remember { mutableStateOf<DeviceVolumeState?>(null) }
+        var volumeHudTick by remember { mutableStateOf(0L) }
+
+        fun adjustDeviceVolume(up: Boolean) {
+            appScope.launch(Dispatchers.IO) {
+                val updated = DesktopPlatform.stepSystemVolume(up = up)
+                withContext(Dispatchers.Main) {
+                    if (updated != null) {
+                        volumeHudState = updated
+                        volumeHudTick = System.currentTimeMillis()
+                    }
+                }
             }
+        }
+
+        fun setDeviceVolumePercent(pct: Int) {
+            appScope.launch(Dispatchers.IO) {
+                val updated = DesktopPlatform.setSystemVolumePercent(pct)
+                withContext(Dispatchers.Main) {
+                    if (updated != null) {
+                        volumeHudState = updated
+                        volumeHudTick = System.currentTimeMillis()
+                    }
+                }
+            }
+        }
+
+        fun toggleDeviceMute() {
+            appScope.launch(Dispatchers.IO) {
+                val updated = DesktopPlatform.toggleSystemMute()
+                withContext(Dispatchers.Main) {
+                    if (updated != null) {
+                        volumeHudState = updated
+                        volumeHudTick = System.currentTimeMillis()
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(volumeHudTick) {
+            if (volumeHudTick == 0L) return@LaunchedEffect
+            delay(1_850L)
+            volumeHudState = null
         }
 
         // Global Windows Media Keys (Bluetooth earbuds + keyboard Play/Pause/Next/Prev),
@@ -303,14 +340,41 @@ fun main() {
                 appScope.launch {
                     val ws = playbackController.session.value
                     val activeVideoStage = ws != null && !ws.isMinimized && !ws.isPip && !ws.clipStudioOpen && !ws.settingsSheetOpen
+                    val fsHidden = activeVideoStage && ws!!.isVideoFullscreen && !ws.fullscreenControlsVisible
+                    if (activeVideoStage && ws!!.isVideoFullscreen && ws.fullscreenControlsVisible) {
+                        playbackController.pingFullscreenControls()
+                    }
                     when (action) {
-                        GamepadAction.UP -> if (activeVideoStage) stepPlayerVolume(+5) else moveNavFocus(FocusDirection.Up)
-                        GamepadAction.DOWN -> if (activeVideoStage) stepPlayerVolume(-5) else moveNavFocus(FocusDirection.Down)
-                        GamepadAction.LEFT -> if (activeVideoStage) mpvPlayer.seekRelative(-10.0) else moveNavFocus(FocusDirection.Left)
-                        GamepadAction.RIGHT -> if (activeVideoStage) mpvPlayer.seekRelative(10.0) else moveNavFocus(FocusDirection.Right)
+                        GamepadAction.UP -> {
+                            if (fsHidden) {
+                                DesktopNavFocusState.enterNavMode()
+                                playbackController.showFullscreenControls()
+                            } else moveNavFocus(FocusDirection.Up)
+                        }
+                        GamepadAction.DOWN -> {
+                            if (fsHidden) {
+                                DesktopNavFocusState.enterNavMode()
+                                playbackController.showFullscreenControls()
+                            } else moveNavFocus(FocusDirection.Down)
+                        }
+                        GamepadAction.LEFT -> {
+                            if (fsHidden) {
+                                DesktopNavFocusState.enterNavMode()
+                                mpvPlayer.seekRelative(-10.0)
+                                playbackController.showFullscreenControls()
+                            } else moveNavFocus(FocusDirection.Left)
+                        }
+                        GamepadAction.RIGHT -> {
+                            if (fsHidden) {
+                                DesktopNavFocusState.enterNavMode()
+                                mpvPlayer.seekRelative(10.0)
+                                playbackController.showFullscreenControls()
+                            } else moveNavFocus(FocusDirection.Right)
+                        }
                         GamepadAction.CONFIRM -> {
-                            if (activeVideoStage) {
-                                mpvPlayer.togglePlayPause()
+                            if (fsHidden) {
+                                DesktopNavFocusState.enterNavMode()
+                                playbackController.showFullscreenControls()
                             } else if (!rootHasFocus) {
                                 moveNavFocus(FocusDirection.Next)
                             } else {
@@ -391,6 +455,7 @@ fun main() {
                         onBack = navBackInvoker.value,
                         onSelectTab = tabSelectInvoker.value,
                         onRefresh = refreshInvoker.value,
+                        onToggleDeviceMute = ::toggleDeviceMute,
                         onInitialArrow = { dir -> moveNavFocus(dir) }
                     )
                 }
@@ -430,6 +495,7 @@ fun main() {
                     val heightDp = maxHeight.value.toInt().takeIf { it > 240 } ?: 900
                     CompositionLocalProvider(
                         LocalContext provides desktopContext,
+                        LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
                         LocalConfiguration provides DesktopConfiguration(
                             screenWidthDp = widthDp,
                             screenHeightDp = heightDp,
@@ -443,6 +509,11 @@ fun main() {
                                 playbackController = playbackController,
                                 brandIcon = brandIcon,
                                 mediaRefreshTrigger = mediaRefreshTrigger,
+                                volumeHudState = volumeHudState,
+                                onSystemVolumeUp = { adjustDeviceVolume(up = true) },
+                                onSystemVolumeDown = { adjustDeviceVolume(up = false) },
+                                onSetSystemVolumePercent = ::setDeviceVolumePercent,
+                                onToggleSystemMute = ::toggleDeviceMute,
                                 onRegisterBackHandler = { navBackInvoker.value = it },
                                 onRegisterTabHandlers = { selectFn, cycleFn ->
                                     tabSelectInvoker.value = selectFn
@@ -504,6 +575,11 @@ private fun NanamiRealAndroidDesktopApp(
     playbackController: DesktopPlaybackController,
     brandIcon: ImageBitmap?,
     mediaRefreshTrigger: Int,
+    volumeHudState: DeviceVolumeState?,
+    onSystemVolumeUp: () -> Unit,
+    onSystemVolumeDown: () -> Unit,
+    onSetSystemVolumePercent: (Int) -> Unit,
+    onToggleSystemMute: () -> Unit,
     onRegisterBackHandler: (() -> Boolean) -> Unit,
     onRegisterTabHandlers: ((MainTab) -> Unit, (Int) -> Unit) -> Unit,
     onRegisterRefreshHandler: (() -> Unit) -> Unit,
@@ -584,6 +660,8 @@ private fun NanamiRealAndroidDesktopApp(
     }
 
     val isLoggedIn = session.token.isNotBlank()
+    val canShowNsfwContent = isLoggedIn && viewer?.contentOptions?.displayAdultContent == true
+    val effectiveHideNsfw = hideNsfwContent || !canShowNsfwContent
     val activeAccountObj = remember(savedAccounts, session.token) {
         savedAccounts.firstOrNull { it.token == session.token }
     }
@@ -849,8 +927,8 @@ private fun NanamiRealAndroidDesktopApp(
                         phoneFocusMode = isSubScreen || isExpandedWatch,
                         showDesktopPhoneDock = true,
                         canEnterPip = watchSession != null,
-                        onSystemVolumeUp = { DesktopPlatform.stepSystemVolume(up = true) },
-                        onSystemVolumeDown = { DesktopPlatform.stepSystemVolume(up = false) },
+                        onSystemVolumeUp = onSystemVolumeUp,
+                        onSystemVolumeDown = onSystemVolumeDown,
                         onBackClick = { handleBack() },
                         onPipClick = { playbackController.togglePip() },
                         onExitClick = onExitApp,
@@ -912,7 +990,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             anilistUsername = session.username,
                                             prefs = prefs,
                                             isActive = !isExpandedWatch,
-                                            hideNsfwContent = hideNsfwContent,
+                                            hideNsfwContent = effectiveHideNsfw,
                                             onBack = { popRoute() },
                                             onMediaUpdated = { scope.launch { refreshDashboardAndLists() } },
                                             onAnimeClick = ::openAnime,
@@ -928,7 +1006,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             anilistToken = session.token,
                                             viewerUsername = session.username,
                                             isActive = !isExpandedWatch,
-                                            hideNsfwContent = hideNsfwContent,
+                                            hideNsfwContent = effectiveHideNsfw,
                                             onBack = { popRoute() },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser
@@ -940,8 +1018,8 @@ private fun NanamiRealAndroidDesktopApp(
                                             user = viewer,
                                             anilistToken = session.token,
                                             watchingList = watchingList,
-                                            trendingList = trendingList.filterNsfw(hideNsfwContent),
-                                            simulcastList = simulcastList.filterNsfw(hideNsfwContent),
+                                            trendingList = trendingList.filterNsfw(effectiveHideNsfw),
+                                            simulcastList = simulcastList.filterNsfw(effectiveHideNsfw),
                                             activitiesList = emptyList(),
                                             isLoading = homeLoading,
                                             onRefresh = { scope.launch { refreshDashboardAndLists() } },
@@ -952,15 +1030,15 @@ private fun NanamiRealAndroidDesktopApp(
                                             onActivityDeleted = {},
                                             loadFailed = homeLoadFailed,
                                             onLoginClick = ::openSignInOptions,
-                                            hideNsfwContent = hideNsfwContent,
+                                            hideNsfwContent = effectiveHideNsfw,
                                             librarySeeds = librarySeeds
                                         )
 
                                         MainTab.LISTS -> ProfileScreen(
-                                            allLists = mergedLists.mapValues { (_, entries) -> entries.filterNsfw(hideNsfwContent) },
+                                            allLists = mergedLists.mapValues { (_, entries) -> entries.filterNsfw(effectiveHideNsfw) },
                                             anilistToken = session.token,
                                             prefs = prefs,
-                                            hideNsfwContent = hideNsfwContent,
+                                            hideNsfwContent = effectiveHideNsfw,
                                             pendingSyncCount = pendingQueue.size,
                                             isSyncingQueue = isSyncingQueue,
                                             isLoading = listsLoading,
@@ -974,9 +1052,9 @@ private fun NanamiRealAndroidDesktopApp(
 
                                         MainTab.SEARCH -> SearchScreen(
                                             anilistToken = session.token,
-                                            browseItems = browseItems.filterNsfw(hideNsfwContent),
-                                            hideNsfwContent = hideNsfwContent,
-                                            nsfwEnabled = !hideNsfwContent,
+                                            browseItems = browseItems.filterNsfw(effectiveHideNsfw),
+                                            hideNsfwContent = effectiveHideNsfw,
+                                            nsfwEnabled = !effectiveHideNsfw,
                                             isBrowseLoading = browseLoading,
                                             browseLoadFailed = browseLoadFailed,
                                             onRetryBrowse = { scope.launch { loadBrowseCategory(selectedBrowseCategory) } },
@@ -993,7 +1071,7 @@ private fun NanamiRealAndroidDesktopApp(
                                         MainTab.SOCIAL -> AniListSocialScreen(
                                             user = viewer,
                                             anilistToken = session.token,
-                                            hideNsfwContent = hideNsfwContent,
+                                            hideNsfwContent = effectiveHideNsfw,
                                             isTabMode = true,
                                             onLoginClick = ::openSignInOptions,
                                             onBack = { popRoute() },
@@ -1008,8 +1086,8 @@ private fun NanamiRealAndroidDesktopApp(
                                             anilistUsername = session.username,
                                             isLoggedIn = isLoggedIn,
                                             savedAccounts = savedAccounts,
-                                            hideNsfwContent = hideNsfwContent,
-                                            canShowNsfwContent = true,
+                                            hideNsfwContent = effectiveHideNsfw,
+                                            canShowNsfwContent = canShowNsfwContent,
                                             onToggleHideNsfwContent = { v -> scope.launch { prefs.setHideNsfwContent(v) } },
                                             doNotTrackNsfw = doNotTrackNsfw,
                                             onToggleDoNotTrackNsfw = { v -> scope.launch { prefs.setDoNotTrackNsfw(v) } },
@@ -1092,8 +1170,8 @@ private fun NanamiRealAndroidDesktopApp(
                                 onFullscreenControlsVisibilityChanged = { fullscreenControlsShown = it },
                                 onOpenSeriesDetail = ::openAnime,
                                 onBackClick = { handleBack() },
-                                onSystemVolumeUp = { DesktopPlatform.stepSystemVolume(up = true) },
-                                onSystemVolumeDown = { DesktopPlatform.stepSystemVolume(up = false) }
+                                onSystemVolumeUp = onSystemVolumeUp,
+                                onSystemVolumeDown = onSystemVolumeDown
                             )
                         }
                     }
@@ -1131,6 +1209,25 @@ private fun NanamiRealAndroidDesktopApp(
                     },
                     onSubmit = req.onSubmit
                 )
+            }
+
+            // Phone-Style Floating Device Volume HUD beside the sidebar + / - rocker
+            AnimatedVisibility(
+                visible = volumeHudState != null,
+                enter = slideInHorizontally(tween(170)) { -it / 2 } + fadeIn(tween(150)),
+                exit = slideOutHorizontally(tween(160)) { -it / 2 } + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 94.dp, bottom = 112.dp)
+            ) {
+                volumeHudState?.let { vol ->
+                    DeviceVolumeHud(
+                        volume = vol,
+                        accentColor = CrunchyOrange,
+                        onSetPercent = onSetSystemVolumePercent,
+                        onToggleMute = onToggleSystemMute
+                    )
+                }
             }
 
             // Smooth Animated Toast Overlay
@@ -1257,6 +1354,7 @@ private fun handleGlobalKeyEvent(
     onBack: () -> Boolean,
     onSelectTab: (MainTab) -> Unit,
     onRefresh: () -> Unit,
+    onToggleDeviceMute: () -> Unit,
     onInitialArrow: (FocusDirection) -> Boolean
 ): Boolean {
     if (event.type != KeyEventType.KeyDown) return false
@@ -1289,53 +1387,50 @@ private fun handleGlobalKeyEvent(
 
     val watch = controller.session.value
     val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen && !watch.settingsSheetOpen
-    if (!activeWatch) {
-        // When nothing currently has focus (idle/after mouse click), BoxWithConstraints.onKeyEvent won't fire,
-        // so start keyboard navigation right here on the very first arrow press!
-        if (!rootHasFocus) {
-            val dir = when (event.key) {
-                Key.DirectionUp -> FocusDirection.Up
-                Key.DirectionDown -> FocusDirection.Down
-                Key.DirectionLeft -> FocusDirection.Left
-                Key.DirectionRight -> FocusDirection.Right
-                else -> null
-            }
-            if (dir != null) return onInitialArrow(dir)
+
+    // Full 6-button Android TV remote navigation in Player:
+    // - If fullscreen HUD is HIDDEN, Up/Down/Enter wakes HUD & focuses Play/Pause; Left/Right seeks ±10s + wakes HUD.
+    // - If controls ARE visible (Theater OR Fullscreen with HUD shown), NEVER swallow Arrow keys so D-Pad/Arrow keys
+    //   navigate every button, seekbar, episode drawer, and settings sheet cleanly (while resetting the HUD auto-hide timer!).
+    if (activeWatch && watch!!.isVideoFullscreen) {
+        val isDirOrOk = event.key in setOf(
+            Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Enter, Key.NumPadEnter
+        )
+        if (!watch.fullscreenControlsVisible && isDirOrOk) {
+            DesktopNavFocusState.enterNavMode()
+            if (event.key == Key.DirectionLeft) controller.mpv.seekRelative(-10.0)
+            else if (event.key == Key.DirectionRight) controller.mpv.seekRelative(10.0)
+            controller.showFullscreenControls()
+            return true
+        } else if (watch.fullscreenControlsVisible && isDirOrOk) {
+            controller.pingFullscreenControls()
         }
-        return false
     }
+
+    if (!rootHasFocus) {
+        val dir = when (event.key) {
+            Key.DirectionUp -> FocusDirection.Up
+            Key.DirectionDown -> FocusDirection.Down
+            Key.DirectionLeft -> FocusDirection.Left
+            Key.DirectionRight -> FocusDirection.Right
+            else -> null
+        }
+        if (dir != null) return onInitialArrow(dir)
+    }
+
+    if (!activeWatch) return false
 
     return when (event.key) {
         Key.Spacebar, Key.K -> {
             controller.mpv.togglePlayPause()
             true
         }
-        Key.J, Key.DirectionLeft -> {
+        Key.J -> {
             controller.mpv.seekRelative(-10.0)
             true
         }
-        Key.L, Key.DirectionRight -> {
+        Key.L -> {
             controller.mpv.seekRelative(10.0)
-            true
-        }
-        Key.DirectionUp -> {
-            val next = (controller.mpvState.value.volume + 5).coerceIn(0, 150)
-            controller.mpv.setMuted(false)
-            controller.mpv.setVolume(next)
-            scope.launch {
-                prefs.setDesktopMuted(false)
-                prefs.setDesktopVolume(next)
-            }
-            true
-        }
-        Key.DirectionDown -> {
-            val next = (controller.mpvState.value.volume - 5).coerceIn(0, 150)
-            controller.mpv.setMuted(false)
-            controller.mpv.setVolume(next)
-            scope.launch {
-                prefs.setDesktopMuted(false)
-                prefs.setDesktopVolume(next)
-            }
             true
         }
         Key.F -> {
@@ -1350,9 +1445,7 @@ private fun handleGlobalKeyEvent(
             true
         }
         Key.M -> {
-            val nextMute = !controller.mpvState.value.muted
-            controller.mpv.setMuted(nextMute)
-            scope.launch { prefs.setDesktopMuted(nextMute) }
+            onToggleDeviceMute()
             true
         }
         Key.S -> {

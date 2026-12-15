@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -18,6 +19,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -94,7 +96,7 @@ internal fun computePkceChallengeS256(verifier: String): String {
 
 class Simkl(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("simkl", Context.MODE_PRIVATE)
-    private val vault = SimklTokenVault()
+    private val vault = SimklTokenVault(context.applicationContext)
     private val mutex = Mutex()
     private val http = OkHttpClient.Builder()
         .callTimeout(14, TimeUnit.SECONDS)
@@ -867,7 +869,7 @@ class Simkl(context: Context) {
     }
 }
 
-private class SimklTokenVault {
+private class SimklTokenVault(private val context: Context) {
     fun encrypt(value: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
@@ -884,17 +886,34 @@ private class SimklTokenVault {
     }
 
     private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .build(),
-            )
-            generateKey()
+        runCatching {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+            return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(
+                    KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build(),
+                )
+                generateKey()
+            }
         }
+        // Desktop JVM fallback: local AES-256 key stored inside app data directory
+        val keyFile = File(context.filesDir, ".simkl_vault.key")
+        if (keyFile.isFile && keyFile.length() == 32L) {
+            return SecretKeySpec(keyFile.readBytes(), "AES")
+        }
+        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        keyFile.parentFile?.mkdirs()
+        keyFile.writeBytes(raw)
+        runCatching {
+            keyFile.setReadable(false, false)
+            keyFile.setReadable(true, true)
+            keyFile.setWritable(false, false)
+            keyFile.setWritable(true, true)
+        }
+        return SecretKeySpec(raw, "AES")
     }
 
     private companion object {

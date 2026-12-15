@@ -12,11 +12,14 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
@@ -52,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isDesktopDevice
+import io.maru.manime.tv.isWidescreenWidth
+import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import java.util.Locale
@@ -94,7 +101,14 @@ internal fun MovieDetails(
     val context = LocalContext.current
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
-    val relatedCols = if (formFactor == NanamiDeviceFormFactor.PHONE) 3 else 5
+    val isDesktop = isDesktopDevice()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isWidescreen = isWidescreenWidth(screenWidthDp)
+    val relatedCols = when {
+        formFactor == NanamiDeviceFormFactor.PHONE -> 3
+        isWidescreen -> if (screenWidthDp >= 1280) 4 else 3
+        else -> 5
+    }
     var details by remember(preview.ref) { mutableStateOf<Result<MovieTitle?>?>(null) }
     var retry by remember(preview.ref) { mutableIntStateOf(0) }
     var chosenSeason by rememberSaveable(preview.ref.key) { mutableStateOf<Int?>(null) }
@@ -378,7 +392,723 @@ internal fun MovieDetails(
     val activeListLabel = effectiveStatus?.label ?: "My List"
 
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+    val phoneListState = rememberLazyListState()
+
+    val metaSectionContent: @Composable () -> Unit = {
+        if (blocked) {
+            Text("Hidden by your maturity setting in Account preferences.", color = NetflixTextMuted)
+        } else {
+            // Signature Netflix Stacked Full-Width Play + Download Buttons (Downloads hidden on TV)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { onPlay(title, heroPlayTarget) },
+                    enabled = canPlay,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NetflixWhite,
+                        contentColor = Color.Black,
+                        disabledContainerColor = NetflixCardBg,
+                        disabledContentColor = NetflixTextMuted,
+                    ),
+                    shape = RoundedCornerShape(5.dp),
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            details == null && !canPlay -> "Loading…"
+                            resume != null && resumeEpisode != null && heroSetNumber != null ->
+                                if (seasons.size > 1 && resumeEpisode.season != activeSeason) "Resume S${resumeEpisode.season} Set $heroSetNumber"
+                                else "Resume Set $heroSetNumber"
+                            resume != null && resumeEpisode != null -> "Resume S${resumeEpisode.season}:E${resumeEpisode.episode}"
+                            resume != null -> "Resume"
+                            heroPlayTarget != null && heroSetNumber != null -> "Play Set $heroSetNumber"
+                            firstEpisode != null -> "Play S${firstEpisode.season}:E${firstEpisode.episode}"
+                            else -> "Play"
+                        },
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (!isTv && (verified != null || titleDownloads.isNotEmpty()) && onDownload != null) {
+                    val movieDownloaded = title.kind == MovieKind.MOVIE && isDownloaded(title, null)
+                    val movieActive = title.kind == MovieKind.MOVIE && movieDownload?.isActive == true
+                    val movieWaitingOrPaused = title.kind == MovieKind.MOVIE && (movieDownload?.isWaiting == true || movieDownload?.isPaused == true)
+                    val movieFailed = title.kind == MovieKind.MOVIE && movieDownload?.state == MovieDownloadState.FAILED
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val dlEnabled = when {
+                            title.kind == MovieKind.MOVIE && movieDownloaded -> onDeleteDownload != null && movieDownload != null
+                            title.kind == MovieKind.MOVIE && movieActive -> onCancelDownload != null && movieDownload != null
+                            title.kind == MovieKind.MOVIE && movieWaitingOrPaused -> (onResumeDownload != null || onRetryDownload != null) && movieDownload != null
+                            title.kind == MovieKind.MOVIE && movieFailed -> onRetryDownload != null && movieDownload != null
+                            title.kind == MovieKind.MOVIE -> canPlay && verified != null
+                            else -> verified != null && downloadableEpisodes.isNotEmpty()
+                        }
+                        Button(
+                            onClick = {
+                                when {
+                                    title.kind == MovieKind.MOVIE && movieDownloaded && movieDownload != null ->
+                                        deleteDownloadCandidate = movieDownload
+                                    title.kind == MovieKind.MOVIE && movieActive && movieDownload != null ->
+                                        onCancelDownload?.invoke(movieDownload)
+                                    title.kind == MovieKind.MOVIE && movieWaitingOrPaused && movieDownload != null ->
+                                        (onResumeDownload ?: onRetryDownload)?.invoke(movieDownload)
+                                    title.kind == MovieKind.MOVIE && movieFailed && movieDownload != null ->
+                                        onRetryDownload?.invoke(movieDownload)
+                                    title.kind == MovieKind.MOVIE -> onDownload(title, listOf(null))
+                                    else -> downloadDialog = true
+                                }
+                            },
+                            enabled = dlEnabled,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 5.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NetflixElevated,
+                                contentColor = Color.White,
+                                disabledContainerColor = NetflixCardBg,
+                                disabledContentColor = NetflixTextMuted,
+                            ),
+                            shape = RoundedCornerShape(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    movieDownloaded -> Icons.Default.DownloadDone
+                                    movieActive -> Icons.Default.Close
+                                    movieWaitingOrPaused -> Icons.Default.PlayArrow
+                                    movieFailed -> Icons.Default.Refresh
+                                    else -> Icons.Outlined.Download
+                                },
+                                contentDescription = null,
+                                tint = when {
+                                    movieDownloaded -> NetflixMatchGreen
+                                    movieWaitingOrPaused -> NetflixGold
+                                    else -> LocalContentColor.current
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    movieDownloaded -> movieDownload?.progress?.total?.takeIf { it > 0L }?.let {
+                                        "Remove Download (${android.text.format.Formatter.formatFileSize(context, it)})"
+                                    } ?: "Remove Download"
+                                    movieActive -> movieDownload?.message ?: "Downloading…"
+                                    movieWaitingOrPaused -> movieDownload?.message ?: "Resume Download"
+                                    movieFailed -> "Retry Download"
+                                    title.kind == MovieKind.MOVIE -> "Download"
+                                    downloadableEpisodes.isEmpty() && activeUnwatchedDownloads > 0 ->
+                                        "Downloading Unwatched ($activeUnwatchedDownloads active)…"
+                                    downloadableEpisodes.isNotEmpty() && activeUnwatchedDownloads > 0 ->
+                                        "Download Unwatched (${downloadableEpisodes.size} left • $activeUnwatchedDownloads active)"
+                                    downloadableEpisodes.isNotEmpty() -> "Download Unwatched (${downloadableEpisodes.size})"
+                                    allAvailableSeasonDownloaded -> "Season Downloaded"
+                                    else -> "All Episodes Watched"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if ((movieFailed || movieWaitingOrPaused) && movieDownload != null && onDeleteDownload != null) {
+                            Surface(
+                                onClick = { onDeleteDownload(movieDownload) },
+                                shape = RoundedCornerShape(5.dp),
+                                color = NetflixElevated,
+                                border = BorderStroke(1.dp, NetflixBorder),
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .width(46.dp)
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 5.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Dismiss download", tint = NetflixTextMuted)
+                                }
+                            }
+                        }
+
+                        // Cast button strictly ONLY when downloaded and on Mobile/Tablet (not Desktop)
+                        if (!isDesktop && movieDownloaded && movieDownload != null && onCastOffline != null) {
+                            val isMovieCasting = activeCastKey == movieDownload.key
+                            Surface(
+                                onClick = { onCastOffline(movieDownload) },
+                                shape = RoundedCornerShape(5.dp),
+                                color = if (isMovieCasting) NetflixRed.copy(alpha = 0.22f) else NetflixElevated,
+                                border = BorderStroke(1.dp, if (isMovieCasting) NetflixRed else NetflixBorder),
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .width(50.dp)
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 5.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isMovieCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                        contentDescription = "Cast to TV",
+                                        tint = if (isMovieCasting) NetflixRed else Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (movieActive) {
+                        val frac = movieDownload?.progress?.fraction ?: 0f
+                        if (frac > 0f) {
+                            LinearProgressIndicator(
+                                progress = { frac.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = NetflixRed,
+                                trackColor = NetflixBorder,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = NetflixRed,
+                                trackColor = NetflixBorder,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Resume Progress Bar if partially watched
+            if (resume != null && resume.duration > 0L) {
+                val frac = (resume.position.toFloat() / resume.duration).coerceIn(0f, 1f)
+                val remMin = ((resume.duration - resume.position).coerceAtLeast(0L) / 60_000L)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    LinearProgressIndicator(
+                        progress = { frac },
+                        modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                        color = NetflixRed,
+                        trackColor = NetflixBorder,
+                    )
+                    Text("${remMin}m remaining", fontSize = 11.5.sp, color = NetflixTextMuted)
+                }
+            }
+
+            // Synopsis with smooth expansion
+            title.overview?.takeIf(String::isNotBlank)?.let { synopsis ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .animateContentSize()
+                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp)
+                        .clickable { expandedOverview = !expandedOverview }
+                        .padding(4.dp),
+                ) {
+                    Text(
+                        text = synopsis,
+                        fontSize = 13.5.sp,
+                        color = Color(0xFFE6E8F0),
+                        lineHeight = 20.sp,
+                        maxLines = if (expandedOverview) Int.MAX_VALUE else if (isWidescreen) 5 else 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (synopsis.length > 160) {
+                        Text(
+                            text = if (expandedOverview) "Show less" else "More",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NetflixTextMuted,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            if (title.cast.isNotEmpty()) {
+                Text(
+                    text = "Starring: " + title.cast.take(4).joinToString(", "),
+                    fontSize = 12.sp,
+                    color = NetflixTextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (title.directors.isNotEmpty()) {
+                Text(
+                    text = "Director: " + title.directors.take(2).joinToString(", "),
+                    fontSize = 12.sp,
+                    color = NetflixTextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // Unified My List + Rate + Optional Trailer Row
+            if (verified != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        NetflixActionIcon(
+                            icon = if (isListed) Icons.Default.Check else Icons.Default.Add,
+                            label = activeListLabel,
+                            tint = if (isListed) NetflixRed else Color.White,
+                            onClick = {
+                                if (onWatchStatus != null) {
+                                    listMenu = true
+                                } else {
+                                    onSave()
+                                }
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = listMenu,
+                            onDismissRequest = { listMenu = false },
+                            containerColor = NetflixSurface,
+                        ) {
+                            if (onWatchStatus != null) {
+                                MovieWatchStatus.entries.forEach { status ->
+                                    val isCurrent = status == effectiveStatus
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                status.label,
+                                                color = if (isCurrent) NetflixRed else Color.White,
+                                                fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
+                                            )
+                                        },
+                                        trailingIcon = if (isCurrent) {
+                                            { Icon(Icons.Default.Check, null, tint = NetflixRed) }
+                                        } else null,
+                                        onClick = {
+                                            listMenu = false
+                                            onWatchStatus(title, status)
+                                        },
+                                    )
+                                }
+                                if (isListed) {
+                                    HorizontalDivider(color = NetflixBorder)
+                                    DropdownMenuItem(
+                                        text = { Text("Remove from My List", color = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            listMenu = false
+                                            onWatchStatus(title, null)
+                                        },
+                                    )
+                                }
+                            } else if (saved) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove from My List", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        listMenu = false
+                                        onSave()
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (onRate != null) {
+                        NetflixActionIcon(
+                            icon = if (rating > 0) Icons.Default.Star else Icons.Outlined.StarOutline,
+                            label = if (rating > 0) "Rated $rating/10" else "Rate",
+                            tint = if (rating > 0) NetflixGold else Color.White,
+                            onClick = { ratingDialog = true },
+                        )
+                    }
+
+                    title.trailerId?.let { trailer ->
+                        NetflixActionIcon(
+                            icon = Icons.Outlined.SmartDisplay,
+                            label = "Trailer",
+                            onClick = { runCatching { uriHandler.openUri("https://www.youtube.com/watch?v=$trailer") } },
+                        )
+                    }
+                }
+            }
+
+            when {
+                details == null -> LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                    color = NetflixRed,
+                    trackColor = NetflixBorder,
+                )
+                details?.isFailure == true -> TextButton(onClick = { retry++ }) {
+                    Text("Couldn't load full details. Tap to retry", color = NetflixRed)
+                }
+                verified == null -> Text("This title is currently unavailable.", color = NetflixTextMuted)
+                title.kind == MovieKind.SERIES && seasons.isEmpty() -> Text("No episodes are listed yet.", color = NetflixTextMuted)
+                title.kind == MovieKind.MOVIE && !title.available -> Text(
+                    "Releases " + title.releasedAt?.toString()?.take(10).orEmpty(),
+                    color = NetflixRed,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+
+    val hasOfflineMetadata = titleDownloads.isNotEmpty() || title.cast.isNotEmpty() || title.directors.isNotEmpty() || title.genres.isNotEmpty() || seasons.isNotEmpty()
+
+    if (isWidescreen) {
+        val leftColScroll = rememberScrollState()
+        val rightListState = rememberLazyListState()
+        val leftColWidth = if (screenWidthDp >= 1240) 392.dp else 340.dp
+
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(NetflixBlack)
+                .navigationBarsPadding(),
+        ) {
+            // Compact Widescreen Hero Header (matching Nanami Anime's 2-column split!)
+            Box(Modifier.fillMaxWidth().height(234.dp)) {
+                if (!blocked) {
+                    CrossfadeArtwork(
+                        model = title.backdrop ?: title.poster,
+                        contentDescription = title.title,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.0f to Color(0xC0000000),
+                                0.52f to Color(0x44000000),
+                                1.0f to Color(0x22000000),
+                            ),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color(0x55000000),
+                                0.52f to Color(0xA8000000),
+                                1f to NetflixBlack,
+                            ),
+                        ),
+                )
+                if (!isDesktop) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(start = 12.dp, top = 6.dp)
+                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)
+                            .background(Color(0xB8101014), CircleShape),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(start = 26.dp, end = 26.dp, top = 40.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    if (!blocked && !title.poster.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .width(108.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(NetflixCardBg),
+                        ) {
+                            CrossfadeArtwork(
+                                model = title.poster,
+                                contentDescription = title.title,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = title.title,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                            lineHeight = 28.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val metaParts = remember(title, seasons, hasEnglishAudio) {
+                            buildList {
+                                title.rating?.takeIf { it > 0 }?.let { score ->
+                                    add("★ " + String.format(Locale.US, "%.1f", score))
+                                }
+                                title.year?.takeIf(String::isNotBlank)?.let(::add)
+                                if (title.kind == MovieKind.MOVIE) {
+                                    title.runtime?.takeIf(String::isNotBlank)?.let(::add)
+                                } else if (seasons.any { it > 0 }) {
+                                    val count = seasons.count { it > 0 }
+                                    add("$count " + if (count == 1) "Season" else "Seasons")
+                                }
+                                if (hasEnglishAudio == true) add("English")
+                            }
+                        }
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString("  •  "),
+                                color = Color(0xFFD5D7E0),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        NetflixAdvisoryRow(advisory = advisory, compact = true)
+                    }
+                }
+            }
+
+            // 2-Column Widescreen Split (Desktop, Tablet & Android TV)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(26.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(leftColWidth)
+                        .fillMaxHeight()
+                        .focusGroup()
+                        .nanamiDragScroll(leftColScroll, Orientation.Vertical)
+                        .verticalScroll(leftColScroll)
+                        .padding(top = 8.dp, bottom = 44.dp + miniBottom),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    metaSectionContent()
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .focusGroup(),
+                ) {
+                    if ((verified != null || hasOfflineMetadata) && !blocked) {
+                        val visibleTabs = DetailsTab.entries.filter {
+                            when (it) {
+                                DetailsTab.EPISODES -> title.kind == MovieKind.SERIES && seasons.isNotEmpty()
+                                DetailsTab.RELATED -> verified != null && onOpenRelated != null
+                                DetailsTab.CAST -> true
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusGroup()
+                                .selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        ) {
+                            visibleTabs.forEach { tab ->
+                                val selected = activeTab == tab
+                                val barColor by animateColorAsState(
+                                    targetValue = if (selected) NetflixRed else Color.Transparent,
+                                    animationSpec = tween(200),
+                                    label = "wide_detail_tab_bar",
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .width(IntrinsicSize.Max)
+                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp)
+                                        .selectable(selected = selected, role = Role.Tab) { detailsTab = tab },
+                                ) {
+                                    Text(
+                                        text = if (tab == DetailsTab.EPISODES && episodeGroups.isNotEmpty()) {
+                                            if (hasCombinedSets) "Sets (${episodeGroups.size})" else "Episodes (${episodeGroups.size})"
+                                        } else tab.label,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (selected) Color.White else NetflixTextMuted,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .background(barColor, RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp)),
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
+                    }
+
+                    LazyColumn(
+                        state = rightListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .nanamiDragScroll(rightListState, Orientation.Vertical),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 44.dp + miniBottom),
+                    ) {
+                        if (!blocked && activeTab == DetailsTab.EPISODES && seasons.isNotEmpty()) {
+                            if (seasons.size > 1) {
+                                item(key = "wide_season_selector") {
+                                    val seasonScroll = rememberScrollState()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusGroup()
+                                            .nanamiDragScroll(seasonScroll, Orientation.Horizontal)
+                                            .horizontalScroll(seasonScroll),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        seasons.forEach { season ->
+                                            NetflixChip(
+                                                label = if (season == 0) "Specials" else "Season $season",
+                                                selected = season == activeSeason,
+                                                onClick = { chosenSeason = season },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            itemsIndexed(episodeGroups, key = { _, g -> "wide_${g.id}" }) { idx, group ->
+                                val anchor = group.playEpisode
+                                val anchorKey = downloadKey(title.imdbId, anchor)
+                                val epDownload = titleDownloads.firstOrNull { it.key == anchorKey }
+                                val epDownloaded = isDownloaded(title, anchor)
+                                val groupWatched = group.episodes.all { progressFor(it)?.completed == true }
+                                val groupProgress = if (group.coverage?.isRemapped == true) {
+                                    slotResumeFor(anchor) ?: progressFor(anchor)?.takeIf { it.canResume && !groupWatched }
+                                } else {
+                                    slotResumeFor(anchor) ?: progressFor(anchor)
+                                }
+                                Box(modifier = Modifier.animateItem()) {
+                                    MovieEpisodeCard(
+                                        title = title,
+                                        group = group,
+                                        setNumber = idx + 1,
+                                        inSetSeason = hasCombinedSets,
+                                        progress = groupProgress,
+                                        allWatched = groupWatched,
+                                        downloaded = epDownloaded,
+                                        downloadEntry = epDownload,
+                                        isActiveCast = epDownload != null && activeCastKey == epDownload.key,
+                                        onPlay = { onPlay(title, anchor) },
+                                        onDownload = if (isTv || verified == null) null else onDownload?.let { cb -> { cb(title, listOf(anchor)) } },
+                                        onCast = if (!isTv && !isDesktop && epDownloaded && epDownload != null && onCastOffline != null) {
+                                            { onCastOffline(epDownload) }
+                                        } else null,
+                                        onDeleteDownload = if (!isTv && epDownload != null && onDeleteDownload != null) {
+                                            {
+                                                if (epDownloaded) deleteDownloadCandidate = epDownload
+                                                else onDeleteDownload(epDownload)
+                                            }
+                                        } else null,
+                                        onCancelDownload = if (!isTv && epDownload?.isActive == true && onCancelDownload != null) {
+                                            { onCancelDownload(epDownload) }
+                                        } else null,
+                                        onRetryDownload = if (!isTv && (epDownload?.state == MovieDownloadState.FAILED || epDownload?.isPaused == true || epDownload?.isWaiting == true) && (onResumeDownload != null || onRetryDownload != null)) {
+                                            {
+                                                if (epDownload.isPaused || epDownload.isWaiting) (onResumeDownload ?: onRetryDownload)?.invoke(epDownload)
+                                                else onRetryDownload?.invoke(epDownload)
+                                            }
+                                        } else null,
+                                        onWatched = onWatched?.let { cb ->
+                                            { w ->
+                                                group.episodes.forEach { ep -> cb(title, ep, w) }
+                                                onClearSlotResume?.invoke(title, anchor)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!blocked && activeTab == DetailsTab.RELATED && onOpenRelated != null) {
+                            val visibleRelated = related?.visible(hideMature)
+                            when {
+                                visibleRelated == null -> item(key = "wide_related_loading") {
+                                    Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(color = NetflixRed, modifier = Modifier.size(26.dp))
+                                    }
+                                }
+                                visibleRelated.isEmpty() -> item(key = "wide_related_empty") {
+                                    Text("No similar titles available right now.", color = NetflixTextMuted)
+                                }
+                                else -> {
+                                    val rows = visibleRelated.take(20).chunked(relatedCols)
+                                    items(rows.size, key = { idx -> "wide_related_row_$idx" }) { idx ->
+                                        val rowItems = rows[idx]
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().animateItem(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            rowItems.forEach { option ->
+                                                NetflixPosterCard(
+                                                    title = option,
+                                                    onClick = { onOpenRelated(option) },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                            repeat(relatedCols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!blocked && activeTab == DetailsTab.CAST && (verified != null || title.cast.isNotEmpty() || title.directors.isNotEmpty() || title.genres.isNotEmpty() || !title.overview.isNullOrBlank())) {
+                            item(key = "wide_cast_credits") {
+                                NetflixCard(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        DetailCredits("Cast", title.cast)
+                                        DetailCredits(if (title.directors.size == 1) "Director" else "Directors", title.directors)
+                                        DetailCredits("Writers", title.writers)
+                                        DetailCredits("Genres", title.genres)
+                                        title.status?.let { DetailCredits("Status", listOf(it)) }
+                                        DetailCredits("Maturity Rating", listOf(listOf(advisory.ratingBadge, advisory.warningsText).filter(String::isNotBlank).joinToString(" • ")))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Phone / Compact Vertical Layout (100% preserved!)
     LazyColumn(
+        state = phoneListState,
         modifier = modifier
             .fillMaxSize()
             .background(NetflixBlack)
@@ -499,375 +1229,11 @@ internal fun MovieDetails(
                 modifier = Modifier.padding(horizontal = PagePadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (blocked) {
-                    Text("Hidden by your maturity setting in Account preferences.", color = NetflixTextMuted)
-                    return@Column
-                }
-
-                // Signature Netflix Stacked Full-Width Play + Download Buttons (Downloads hidden on TV)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { onPlay(title, heroPlayTarget) },
-                        enabled = canPlay,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NetflixWhite,
-                            contentColor = Color.Black,
-                            disabledContainerColor = NetflixCardBg,
-                            disabledContentColor = NetflixTextMuted,
-                        ),
-                        shape = RoundedCornerShape(5.dp),
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = when {
-                                details == null && !canPlay -> "Loading…"
-                                resume != null && resumeEpisode != null && heroSetNumber != null ->
-                                    if (seasons.size > 1 && resumeEpisode.season != activeSeason) "Resume S${resumeEpisode.season} Set $heroSetNumber"
-                                    else "Resume Set $heroSetNumber"
-                                resume != null && resumeEpisode != null -> "Resume S${resumeEpisode.season}:E${resumeEpisode.episode}"
-                                resume != null -> "Resume"
-                                heroPlayTarget != null && heroSetNumber != null -> "Play Set $heroSetNumber"
-                                firstEpisode != null -> "Play S${firstEpisode.season}:E${firstEpisode.episode}"
-                                else -> "Play"
-                            },
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    if (!isTv && (verified != null || titleDownloads.isNotEmpty()) && onDownload != null) {
-                        val movieDownloaded = title.kind == MovieKind.MOVIE && isDownloaded(title, null)
-                        val movieActive = title.kind == MovieKind.MOVIE && movieDownload?.isActive == true
-                        val movieWaitingOrPaused = title.kind == MovieKind.MOVIE && (movieDownload?.isWaiting == true || movieDownload?.isPaused == true)
-                        val movieFailed = title.kind == MovieKind.MOVIE && movieDownload?.state == MovieDownloadState.FAILED
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val dlEnabled = when {
-                                title.kind == MovieKind.MOVIE && movieDownloaded -> onDeleteDownload != null && movieDownload != null
-                                title.kind == MovieKind.MOVIE && movieActive -> onCancelDownload != null && movieDownload != null
-                                title.kind == MovieKind.MOVIE && movieWaitingOrPaused -> (onResumeDownload != null || onRetryDownload != null) && movieDownload != null
-                                title.kind == MovieKind.MOVIE && movieFailed -> onRetryDownload != null && movieDownload != null
-                                title.kind == MovieKind.MOVIE -> canPlay && verified != null
-                                else -> verified != null && downloadableEpisodes.isNotEmpty()
-                            }
-                            Button(
-                                onClick = {
-                                    when {
-                                        title.kind == MovieKind.MOVIE && movieDownloaded && movieDownload != null ->
-                                            deleteDownloadCandidate = movieDownload
-                                        title.kind == MovieKind.MOVIE && movieActive && movieDownload != null ->
-                                            onCancelDownload?.invoke(movieDownload)
-                                        title.kind == MovieKind.MOVIE && movieWaitingOrPaused && movieDownload != null ->
-                                            (onResumeDownload ?: onRetryDownload)?.invoke(movieDownload)
-                                        title.kind == MovieKind.MOVIE && movieFailed && movieDownload != null ->
-                                            onRetryDownload?.invoke(movieDownload)
-                                        title.kind == MovieKind.MOVIE -> onDownload(title, listOf(null))
-                                        else -> downloadDialog = true
-                                    }
-                                },
-                                enabled = dlEnabled,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = NetflixElevated,
-                                    contentColor = Color.White,
-                                    disabledContainerColor = NetflixCardBg,
-                                    disabledContentColor = NetflixTextMuted,
-                                ),
-                                shape = RoundedCornerShape(5.dp),
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        movieDownloaded -> Icons.Default.DownloadDone
-                                        movieActive -> Icons.Default.Close
-                                        movieWaitingOrPaused -> Icons.Default.PlayArrow
-                                        movieFailed -> Icons.Default.Refresh
-                                        else -> Icons.Outlined.Download
-                                    },
-                                    contentDescription = null,
-                                    tint = when {
-                                        movieDownloaded -> NetflixMatchGreen
-                                        movieWaitingOrPaused -> NetflixGold
-                                        else -> LocalContentColor.current
-                                    },
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = when {
-                                        movieDownloaded -> movieDownload?.progress?.total?.takeIf { it > 0L }?.let {
-                                            "Remove Download (${android.text.format.Formatter.formatFileSize(context, it)})"
-                                        } ?: "Remove Download"
-                                        movieActive -> movieDownload?.message ?: "Downloading…"
-                                        movieWaitingOrPaused -> movieDownload?.message ?: "Resume Download"
-                                        movieFailed -> "Retry Download"
-                                        title.kind == MovieKind.MOVIE -> "Download"
-                                        downloadableEpisodes.isEmpty() && activeUnwatchedDownloads > 0 ->
-                                            "Downloading Unwatched ($activeUnwatchedDownloads active)…"
-                                        downloadableEpisodes.isNotEmpty() && activeUnwatchedDownloads > 0 ->
-                                            "Download Unwatched (${downloadableEpisodes.size} left • $activeUnwatchedDownloads active)"
-                                        downloadableEpisodes.isNotEmpty() -> "Download Unwatched (${downloadableEpisodes.size})"
-                                        allAvailableSeasonDownloaded -> "Season Downloaded"
-                                        else -> "All Episodes Watched"
-                                    },
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            if ((movieFailed || movieWaitingOrPaused) && movieDownload != null && onDeleteDownload != null) {
-                                Surface(
-                                    onClick = { onDeleteDownload(movieDownload) },
-                                    shape = RoundedCornerShape(5.dp),
-                                    color = NetflixElevated,
-                                    border = BorderStroke(1.dp, NetflixBorder),
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .width(46.dp)
-                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 5.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Dismiss download", tint = NetflixTextMuted)
-                                    }
-                                }
-                            }
-
-                            // Cast button strictly ONLY when this movie is downloaded!
-                            if (movieDownloaded && movieDownload != null && onCastOffline != null) {
-                                val isMovieCasting = activeCastKey == movieDownload.key
-                                Surface(
-                                    onClick = { onCastOffline(movieDownload) },
-                                    shape = RoundedCornerShape(5.dp),
-                                    color = if (isMovieCasting) NetflixRed.copy(alpha = 0.22f) else NetflixElevated,
-                                    border = BorderStroke(1.dp, if (isMovieCasting) NetflixRed else NetflixBorder),
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .width(50.dp)
-                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 5.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (isMovieCasting) Icons.Default.CastConnected else Icons.Default.Cast,
-                                            contentDescription = "Cast to TV",
-                                            tint = if (isMovieCasting) NetflixRed else Color.White,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (movieActive) {
-                            val frac = movieDownload?.progress?.fraction ?: 0f
-                            if (frac > 0f) {
-                                LinearProgressIndicator(
-                                    progress = { frac.coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp)),
-                                    color = NetflixRed,
-                                    trackColor = NetflixBorder,
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp)),
-                                    color = NetflixRed,
-                                    trackColor = NetflixBorder,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Resume Progress Bar if partially watched
-                if (resume != null && resume.duration > 0L) {
-                    val frac = (resume.position.toFloat() / resume.duration).coerceIn(0f, 1f)
-                    val remMin = ((resume.duration - resume.position).coerceAtLeast(0L) / 60_000L)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        LinearProgressIndicator(
-                            progress = { frac },
-                            modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                            color = NetflixRed,
-                            trackColor = NetflixBorder,
-                        )
-                        Text("${remMin}m remaining", fontSize = 11.5.sp, color = NetflixTextMuted)
-                    }
-                }
-
-                // Synopsis with smooth expansion
-                title.overview?.takeIf(String::isNotBlank)?.let { synopsis ->
-                    Column(modifier = Modifier.animateContentSize()) {
-                        Text(
-                            text = synopsis,
-                            fontSize = 13.5.sp,
-                            color = Color(0xFFE6E8F0),
-                            lineHeight = 20.sp,
-                            maxLines = if (expandedOverview) Int.MAX_VALUE else 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable { expandedOverview = !expandedOverview },
-                        )
-                        if (synopsis.length > 160) {
-                            Text(
-                                text = if (expandedOverview) "Show less" else "More",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = NetflixTextMuted,
-                                modifier = Modifier
-                                    .padding(top = 3.dp)
-                                    .clickable { expandedOverview = !expandedOverview },
-                            )
-                        }
-                    }
-                }
-
-                if (title.cast.isNotEmpty()) {
-                    Text(
-                        text = "Starring: " + title.cast.take(4).joinToString(", "),
-                        fontSize = 12.sp,
-                        color = NetflixTextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (title.directors.isNotEmpty()) {
-                    Text(
-                        text = "Director: " + title.directors.take(2).joinToString(", "),
-                        fontSize = 12.sp,
-                        color = NetflixTextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                // Clean, Unconfusing Action Row (Unified My List + Rate + Optional Trailer — zero redundant Watched button!)
-                if (verified != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box {
-                            NetflixActionIcon(
-                                icon = if (isListed) Icons.Default.Check else Icons.Default.Add,
-                                label = activeListLabel,
-                                tint = if (isListed) NetflixRed else Color.White,
-                                onClick = {
-                                    if (onWatchStatus != null) {
-                                        listMenu = true
-                                    } else {
-                                        onSave()
-                                    }
-                                },
-                            )
-                            DropdownMenu(
-                                expanded = listMenu,
-                                onDismissRequest = { listMenu = false },
-                                containerColor = NetflixSurface,
-                            ) {
-                                if (onWatchStatus != null) {
-                                    MovieWatchStatus.entries.forEach { status ->
-                                        val isCurrent = status == effectiveStatus
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    status.label,
-                                                    color = if (isCurrent) NetflixRed else Color.White,
-                                                    fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
-                                                )
-                                            },
-                                            trailingIcon = if (isCurrent) {
-                                                { Icon(Icons.Default.Check, null, tint = NetflixRed) }
-                                            } else null,
-                                            onClick = {
-                                                listMenu = false
-                                                onWatchStatus(title, status)
-                                            },
-                                        )
-                                    }
-                                    if (isListed) {
-                                        HorizontalDivider(color = NetflixBorder)
-                                        DropdownMenuItem(
-                                            text = { Text("Remove from My List", color = MaterialTheme.colorScheme.error) },
-                                            onClick = {
-                                                listMenu = false
-                                                onWatchStatus(title, null)
-                                            },
-                                        )
-                                    }
-                                } else if (saved) {
-                                    DropdownMenuItem(
-                                        text = { Text("Remove from My List", color = MaterialTheme.colorScheme.error) },
-                                        onClick = {
-                                            listMenu = false
-                                            onSave()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        if (onRate != null) {
-                            NetflixActionIcon(
-                                icon = if (rating > 0) Icons.Default.Star else Icons.Outlined.StarOutline,
-                                label = if (rating > 0) "Rated $rating/10" else "Rate",
-                                tint = if (rating > 0) NetflixGold else Color.White,
-                                onClick = { ratingDialog = true },
-                            )
-                        }
-
-                        title.trailerId?.let { trailer ->
-                            NetflixActionIcon(
-                                icon = Icons.Outlined.SmartDisplay,
-                                label = "Trailer",
-                                onClick = { runCatching { uriHandler.openUri("https://www.youtube.com/watch?v=$trailer") } },
-                            )
-                        }
-                    }
-                }
-
-                when {
-                    details == null -> LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                        color = NetflixRed,
-                        trackColor = NetflixBorder,
-                    )
-                    details?.isFailure == true -> TextButton(onClick = { retry++ }) {
-                        Text("Couldn't load full details. Tap to retry", color = NetflixRed)
-                    }
-                    verified == null -> Text("This title is currently unavailable.", color = NetflixTextMuted)
-                    title.kind == MovieKind.SERIES && seasons.isEmpty() -> Text("No episodes are listed yet.", color = NetflixTextMuted)
-                    title.kind == MovieKind.MOVIE && !title.available -> Text(
-                        "Releases " + title.releasedAt?.toString()?.take(10).orEmpty(),
-                        color = NetflixRed,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                metaSectionContent()
             }
         }
 
         // 3. Signature Netflix Top-Red-Bar Section Tabs (works offline too so Cast & Details / Episodes stay reachable!)
-        val hasOfflineMetadata = titleDownloads.isNotEmpty() || title.cast.isNotEmpty() || title.directors.isNotEmpty() || title.genres.isNotEmpty() || seasons.isNotEmpty()
         if ((verified != null || hasOfflineMetadata) && !blocked) {
             item(key = "detail_tabs") {
                 val visibleTabs = DetailsTab.entries.filter {

@@ -2,10 +2,15 @@ package android.net
 
 import java.io.File
 import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 class Uri private constructor(private val raw: String) {
     val scheme: String?
         get() = runCatching { URI(raw).scheme }.getOrNull()
+
+    val host: String?
+        get() = runCatching { URI(raw).host }.getOrNull()
 
     val path: String?
         get() = runCatching {
@@ -15,6 +20,41 @@ class Uri private constructor(private val raw: String) {
 
     val lastPathSegment: String?
         get() = path?.substringAfterLast('/')?.substringAfterLast('\\')
+
+    fun getQueryParameter(key: String): String? {
+        val query = runCatching { URI(raw).rawQuery }.getOrNull() ?: raw.substringAfter('?', "").substringBefore('#')
+        if (query.isBlank()) return null
+        for (pair in query.split('&')) {
+            val idx = pair.indexOf('=')
+            val k = if (idx >= 0) pair.substring(0, idx) else pair
+            if (runCatching { URLDecoder.decode(k, "UTF-8") }.getOrDefault(k) == key) {
+                val v = if (idx >= 0) pair.substring(idx + 1) else ""
+                return runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+            }
+        }
+        return null
+    }
+
+    fun buildUpon(): Builder = Builder(raw)
+
+    class Builder(private val baseUrl: String) {
+        private val extraParams = mutableListOf<Pair<String, String>>()
+
+        fun appendQueryParameter(key: String, value: String): Builder = apply {
+            extraParams += key to value
+        }
+
+        fun build(): Uri {
+            if (extraParams.isEmpty()) return Uri(baseUrl)
+            val beforeHash = baseUrl.substringBefore('#')
+            val hash = if ('#' in baseUrl) "#" + baseUrl.substringAfter('#') else ""
+            val sep = if ('?' in beforeHash) "&" else "?"
+            val encoded = extraParams.joinToString("&") { (k, v) ->
+                "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+            }
+            return Uri("$beforeHash$sep$encoded$hash")
+        }
+    }
 
     override fun toString(): String = raw
 
