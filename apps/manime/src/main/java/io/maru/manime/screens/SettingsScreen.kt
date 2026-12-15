@@ -349,7 +349,7 @@ fun SettingsScreen(
                             )
                         }
 
-                        if (!isTv && !isDesktop) {
+                        if (!isTv) {
                             OutlinedButton(
                                 onClick = onOpenQrAuth,
                                 modifier = Modifier

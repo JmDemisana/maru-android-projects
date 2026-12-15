@@ -1,8 +1,17 @@
 package io.maru.manime.desktop.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -30,6 +39,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
@@ -115,7 +125,11 @@ fun NanamiAdaptiveNavigationRail(
 
         Spacer(Modifier.height(10.dp))
 
-        if (!phoneFocusMode) {
+        AnimatedVisibility(
+            visible = !phoneFocusMode,
+            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -164,16 +178,29 @@ private fun RailTabItem(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val pillBg = when {
-        selected -> CrunchyOrange.copy(alpha = 0.15f)
-        hovered -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Transparent
-    }
-    val tint = when {
-        selected -> CrunchyOrange
-        hovered -> Color.White
-        else -> Color(0xFFD5D7DF)
-    }
+    val pillBg by animateColorAsState(
+        targetValue = when {
+            selected -> CrunchyOrange.copy(alpha = 0.15f)
+            hovered -> Color.White.copy(alpha = 0.08f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(160),
+        label = "rail_pill_bg"
+    )
+    val tint by animateColorAsState(
+        targetValue = when {
+            selected -> CrunchyOrange
+            hovered -> Color.White
+            else -> Color(0xFFD5D7DF)
+        },
+        animationSpec = tween(160),
+        label = "rail_tint"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected || hovered) 1.07f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "rail_scale"
+    )
 
     Column(
         modifier = Modifier
@@ -198,7 +225,7 @@ private fun RailTabItem(
                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                 contentDescription = tab.label,
                 tint = tint,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale }
             )
             if (badgeCount > 0) {
                 Surface(
@@ -376,8 +403,8 @@ fun FullscreenPhoneDockOverlay(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = slideInHorizontally(tween(220)) { -it } + fadeIn(tween(180)),
+        exit = slideOutHorizontally(tween(200)) { -it } + fadeOut(tween(150)),
         modifier = modifier
     ) {
         Column(

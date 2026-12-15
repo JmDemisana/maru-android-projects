@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -248,6 +249,7 @@ internal fun NanamiQrAuthDialog(
     mutedTextColor: Color,
     onTokenReceived: (String) -> Unit,
     onAuthComplete: ((TvQrPollResult.Complete) -> Unit)? = null,
+    onOpenBrowserOnThisDevice: ((String?) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var refreshNonce by remember { mutableIntStateOf(0) }
@@ -339,7 +341,7 @@ internal fun NanamiQrAuthDialog(
                         ) {
                             Icon(Icons.Default.QrCode2, contentDescription = null, tint = accentColor)
                             Text(
-                                text = "Sign In with $providerLabel QR Code",
+                                text = "Sign In to $providerLabel",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 17.sp,
@@ -386,18 +388,32 @@ internal fun NanamiQrAuthDialog(
                                     fontSize = 13.5.sp,
                                     textAlign = TextAlign.Center,
                                 )
-                                Button(
-                                    onClick = { refreshNonce++ },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = accentColor,
-                                        contentColor = accentOnColor,
-                                    ),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.nanamiFocusHighlight(accentColor),
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Generate New Code", fontWeight = FontWeight.ExtraBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { refreshNonce++ },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = accentColor,
+                                            contentColor = accentOnColor,
+                                        ),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.nanamiFocusHighlight(accentColor),
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Generate New Code", fontWeight = FontWeight.ExtraBold)
+                                    }
+                                    if (onOpenBrowserOnThisDevice != null) {
+                                        OutlinedButton(
+                                            onClick = { onOpenBrowserOnThisDevice(null) },
+                                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.nanamiFocusHighlight(accentColor),
+                                        ) {
+                                            Icon(Icons.Default.OpenInBrowser, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Open in Browser", color = Color.White, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -415,7 +431,7 @@ internal fun NanamiQrAuthDialog(
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = "1. Scan the QR code with your phone camera.",
+                                            text = "1. Scan the QR code with another device to connect automatically.",
                                             color = Color.White,
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -441,8 +457,26 @@ internal fun NanamiQrAuthDialog(
                                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                             )
                                         }
+                                        if (onOpenBrowserOnThisDevice != null) {
+                                            Button(
+                                                onClick = { onOpenBrowserOnThisDevice(active.qrUrl) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = accentColor,
+                                                    contentColor = accentOnColor,
+                                                ),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp)
+                                                    .nanamiFocusHighlight(Color.White, cornerRadius = 8.dp),
+                                            ) {
+                                                Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Open in Browser on This Device", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                                            }
+                                        }
                                         Text(
-                                            text = "Waiting for approval on phone • Expires in $timerText",
+                                            text = "Waiting for approval • Expires in $timerText",
                                             color = mutedTextColor,
                                             fontSize = 12.sp,
                                         )

@@ -413,11 +413,9 @@ private fun MoviesApp(
         }
     }
 
-    fun openSimklWebAuth(clearCookies: Boolean = false) {
-        if (isTv) {
-            showSimklQrDialog = true
-            return
-        }
+    var simklAuthClearCookies by remember { mutableStateOf(false) }
+
+    fun launchSimklBrowserAuth(clearCookies: Boolean = false) {
         if (clearCookies) {
             Toast.makeText(
                 activity,
@@ -433,6 +431,15 @@ private fun MoviesApp(
                 showSimklAuthDialog = true
             }
         }
+    }
+
+    fun openSimklWebAuth(clearCookies: Boolean = false) {
+        if (formFactor == NanamiDeviceFormFactor.TV || formFactor == NanamiDeviceFormFactor.TABLET) {
+            simklAuthClearCookies = clearCookies
+            showSimklQrDialog = true
+            return
+        }
+        launchSimklBrowserAuth(clearCookies)
     }
 
     // Intercept returning `nanamimovies://simkl-auth?code=...&state=...` callback without self-cancellation!
@@ -1276,6 +1283,22 @@ private fun MoviesApp(
                         } catch (e: Exception) {
                             Toast.makeText(activity, e.message ?: "Couldn't complete SIMKL QR sign-in.", Toast.LENGTH_LONG).show()
                         }
+                    }
+                },
+                onOpenBrowserOnThisDevice = { qrUrl ->
+                    if (isTv) {
+                        val target = qrUrl?.takeIf { it.isNotBlank() } ?: "https://maruchan.pages.dev/tv-auth"
+                        val opened = runCatching {
+                            activity.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.isSuccess
+                        if (!opened) {
+                            Toast.makeText(activity, "No browser found on this TV. Scan the QR code with your phone instead.", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        showSimklQrDialog = false
+                        launchSimklBrowserAuth(simklAuthClearCookies)
                     }
                 },
                 onDismiss = { showSimklQrDialog = false },

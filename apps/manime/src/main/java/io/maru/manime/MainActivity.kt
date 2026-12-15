@@ -393,11 +393,7 @@ fun AppNavigation(
     val isExpandedPlayer = activePlayback != null && !isPlayerMinimized
     val showNavigationBars = currentRoute is ScreenRoute.Tab
 
-    fun openAuthDialog(clearCookies: Boolean = false) {
-        if (formFactor == NanamiDeviceFormFactor.TV) {
-            showQrAuthDialog = true
-            return
-        }
+    fun launchBrowserAuth(clearCookies: Boolean = false) {
         if (!clearCookies) {
             val stateToken = "app_${UUID.randomUUID()}"
             oauthPrefs.edit().putString("pending_state", stateToken).apply()
@@ -418,6 +414,15 @@ fun AppNavigation(
         }
         authClearCookies = clearCookies
         showAnilistAuthDialog = true
+    }
+
+    fun openAuthDialog(clearCookies: Boolean = false) {
+        if (formFactor == NanamiDeviceFormFactor.TV || formFactor == NanamiDeviceFormFactor.TABLET) {
+            authClearCookies = clearCookies
+            showQrAuthDialog = true
+            return
+        }
+        launchBrowserAuth(clearCookies)
     }
 
     fun openAnime(media: AnimeMedia) {
@@ -1349,6 +1354,22 @@ fun AppNavigation(
                             "Connected as @${it.name}."
                         } ?: "Couldn't verify AniList account. Please try again."
                         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onOpenBrowserOnThisDevice = { qrUrl ->
+                    if (formFactor == NanamiDeviceFormFactor.TV) {
+                        val target = qrUrl?.takeIf { it.isNotBlank() } ?: "https://maruchan.pages.dev/tv-auth"
+                        val opened = runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.isSuccess
+                        if (!opened) {
+                            Toast.makeText(context, "No browser found on this TV. Scan the QR code with your phone instead.", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        showQrAuthDialog = false
+                        launchBrowserAuth(authClearCookies)
                     }
                 },
                 onDismiss = { showQrAuthDialog = false }

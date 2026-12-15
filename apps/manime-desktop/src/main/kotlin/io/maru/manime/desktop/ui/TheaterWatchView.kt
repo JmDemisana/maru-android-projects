@@ -1,11 +1,20 @@
 package io.maru.manime.desktop.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,7 +41,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -56,7 +67,11 @@ import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.awt.Cursor
+import java.awt.MouseInfo
+import java.awt.Rectangle
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -114,6 +129,8 @@ fun TheaterWatchView(
     session: WatchSessionState,
     brandIcon: ImageBitmap?,
     showDesktopPhoneDock: Boolean,
+    persistentDurationLine: Boolean = false,
+    onFullscreenControlsVisibilityChanged: (Boolean) -> Unit = {},
     onOpenSeriesDetail: (AnimeMedia) -> Unit,
     onBackClick: () -> Unit,
     onSystemVolumeUp: () -> Unit,
@@ -137,23 +154,40 @@ fun TheaterWatchView(
 
     var fullscreenControlsVisible by remember { mutableStateOf(true) }
     var lastFullscreenPointerAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    var lastPointerPos by remember { mutableStateOf<Offset?>(null) }
     var showRemainingTime by remember { mutableStateOf(false) }
-
-    LaunchedEffect(session.isVideoFullscreen, lastFullscreenPointerAt, mpvState.paused, session.settingsSheetOpen) {
-        if (!session.isVideoFullscreen) {
-            fullscreenControlsVisible = true
-            return@LaunchedEffect
-        }
-        fullscreenControlsVisible = true
-        if (!mpvState.paused && !session.settingsSheetOpen) {
-            delay(3_000L)
-            fullscreenControlsVisible = false
-        }
-    }
 
     val isLoadingStage = !mpvState.loaded &&
         (session.resolvingStreams || streamStatus.isBuffering || (mpvState.buffering && session.resolveError == null && mpvState.error == null))
     val activeError = session.resolveError ?: mpvState.error
+
+    // Reset controls visible when toggling fullscreen mode
+    LaunchedEffect(session.isVideoFullscreen) {
+        fullscreenControlsVisible = true
+        lastPointerPos = null
+        lastFullscreenPointerAt = System.currentTimeMillis()
+    }
+
+    // Keep parent window cursor synchronized with fullscreen HUD visibility
+    LaunchedEffect(session.isVideoFullscreen, fullscreenControlsVisible) {
+        onFullscreenControlsVisibilityChanged(!session.isVideoFullscreen || fullscreenControlsVisible)
+    }
+
+    // Clean 3-second auto-hide timer (never overrides explicit tap-to-hide and ignores synthetic Skiko move events!)
+    LaunchedEffect(
+        session.isVideoFullscreen,
+        fullscreenControlsVisible,
+        lastFullscreenPointerAt,
+        mpvState.paused,
+        session.settingsSheetOpen,
+        activeError
+    ) {
+        if (!session.isVideoFullscreen || !fullscreenControlsVisible) return@LaunchedEffect
+        if (!mpvState.paused && !session.settingsSheetOpen && activeError == null) {
+            delay(3_000L)
+            fullscreenControlsVisible = false
+        }
+    }
     val activeSkip = remember(session.skipIntervals, mpvState.positionSec) {
         session.skipIntervals.firstOrNull {
             mpvState.positionSec >= it.startTimeSeconds && mpvState.positionSec < (it.endTimeSeconds - 1.0)
@@ -171,10 +205,18 @@ fun TheaterWatchView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .onPointerEvent(PointerEventType.Move) {
+                .onPointerEvent(PointerEventType.Move) { ev ->
                     if (session.isVideoFullscreen) {
-                        lastFullscreenPointerAt = System.currentTimeMillis()
-                        fullscreenControlsVisible = true
+                        val pos = ev.changes.firstOrNull()?.position ?: return@onPointerEvent
+                        val prev = lastPointerPos
+                        // Ignore Skiko synthetic zero-delta Move events dispatched during clock/frame recompositions!
+                        if (prev == null) {
+                            lastPointerPos = pos
+                        } else if (abs(pos.x - prev.x) + abs(pos.y - prev.y) > 6f) {
+                            lastPointerPos = pos
+                            lastFullscreenPointerAt = System.currentTimeMillis()
+                            fullscreenControlsVisible = true
+                        }
                     }
                 }
         ) {
@@ -185,12 +227,16 @@ fun TheaterWatchView(
                         .weight(1f)
                         .fillMaxWidth()
                         .background(Color.Black)
-                        .pointerInput(session.isVideoFullscreen) {
+                        .pointerInput(session.isVideoFullscreen, mpvState.loaded) {
                             detectTapGestures(
                                 onTap = {
                                     if (session.isVideoFullscreen) {
-                                        lastFullscreenPointerAt = System.currentTimeMillis()
-                                        fullscreenControlsVisible = !fullscreenControlsVisible
+                                        if (fullscreenControlsVisible) {
+                                            fullscreenControlsVisible = false
+                                        } else {
+                                            lastFullscreenPointerAt = System.currentTimeMillis()
+                                            fullscreenControlsVisible = true
+                                        }
                                     } else if (mpvState.loaded) {
                                         controller.mpv.togglePlayPause()
                                     }
@@ -334,7 +380,7 @@ fun TheaterWatchView(
                             )
                         }
 
-                        if (!fullscreenControlsVisible && !session.clipStudioOpen && mpvState.durationSec > 0.0) {
+                        if (persistentDurationLine && !fullscreenControlsVisible && !session.clipStudioOpen && mpvState.durationSec > 0.0) {
                             val frac = (mpvState.positionSec / mpvState.durationSec).toFloat().coerceIn(0f, 1f)
                             val bufFrac = (mpvState.bufferedSec / mpvState.durationSec).toFloat().coerceIn(frac, 1f)
                             Box(
@@ -349,10 +395,10 @@ fun TheaterWatchView(
                             }
                         }
 
-                        androidx.compose.animation.AnimatedVisibility(
+                        AnimatedVisibility(
                             visible = fullscreenControlsVisible && !session.clipStudioOpen,
-                            enter = fadeIn(),
-                            exit = fadeOut(),
+                            enter = slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(180)),
+                            exit = slideOutVertically(tween(180)) { it / 3 } + fadeOut(tween(150)),
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
@@ -444,8 +490,12 @@ fun TheaterWatchView(
             }
         }
 
-        // COLLAPSIBLE 360dp RIGHT WATCH DRAWER
-        if (!session.isVideoFullscreen && drawerOpen) {
+        // COLLAPSIBLE 360dp RIGHT WATCH DRAWER (Smooth Slide-In / Slide-Out)
+        AnimatedVisibility(
+            visible = !session.isVideoFullscreen && drawerOpen,
+            enter = slideInHorizontally(tween(240)) { it } + expandHorizontally(tween(240)) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(200)) { it } + shrinkHorizontally(tween(200)) + fadeOut(tween(150))
+        ) {
             WatchEpisodeDrawer(
                 controller = controller,
                 session = session,
@@ -1218,7 +1268,10 @@ fun FloatingMiniplayerCard(
 @Composable
 fun PipPlayerContent(
     controller: DesktopPlaybackController,
-    session: WatchSessionState
+    session: WatchSessionState,
+    getWindowBounds: () -> Rectangle = { Rectangle(0, 0, 480, 270) },
+    onMoveWindow: (Int, Int) -> Unit = { _, _ -> },
+    onResizeWindow: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val mpvState by controller.mpvState.collectAsState()
     val frame by controller.videoFrame.collectAsState()
@@ -1228,20 +1281,47 @@ fun PipPlayerContent(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .border(1.dp, Color.White.copy(alpha = if (hovered) 0.22f else 0.10f))
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
-            .clickable { controller.mpv.togglePlayPause() }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { controller.mpv.togglePlayPause() },
+                    onDoubleTap = { controller.togglePip() }
+                )
+            }
+            .pointerInput(Unit) {
+                var startWinX = 0
+                var startWinY = 0
+                var startMouseX = 0
+                var startMouseY = 0
+                detectDragGestures(
+                    onDragStart = {
+                        val b = getWindowBounds()
+                        startWinX = b.x
+                        startWinY = b.y
+                        val ptr = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                        startMouseX = ptr?.x ?: 0
+                        startMouseY = ptr?.y ?: 0
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val ptr = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return@detectDragGestures
+                        onMoveWindow(startWinX + (ptr.x - startMouseX), startWinY + (ptr.y - startMouseY))
+                    }
+                )
+            }
     ) {
         MpvVideoSurface(
             frame = frame,
             aspectCrop = false,
-            onViewportChanged = { w, h -> controller.mpv.setRenderTargetSize(w.coerceAtMost(960), h.coerceAtMost(540)) },
+            onViewportChanged = { w, h -> controller.mpv.setRenderTargetSize(w.coerceAtMost(1280), h.coerceAtMost(720)) },
             modifier = Modifier.fillMaxSize()
         )
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = hovered || mpvState.paused,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(150)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize().background(Color(0x66000000))) {
@@ -1252,7 +1332,7 @@ fun PipPlayerContent(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 10.dp, end = 76.dp)
                 )
                 Row(modifier = Modifier.align(Alignment.TopEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(onClick = { controller.togglePip() }, modifier = Modifier.size(30.dp)) {
@@ -1270,6 +1350,50 @@ fun PipPlayerContent(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = "Play / Pause", tint = Color.Black, modifier = Modifier.size(28.dp))
                     }
+                }
+            }
+        }
+
+        // Bottom-Right Diagonal Resize Grip (16:9 locked smooth resize, always grabs cleanly!)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(26.dp)
+                .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.SE_RESIZE_CURSOR)))
+                .pointerInput(Unit) {
+                    var startW = 480
+                    var startH = 270
+                    var startMouseX = 0
+                    var startMouseY = 0
+                    detectDragGestures(
+                        onDragStart = {
+                            val b = getWindowBounds()
+                            startW = b.width
+                            startH = b.height
+                            val ptr = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                            startMouseX = ptr?.x ?: 0
+                            startMouseY = ptr?.y ?: 0
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            val ptr = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return@detectDragGestures
+                            val dx = ptr.x - startMouseX
+                            val dy = ptr.y - startMouseY
+                            val byW = (startW + dx).coerceIn(300, 1120)
+                            val byH = ((startH + dy) * 16f / 9f).roundToInt().coerceIn(300, 1120)
+                            val nextW = if (abs(dx) >= abs(dy)) byW else byH
+                            val nextH = (nextW * 9f / 16f).roundToInt().coerceIn(169, 630)
+                            onResizeWindow(nextW, nextH)
+                        }
+                    )
+                }
+        ) {
+            if (hovered) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(5.dp)) {
+                    val stroke = 1.6.dp.toPx()
+                    val c = Color.White.copy(alpha = 0.72f)
+                    drawLine(c, Offset(size.width * 0.25f, size.height), Offset(size.width, size.height * 0.25f), strokeWidth = stroke)
+                    drawLine(c, Offset(size.width * 0.60f, size.height), Offset(size.width, size.height * 0.60f), strokeWidth = stroke)
                 }
             }
         }

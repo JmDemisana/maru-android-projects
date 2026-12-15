@@ -3,6 +3,24 @@ package io.maru.manime.desktop
 import android.content.Context
 import android.widget.DesktopToastBus
 import androidx.activity.compose.DesktopBackDispatcher
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
@@ -35,6 +53,7 @@ import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import io.maru.manime.*
+import io.maru.manime.auth.NanamiQrAuthDialog
 import io.maru.manime.desktop.engine.DesktopGamepadInput
 import io.maru.manime.desktop.engine.DesktopPlatform
 import io.maru.manime.desktop.engine.DesktopStore
@@ -49,10 +68,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.awt.AWTEvent
 import java.awt.Component
+import java.awt.Cursor
+import java.awt.GraphicsEnvironment
+import java.awt.Point
+import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.event.AWTEventListener
 import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
+import java.awt.image.BufferedImage
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -74,9 +98,12 @@ private val NanamiColors = darkColorScheme(
 )
 
 private sealed interface DesktopScreenRoute {
-    data class Tab(val tab: MainTab) : DesktopScreenRoute
-    data class Anime(val media: AnimeMedia) : DesktopScreenRoute
-    data class User(val username: String) : DesktopScreenRoute
+    val depth: Int
+    data class Tab(val tab: MainTab) : DesktopScreenRoute {
+        override val depth: Int = 0
+    }
+    data class Anime(val media: AnimeMedia, override val depth: Int, val navId: Long) : DesktopScreenRoute
+    data class User(val username: String, override val depth: Int, val navId: Long) : DesktopScreenRoute
 }
 
 private object DesktopCrashLogger {
@@ -324,14 +351,26 @@ fun main() {
 
         val watchSession by playbackController.session.collectAsState()
         val isPip = watchSession != null && watchSession!!.isPip
+        var hideMainCursor by remember { mutableStateOf(false) }
 
-        // BORDERLESS FULLSCREEN-ONLY DESKTOP WINDOW (hides cleanly when popped out into PiP!)
-        val mainWindowState = rememberWindowState(placement = WindowPlacement.Fullscreen)
-        LaunchedEffect(isPip) {
-            if (!isPip) {
-                mainWindowState.placement = WindowPlacement.Fullscreen
-            }
+        // TRUE BORDERLESS WINDOWED FULLSCREEN (never auto-minimizes when opening Snipping Tool / PrtScn / other apps!)
+        val monitorBounds = remember {
+            runCatching {
+                GraphicsEnvironment.getLocalGraphicsEnvironment()
+                    .defaultScreenDevice.defaultConfiguration.bounds
+            }.getOrElse { Rectangle(0, 0, 1920, 1080) }
         }
+        val invisibleCursor = remember {
+            runCatching {
+                val img = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
+                Toolkit.getDefaultToolkit().createCustomCursor(img, Point(0, 0), "nanami_blank")
+            }.getOrNull()
+        }
+        val mainWindowState = rememberWindowState(
+            placement = WindowPlacement.Floating,
+            position = WindowPosition(monitorBounds.x.dp, monitorBounds.y.dp),
+            size = DpSize(monitorBounds.width.dp, monitorBounds.height.dp)
+        )
 
         CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides windowExceptionFactory) {
             Window(
@@ -357,6 +396,15 @@ fun main() {
                 }
             ) {
                 val rootFocusManager = LocalFocusManager.current
+                LaunchedEffect(isPip) {
+                    if (!isPip) {
+                        val b = runCatching { window.graphicsConfiguration?.bounds }.getOrNull() ?: monitorBounds
+                        window.setBounds(b.x, b.y, b.width, b.height)
+                    }
+                }
+                LaunchedEffect(hideMainCursor) {
+                    window.cursor = if (hideMainCursor) invisibleCursor ?: Cursor.getDefaultCursor() else Cursor.getDefaultCursor()
+                }
                 SideEffect {
                     focusManagerRef.value = rootFocusManager
                     awtWindowRef.value = window
@@ -402,6 +450,7 @@ fun main() {
                                 },
                                 onRegisterRefreshHandler = { refreshInvoker.value = it },
                                 onTextInputActiveChanged = { isTextInputRouteRef.value = it },
+                                onHideCursorChanged = { hideMainCursor = it },
                                 onExitApp = ::cleanExit
                             )
                         }
@@ -409,12 +458,14 @@ fun main() {
                 }
             }
 
-            // Borderless Always-On-Top PiP Window when user clicks PiP
+            // Borderless Always-On-Top Draggable & Resizable PiP Window
             val pipSession = watchSession
             if (isPip && pipSession != null) {
+                val initX = (monitorBounds.x + monitorBounds.width - 504).coerceAtLeast(monitorBounds.x + 16)
+                val initY = (monitorBounds.y + monitorBounds.height - 320).coerceAtLeast(monitorBounds.y + 16)
                 val pipState = rememberWindowState(
                     size = DpSize(480.dp, 270.dp),
-                    position = WindowPosition(Alignment.BottomEnd)
+                    position = WindowPosition(initX.dp, initY.dp)
                 )
                 Window(
                     onCloseRequest = { playbackController.togglePip() },
@@ -426,7 +477,19 @@ fun main() {
                     resizable = true
                 ) {
                     MaterialTheme(colorScheme = NanamiColors) {
-                        PipPlayerContent(controller = playbackController, session = pipSession)
+                        PipPlayerContent(
+                            controller = playbackController,
+                            session = pipSession,
+                            getWindowBounds = { Rectangle(window.x, window.y, window.width, window.height) },
+                            onMoveWindow = { x, y ->
+                                window.setLocation(x, y)
+                                pipState.position = WindowPosition(x.dp, y.dp)
+                            },
+                            onResizeWindow = { w, h ->
+                                window.setSize(w, h)
+                                pipState.size = DpSize(w.dp, h.dp)
+                            }
+                        )
                     }
                 }
             }
@@ -445,6 +508,7 @@ private fun NanamiRealAndroidDesktopApp(
     onRegisterTabHandlers: ((MainTab) -> Unit, (Int) -> Unit) -> Unit,
     onRegisterRefreshHandler: (() -> Unit) -> Unit,
     onTextInputActiveChanged: (Boolean) -> Unit,
+    onHideCursorChanged: (Boolean) -> Unit,
     onExitApp: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -481,6 +545,7 @@ private fun NanamiRealAndroidDesktopApp(
 
     // App Navigation Stack
     var routeStack by remember { mutableStateOf<List<DesktopScreenRoute>>(listOf(DesktopScreenRoute.Tab(MainTab.HOME))) }
+    var nextNavId by remember { mutableStateOf(1L) }
     val currentRoute = routeStack.lastOrNull() ?: DesktopScreenRoute.Tab(MainTab.HOME)
     val activeTab = (currentRoute as? DesktopScreenRoute.Tab)?.tab ?: MainTab.HOME
     val composerHost = remember { AniListComposerHost() }
@@ -500,6 +565,7 @@ private fun NanamiRealAndroidDesktopApp(
     var browseLoadFailed by remember { mutableStateOf(false) }
     var isSyncingQueue by remember { mutableStateOf(false) }
     var signInBusy by remember { mutableStateOf(false) }
+    var showQrAuthDialog by remember { mutableStateOf(false) }
 
     // What's New & Remote Notice Dialogs (Android's REAL dialogs!)
     var showWhatsNew by remember { mutableStateOf(false) }
@@ -541,12 +607,12 @@ private fun NanamiRealAndroidDesktopApp(
 
     fun openAnime(media: AnimeMedia) {
         if (watchSession != null && !watchSession!!.isMinimized) playbackController.minimize()
-        routeStack = routeStack + DesktopScreenRoute.Anime(media)
+        routeStack = routeStack + DesktopScreenRoute.Anime(media, depth = routeStack.size, navId = nextNavId++)
     }
 
     fun openUser(username: String) {
         if (watchSession != null && !watchSession!!.isMinimized) playbackController.minimize()
-        routeStack = routeStack + DesktopScreenRoute.User(username)
+        routeStack = routeStack + DesktopScreenRoute.User(username, depth = routeStack.size, navId = nextNavId++)
     }
 
     fun selectTab(tab: MainTab) {
@@ -591,6 +657,10 @@ private fun NanamiRealAndroidDesktopApp(
             playbackController.minimize()
             return true
         }
+        if (showQrAuthDialog) {
+            showQrAuthDialog = false
+            return true
+        }
         if (composerHost.activeRequest != null) {
             composerHost.activeRequest?.onDismiss?.invoke()
             composerHost.activeRequest = null
@@ -620,7 +690,11 @@ private fun NanamiRealAndroidDesktopApp(
         )
     }
 
-    fun startAniListSignIn() {
+    fun openSignInOptions() {
+        showQrAuthDialog = true
+    }
+
+    fun startBrowserAniListSignIn() {
         if (signInBusy) return
         signInBusy = true
         DesktopToastBus.emit("Opening AniList sign-in in your browser...")
@@ -749,6 +823,11 @@ private fun NanamiRealAndroidDesktopApp(
     val showMiniplayer = watchSession != null && watchSession!!.isMinimized
     val isSubScreen = currentRoute !is DesktopScreenRoute.Tab
     val miniPad = if (showMiniplayer) 88.dp else 0.dp
+    var fullscreenControlsShown by remember { mutableStateOf(true) }
+
+    LaunchedEffect(isVideoFs, fullscreenControlsShown) {
+        onHideCursorChanged(isVideoFs && !fullscreenControlsShown)
+    }
 
     CompositionLocalProvider(
         LocalNanamiMiniplayerBottomPadding provides miniPad,
@@ -756,8 +835,12 @@ private fun NanamiRealAndroidDesktopApp(
     ) {
         Box(modifier = Modifier.fillMaxSize().background(CrunchyBgBlack)) {
             Row(modifier = Modifier.fillMaxSize()) {
-                // Left NavigationRail + Desktop-only Phone-Simulated Sidebar Dock
-                if (!isVideoFs) {
+                // Left NavigationRail + Desktop-only Phone-Simulated Sidebar Dock (animates smoothly on Video Fullscreen!)
+                AnimatedVisibility(
+                    visible = !isVideoFs,
+                    enter = slideInHorizontally(tween(220)) { -it } + expandHorizontally(tween(220)) + fadeIn(tween(180)),
+                    exit = slideOutHorizontally(tween(200)) { -it } + shrinkHorizontally(tween(200)) + fadeOut(tween(150))
+                ) {
                     NanamiAdaptiveNavigationRail(
                         activeTab = activeTab,
                         onSelectTab = ::selectTab,
@@ -776,51 +859,65 @@ private fun NanamiRealAndroidDesktopApp(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().background(CrunchyBgBlack)) {
-                    if (isExpandedWatch && watchSession != null) {
-                        TheaterWatchView(
-                            controller = playbackController,
-                            session = watchSession!!,
-                            brandIcon = brandIcon,
-                            showDesktopPhoneDock = true,
-                            onOpenSeriesDetail = ::openAnime,
-                            onBackClick = { handleBack() },
-                            onSystemVolumeUp = { DesktopPlatform.stepSystemVolume(up = true) },
-                            onSystemVolumeDown = { DesktopPlatform.stepSystemVolume(up = false) }
-                        )
-                    } else {
-                        Column(modifier = Modifier.fillMaxSize().background(CrunchyBgBlack)) {
-                            if (!isSubScreen) {
-                                NanamiTopBar(
-                                    activeTab = activeTab,
-                                    activeUsername = session.username,
-                                    activeAvatarUrl = session.avatarUrl,
-                                    isLoggedIn = isLoggedIn,
-                                    savedAccounts = savedAccounts,
-                                    isRefreshing = homeLoading || listsLoading,
-                                    onRefreshClick = if (activeTab == MainTab.HOME || activeTab == MainTab.LISTS) ::triggerManualRefresh else null,
-                                    onBrandClick = { selectTab(MainTab.HOME) },
-                                    onSignInClick = ::startAniListSignIn,
-                                    onSwitchAccount = { acc -> scope.launch { prefs.switchAnilistAccount(acc) } },
-                                    onManageAccount = { selectTab(MainTab.ACCOUNT) },
-                                    onUseGuest = { scope.launch { prefs.useGuestMode() } }
-                                )
-                            }
+                    // Main Browsing Shell (stays mounted beneath Theater Player for instant smooth animations!)
+                    Column(modifier = Modifier.fillMaxSize().background(CrunchyBgBlack)) {
+                        AnimatedVisibility(
+                            visible = !isSubScreen,
+                            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(130))
+                        ) {
+                            NanamiTopBar(
+                                activeTab = activeTab,
+                                activeUsername = session.username,
+                                activeAvatarUrl = session.avatarUrl,
+                                isLoggedIn = isLoggedIn,
+                                savedAccounts = savedAccounts,
+                                isRefreshing = homeLoading || listsLoading,
+                                onRefreshClick = if (activeTab == MainTab.HOME || activeTab == MainTab.LISTS) ::triggerManualRefresh else null,
+                                onBrandClick = { selectTab(MainTab.HOME) },
+                                onSignInClick = ::openSignInOptions,
+                                onSwitchAccount = { acc -> scope.launch { prefs.switchAnilistAccount(acc) } },
+                                onManageAccount = { selectTab(MainTab.ACCOUNT) },
+                                onUseGuest = { scope.launch { prefs.useGuestMode() } }
+                            )
+                        }
 
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                when (val r = currentRoute) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            // Exact Android AnimatedContent transitions (slide push/pop for details, scale-fade for tabs!)
+                            AnimatedContent(
+                                targetState = currentRoute,
+                                transitionSpec = {
+                                    when {
+                                        targetState.depth > initialState.depth -> {
+                                            (slideInHorizontally(tween(220)) { it / 5 } + fadeIn(tween(180))) togetherWith
+                                                (slideOutHorizontally(tween(200)) { -it / 10 } + fadeOut(tween(140)))
+                                        }
+                                        targetState.depth < initialState.depth -> {
+                                            (slideInHorizontally(tween(200)) { -it / 10 } + fadeIn(tween(160))) togetherWith
+                                                (slideOutHorizontally(tween(200)) { it / 5 } + fadeOut(tween(140)))
+                                        }
+                                        else -> {
+                                            (fadeIn(tween(170)) + scaleIn(tween(170), initialScale = 0.985f)) togetherWith
+                                                fadeOut(tween(120))
+                                        }
+                                    }.using(SizeTransform(clip = false))
+                                },
+                                label = "Desktop screen transition"
+                            ) { r ->
+                                when (r) {
                                     is DesktopScreenRoute.Anime -> {
                                         AnimeDetailScreen(
                                             media = r.media,
                                             anilistToken = session.token,
                                             anilistUsername = session.username,
                                             prefs = prefs,
-                                            isActive = true,
+                                            isActive = !isExpandedWatch,
                                             hideNsfwContent = hideNsfwContent,
                                             onBack = { popRoute() },
                                             onMediaUpdated = { scope.launch { refreshDashboardAndLists() } },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser,
-                                            onLoginClick = ::startAniListSignIn,
+                                            onLoginClick = ::openSignInOptions,
                                             onStartPlayback = { playback -> playbackController.startPlayback(playback) }
                                         )
                                     }
@@ -830,7 +927,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             username = r.username,
                                             anilistToken = session.token,
                                             viewerUsername = session.username,
-                                            isActive = true,
+                                            isActive = !isExpandedWatch,
                                             hideNsfwContent = hideNsfwContent,
                                             onBack = { popRoute() },
                                             onAnimeClick = ::openAnime,
@@ -854,7 +951,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             onActivityPosted = {},
                                             onActivityDeleted = {},
                                             loadFailed = homeLoadFailed,
-                                            onLoginClick = ::startAniListSignIn,
+                                            onLoginClick = ::openSignInOptions,
                                             hideNsfwContent = hideNsfwContent,
                                             librarySeeds = librarySeeds
                                         )
@@ -869,7 +966,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             isLoading = listsLoading,
                                             loadFailed = listsLoadFailed,
                                             onRetry = { scope.launch { refreshDashboardAndLists() } },
-                                            onLoginClick = ::startAniListSignIn,
+                                            onLoginClick = ::openSignInOptions,
                                             onAnimeClick = ::openAnime,
                                             onMediaUpdated = { scope.launch { refreshDashboardAndLists() } },
                                             onStartPlayback = { playback -> playbackController.startPlayback(playback) }
@@ -888,7 +985,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             username = session.username.ifBlank { "Guest" },
                                             selectedBrowseCategory = selectedBrowseCategory,
                                             onSelectBrowseCategory = { selectedBrowseCategory = it },
-                                            onLoginClick = ::startAniListSignIn,
+                                            onLoginClick = ::openSignInOptions,
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser
                                         )
@@ -898,7 +995,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             anilistToken = session.token,
                                             hideNsfwContent = hideNsfwContent,
                                             isTabMode = true,
-                                            onLoginClick = ::startAniListSignIn,
+                                            onLoginClick = ::openSignInOptions,
                                             onBack = { popRoute() },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser,
@@ -964,9 +1061,9 @@ private fun NanamiRealAndroidDesktopApp(
                                             rememberPosition = rememberPosition,
                                             onToggleRememberPosition = { v -> scope.launch { prefs.setRememberPosition(v) } },
                                             onShowWhatsNew = { showWhatsNew = true },
-                                            onLoginClick = ::startAniListSignIn,
-                                            onOpenQrAuth = ::startAniListSignIn,
-                                            onAddAccountClick = ::startAniListSignIn,
+                                            onLoginClick = ::openSignInOptions,
+                                            onOpenQrAuth = ::openSignInOptions,
+                                            onAddAccountClick = ::openSignInOptions,
                                             onSwitchAccount = { acc -> scope.launch { prefs.switchAnilistAccount(acc) } },
                                             onRemoveAccount = { acc -> scope.launch { prefs.removeAnilistAccount(acc.username) } },
                                             onGuestModeClick = { scope.launch { prefs.useGuestMode() } },
@@ -976,14 +1073,44 @@ private fun NanamiRealAndroidDesktopApp(
                                 }
                             }
                         }
+                    }
 
-                        if (showMiniplayer && watchSession != null) {
+                    // Smooth Animated Theater Watch Overlay
+                    AnimatedVisibility(
+                        visible = isExpandedWatch && watchSession != null,
+                        enter = slideInVertically(tween(260)) { it / 6 } + fadeIn(tween(200)),
+                        exit = slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(160)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        watchSession?.let { activeSession ->
+                            TheaterWatchView(
+                                controller = playbackController,
+                                session = activeSession,
+                                brandIcon = brandIcon,
+                                showDesktopPhoneDock = true,
+                                persistentDurationLine = persistentDurationLine,
+                                onFullscreenControlsVisibilityChanged = { fullscreenControlsShown = it },
+                                onOpenSeriesDetail = ::openAnime,
+                                onBackClick = { handleBack() },
+                                onSystemVolumeUp = { DesktopPlatform.stepSystemVolume(up = true) },
+                                onSystemVolumeDown = { DesktopPlatform.stepSystemVolume(up = false) }
+                            )
+                        }
+                    }
+
+                    // Smooth Spring Floating Miniplayer
+                    AnimatedVisibility(
+                        visible = showMiniplayer && watchSession != null,
+                        enter = slideInVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(tween(180)),
+                        exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 22.dp, bottom = 18.dp)
+                    ) {
+                        watchSession?.let { miniSession ->
                             FloatingMiniplayerCard(
                                 controller = playbackController,
-                                session = watchSession!!,
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 22.dp, bottom = 18.dp)
+                                session = miniSession
                             )
                         }
                     }
@@ -1006,19 +1133,23 @@ private fun NanamiRealAndroidDesktopApp(
                 )
             }
 
-            // Toast Overlay (renders android.widget.Toast.makeText(...) natively!)
-            if (!toastMsg.isNullOrBlank()) {
+            // Smooth Animated Toast Overlay
+            AnimatedVisibility(
+                visible = !toastMsg.isNullOrBlank(),
+                enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(160)),
+                exit = slideOutVertically(tween(160)) { it / 2 } + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 24.dp, bottom = if (showMiniplayer) 102.dp else 24.dp)
+            ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xF0181A22),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                    shadowElevation = 16.dp,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 24.dp, bottom = if (showMiniplayer) 102.dp else 24.dp)
+                    shadowElevation = 16.dp
                 ) {
                     Text(
-                        text = toastMsg!!,
+                        text = toastMsg.orEmpty(),
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1027,6 +1158,39 @@ private fun NanamiRealAndroidDesktopApp(
                 }
             }
         }
+    }
+
+    // Unified QR Code + Same-Device Browser Sign-In Dialog
+    if (showQrAuthDialog) {
+        NanamiQrAuthDialog(
+            providerId = "anilist",
+            providerLabel = "AniList",
+            accentColor = CrunchyOrange,
+            accentOnColor = Color.Black,
+            surfaceColor = CrunchySurface,
+            borderColor = CrunchyBorder,
+            mutedTextColor = MaruTextMuted,
+            onTokenReceived = { token ->
+                showQrAuthDialog = false
+                scope.launch {
+                    val fetchedViewer = runCatching {
+                        withContext(Dispatchers.IO) { AniListClient.getViewer(token) }
+                    }.getOrNull()
+                    if (fetchedViewer != null) {
+                        prefs.setAnilistSession(token, fetchedViewer)
+                        viewer = fetchedViewer
+                        DesktopToastBus.emit("Signed in as ${fetchedViewer.name}!")
+                    } else {
+                        DesktopToastBus.emit("Couldn't verify AniList account. Please try again.")
+                    }
+                }
+            },
+            onOpenBrowserOnThisDevice = {
+                showQrAuthDialog = false
+                startBrowserAniListSignIn()
+            },
+            onDismiss = { showQrAuthDialog = false }
+        )
     }
 
     // Real Android What's New Dialog

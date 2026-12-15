@@ -45,6 +45,7 @@ val syncSharedAnimeCore by tasks.registering(Sync::class) {
             "io/maru/manime/PlaybackPolicy.kt",
             "io/maru/manime/ReleaseNotes.kt",
             "io/maru/manime/RemoteNoticeManager.kt",
+            "io/maru/manime/auth/NanamiTvQrAuth.kt",
             "io/maru/manime/extensions/AdultStreamFallback.kt",
             "io/maru/manime/extensions/AniScheduleRepository.kt",
             "io/maru/manime/extensions/CrunchyrollStreamEngine.kt",
