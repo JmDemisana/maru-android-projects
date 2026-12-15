@@ -19,6 +19,8 @@ class Toast private constructor(private val text: CharSequence) {
         DesktopToastBus.emit(text.toString())
     }
 
+    fun cancel() {}
+
     companion object {
         const val LENGTH_SHORT = 0
         const val LENGTH_LONG = 1

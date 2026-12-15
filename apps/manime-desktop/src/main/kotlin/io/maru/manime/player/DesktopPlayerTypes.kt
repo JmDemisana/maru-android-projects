@@ -45,6 +45,41 @@ internal fun normalizeSnippetRange(
     return SnippetRange(s, e)
 }
 
+internal fun defaultSnippetRange(
+    positionMs: Long,
+    durationMs: Long,
+    defaultLengthMs: Long = SNIPPET_DEFAULT_DURATION_MS
+): SnippetRange {
+    if (durationMs <= 0L) return SnippetRange(0L, 0L)
+    val length = defaultLengthMs.coerceIn(SNIPPET_MIN_DURATION_MS.coerceAtMost(durationMs), durationMs)
+    val clampedPos = positionMs.coerceIn(0L, durationMs)
+    val leadIn = (length / 3L).coerceAtMost(5_000L)
+    val start = (clampedPos - leadIn).coerceIn(0L, (durationMs - length).coerceAtLeast(0L))
+    return normalizeSnippetRange(start, start + length, durationMs)
+}
+
+internal fun applyDurationPreset(
+    current: SnippetRange,
+    presetLengthMs: Long,
+    durationMs: Long
+): SnippetRange {
+    if (durationMs <= 0L) return SnippetRange(0L, 0L)
+    val length = presetLengthMs.coerceIn(SNIPPET_MIN_DURATION_MS.coerceAtMost(durationMs), durationMs)
+    val start = current.startMs.coerceIn(0L, (durationMs - length).coerceAtLeast(0L))
+    return normalizeSnippetRange(start, start + length, durationMs)
+}
+
+internal fun shiftSnippetWindow(
+    current: SnippetRange,
+    deltaMs: Long,
+    durationMs: Long
+): SnippetRange {
+    if (durationMs <= 0L) return SnippetRange(0L, 0L)
+    val length = current.durationMs.coerceIn(SNIPPET_MIN_DURATION_MS.coerceAtMost(durationMs), durationMs)
+    val newStart = (current.startMs + deltaMs).coerceIn(0L, (durationMs - length).coerceAtLeast(0L))
+    return SnippetRange(newStart, (newStart + length).coerceAtMost(durationMs))
+}
+
 internal fun formatSnippetDuration(durationMs: Long): String {
     val totalSec = (durationMs.coerceAtLeast(0L) / 1000L)
     val mins = totalSec / 60L
