@@ -34,6 +34,10 @@ Section "Install"
   nsExec::ExecToLog 'taskkill /F /IM "nanami-anime.exe"'
   Sleep 450
 
+  ; Wipe stale app/runtime jars from older builds so hashed classpath artifacts never collide
+  RMDir /r "$INSTDIR\app"
+  RMDir /r "$INSTDIR\runtime"
+
   SetOutPath "$INSTDIR"
   File /r "${DIST_DIR}\*.*"
 

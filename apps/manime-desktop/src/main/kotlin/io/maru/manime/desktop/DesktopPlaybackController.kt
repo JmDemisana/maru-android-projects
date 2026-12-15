@@ -49,6 +49,7 @@ data class WatchSessionState(
     val isVideoFullscreen: Boolean = false,
     val isPip: Boolean = false,
     val settingsSheetOpen: Boolean = false,
+    val settingsSheetTab: String = "TRACKS",
     val clipStudioOpen: Boolean = false,
     val clipRange: SnippetRange = SnippetRange(0L, SNIPPET_DEFAULT_DURATION_MS),
     val clipBurnSubtitles: Boolean = true,
@@ -549,7 +550,18 @@ class DesktopPlaybackController(
     fun togglePip() = _session.update {
         if (it == null) null else it.copy(isPip = !it.isPip, isVideoFullscreen = false, isMinimized = false, settingsSheetOpen = false, clipStudioOpen = false)
     }
-    fun toggleSettingsSheet() = _session.update { it?.copy(settingsSheetOpen = !it.settingsSheetOpen) }
+    fun toggleSettingsSheet() = _session.update {
+        it?.copy(
+            settingsSheetOpen = !it.settingsSheetOpen,
+            settingsSheetTab = if (!it.settingsSheetOpen) "TRACKS" else it.settingsSheetTab
+        )
+    }
+    fun openSettingsSheet(tab: String = "TRACKS") = _session.update {
+        it?.copy(settingsSheetOpen = true, settingsSheetTab = tab, clipStudioOpen = false)
+    }
+    fun selectSettingsSheetTab(tab: String) = _session.update {
+        it?.copy(settingsSheetTab = tab)
+    }
     fun toggleAspectCrop() = _session.update { it?.copy(aspectCrop = !it.aspectCrop) }
     fun dismissSlowBuffering() = _session.update { it?.copy(slowBufferingDismissed = true) }
 

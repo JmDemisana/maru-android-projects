@@ -5,8 +5,10 @@ import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
+import io.maru.manime.tv.isDesktopDevice
+import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 
@@ -103,6 +107,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
+    val isDesktop = isDesktopDevice()
     var pendingRemoveAccount by remember { mutableStateOf<SavedAniListAccount?>(null) }
     var confirmRemoveActiveAccount by remember { mutableStateOf(false) }
     val versionName = remember(context) {
@@ -111,9 +116,13 @@ fun SettingsScreen(
     }
 
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
-    val cardMod = Modifier.widthIn(max = 720.dp).fillMaxWidth()
+    val cardMod = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+    val listState = rememberLazyListState()
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .nanamiDragScroll(listState, Orientation.Vertical),
         horizontalAlignment = Alignment.CenterHorizontally,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -340,7 +349,7 @@ fun SettingsScreen(
                             )
                         }
 
-                        if (!isTv) {
+                        if (!isTv && !isDesktop) {
                             OutlinedButton(
                                 onClick = onOpenQrAuth,
                                 modifier = Modifier
@@ -377,7 +386,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (!isTv && isLoggedIn) {
+                    if (!isTv && !isDesktop && isLoggedIn) {
                         OutlinedButton(
                             onClick = onGuestModeClick,
                             modifier = Modifier
@@ -491,7 +500,7 @@ fun SettingsScreen(
                         color = CrunchyOrange
                     )
 
-                    if (!isTv) {
+                    if (!isTv && !isDesktop) {
                         GlassFeatureRow(
                             label = "Swipe up/down for brightness & volume",
                             subtitle = "Left side adjusts screen brightness, right side adjusts volume",
@@ -681,21 +690,31 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Downloads are sealed inside Nanami Anime's private internal vault (.nanami + .nomedia) so they never clutter your phone's gallery or external video players.",
+                            text = if (isDesktop) {
+                                "Downloads are saved privately inside Nanami Anime's local offline vault for instant zero-buffer playback."
+                            } else {
+                                "Downloads are sealed inside Nanami Anime's private internal vault (.nanami + .nomedia) so they never clutter your phone's gallery or external video players."
+                            },
                             fontSize = 12.sp,
                             color = MaruTextMuted,
                             lineHeight = 17.sp
                         )
                         HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
+                        if (!isDesktop) {
+                            GlassFeatureRow(
+                                label = "Allow Download with Cellular",
+                                subtitle = "Allow offline episode downloads over mobile data when Wi-Fi is unavailable",
+                                checked = allowCellularDownload,
+                                onCheckedChange = onToggleAllowCellularDownload
+                            )
+                        }
                         GlassFeatureRow(
-                            label = "Allow Download with Cellular",
-                            subtitle = "Allow offline episode downloads over mobile data when Wi-Fi is unavailable",
-                            checked = allowCellularDownload,
-                            onCheckedChange = onToggleAllowCellularDownload
-                        )
-                        GlassFeatureRow(
-                            label = "Seed Downloads on Wi-Fi",
-                            subtitle = "Shares completed torrent pieces over Wi-Fi (using zero extra storage or mobile data) to keep rare and older anime alive and fast for everyone",
+                            label = if (isDesktop) "Seed Completed Downloads" else "Seed Downloads on Wi-Fi",
+                            subtitle = if (isDesktop) {
+                                "Shares completed torrent pieces (using zero extra disk space) to keep rare and older anime fast for everyone"
+                            } else {
+                                "Shares completed torrent pieces over Wi-Fi (using zero extra storage or mobile data) to keep rare and older anime alive and fast for everyone"
+                            },
                             checked = seedDownloadOnWifi,
                             onCheckedChange = onToggleSeedDownloadOnWifi
                         )

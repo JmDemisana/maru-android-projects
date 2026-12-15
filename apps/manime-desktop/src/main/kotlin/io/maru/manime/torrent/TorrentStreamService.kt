@@ -252,6 +252,57 @@ object TorrentStreamService {
     private val userPausedKeys = ConcurrentHashMap.newKeySet<Pair<Int, Int>>()
     private val savedBatchRequests = ConcurrentHashMap<Pair<Int, Int>, OfflineBatchRequest>()
     private var reconnectJob: Job? = null
+    private val nativeInitLock = Any()
+    @Volatile
+    private var nativeLibReady = false
+
+    /**
+     * Extracts lib/x86_64/libtorrent4j.dll from libtorrent4j-windows jar into app data and points
+     * libtorrent4j.jni.path to it before libtorrent_jni's static initializer runs.
+     */
+    private fun ensureLibTorrentLoaded(context: Context) {
+        if (nativeLibReady) return
+        synchronized(nativeInitLock) {
+            if (nativeLibReady) return
+            val existingProp = System.getProperty("libtorrent4j.jni.path").orEmpty()
+            if (existingProp.isNotBlank() && File(existingProp).isFile) {
+                nativeLibReady = true
+                return
+            }
+            val os = System.getProperty("os.name").orEmpty().lowercase()
+            if (os.contains("win")) {
+                val arch = System.getProperty("os.arch").orEmpty().lowercase()
+                val resPath = if (arch.contains("arm") || arch.contains("aarch64")) {
+                    "lib/arm64/libtorrent4j.dll"
+                } else {
+                    "lib/x86_64/libtorrent4j.dll"
+                }
+                val nativeDir = File(context.applicationContext.filesDir, "native").also { it.mkdirs() }
+                val targetDll = File(nativeDir, "libtorrent4j-2.1.0-38.dll")
+                val stream = TorrentStreamService::class.java.classLoader?.getResourceAsStream(resPath)
+                    ?: TorrentStreamService::class.java.classLoader?.getResourceAsStream("lib/x86_64/libtorrent4j.dll")
+                if (stream != null) {
+                    stream.use { input ->
+                        val bytes = input.readBytes()
+                        if (!targetDll.isFile || targetDll.length() != bytes.size.toLong()) {
+                            val tmp = File(nativeDir, "libtorrent4j-2.1.0-38.dll.tmp")
+                            tmp.writeBytes(bytes)
+                            runCatching {
+                                Files.move(tmp.toPath(), targetDll.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                            }.onFailure {
+                                if (!targetDll.isFile) targetDll.writeBytes(bytes)
+                                runCatching { tmp.delete() }
+                            }
+                        }
+                    }
+                }
+                if (targetDll.isFile) {
+                    System.setProperty("libtorrent4j.jni.path", targetDll.absolutePath)
+                }
+            }
+            nativeLibReady = true
+        }
+    }
 
     fun shutdown() {
         stopStream()
@@ -297,6 +348,7 @@ object TorrentStreamService {
             val saveDir = File(appCtx.cacheDir, "live_stream_cache/$requestId").also { it.mkdirs() }
             try {
                 ensureActive()
+                ensureLibTorrentLoaded(appCtx)
                 val session = SessionManager().also { nativeSession = it; it.start() }
                 val limitKbps = runCatching { MAnimePrefs(appCtx).torrentMaxSpeed.first() }.getOrDefault(0)
                 if (limitKbps > 0) {
@@ -330,7 +382,7 @@ object TorrentStreamService {
                 withTimeout(40_000L) {
                     while (isActive) {
                         val st = handle.status()
-                        check(!st.errorCode().isError) { "Torrent download error" }
+                        check(!st.errorCode().isError) { "Stream connection error" }
                         if (hasVerifiedRange(0L, minPrebuffer, serving) && videoFile.isFile && videoFile.length() >= minPrebuffer) {
                             break
                         }
@@ -387,15 +439,27 @@ object TorrentStreamService {
                     it.copy(
                         isReady = false,
                         isBuffering = false,
-                        error = "Timed out waiting for peers on this torrent. Try another source or Download Instead."
+                        error = "Timed out connecting to this video source. Try switching sources or downloading instead."
                     )
                 }
             } catch (t: Throwable) {
+                System.err.println("[TorrentStreamService] stream failed: ${t.javaClass.name}: ${t.message}")
+                val raw = t.message.orEmpty()
+                val looksInternal = raw.isBlank() ||
+                    raw.contains("libtorrent", true) ||
+                    raw.contains("jni", true) ||
+                    raw.contains("java.", true) ||
+                    raw.contains("org.", true) ||
+                    raw.contains("Exception", false) ||
+                    raw.contains("Error", false)
+                val friendly = if (looksInternal) {
+                    "Could not play this source. Try switching sources."
+                } else raw
                 updateStreamStatus(requestId) {
                     it.copy(
                         isReady = false,
                         isBuffering = false,
-                        error = t.message?.takeIf { m -> m.isNotBlank() } ?: "Could not play this torrent."
+                        error = friendly
                     )
                 }
             } finally {
@@ -783,6 +847,7 @@ object TorrentStreamService {
         targetFile: File
     ) {
         val workDir = OfflineVault.stagingDirectory(context, entry.mediaId, entry.episodeNumber)
+        ensureLibTorrentLoaded(context)
         val session = SessionManager()
         session.start()
         try {

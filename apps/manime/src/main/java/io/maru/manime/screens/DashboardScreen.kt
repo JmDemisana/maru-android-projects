@@ -16,15 +16,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -55,7 +60,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isWidescreenWidth
+import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiPagerDragScroll
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -259,7 +267,18 @@ fun DashboardScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val posterWidth = if (LocalConfiguration.current.screenWidthDp < 360) 132.dp else 152.dp
+    val formFactor = rememberDeviceFormFactor()
+    val isTv = formFactor == NanamiDeviceFormFactor.TV
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isWidescreen = isWidescreenWidth(screenWidthDp)
+    val showShelfArrows = isWidescreen && !isTv
+    val posterWidth = when {
+        screenWidthDp < 360 -> 132.dp
+        screenWidthDp >= 1280 -> 186.dp
+        isWidescreen -> 170.dp
+        else -> 152.dp
+    }
+    val horizontalPad = if (isWidescreen) 24.dp else 16.dp
     val knownDubIds by KnownDubRegistry.dubbedIds.collectAsState()
 
     var selectedFilter by rememberSaveable { mutableStateOf(AnimeHomeFilter.ALL) }
@@ -443,8 +462,13 @@ fun DashboardScreen(
             .background(CrunchyBgBlack)
     ) {
         val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+        val mainListState = rememberLazyListState()
+        val filterScrollState = rememberScrollState()
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            state = mainListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .nanamiDragScroll(mainListState, Orientation.Vertical),
             contentPadding = PaddingValues(bottom = 36.dp + miniBottom),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
@@ -453,8 +477,9 @@ fun DashboardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .nanamiDragScroll(filterScrollState, Orientation.Horizontal)
+                        .horizontalScroll(filterScrollState)
+                        .padding(horizontal = horizontalPad, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -480,99 +505,164 @@ fun DashboardScreen(
             if (spotlightItems.isNotEmpty()) {
                 item(key = "hero_spotlight_${selectedFilter.name}") {
                     val pagerState = rememberPagerState(pageCount = { spotlightItems.size })
+                    val heroHeight = if (isWidescreen) 376.dp else 300.dp
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HorizontalPager(
-                            state = pagerState,
-                            key = { page -> spotlightItems[page].mediaId },
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(300.dp)
-                        ) { page ->
-                            val hero = spotlightItems[page]
-                            val heroIsDubbed = hero.hasEnglishDub || hero.mediaId in knownDubIds
-                            val cleanHeroDesc by produceState(initialValue = "", key1 = hero.description) {
-                                val raw = hero.description
-                                value = if (raw.isNullOrBlank()) ""
-                                else withContext(Dispatchers.Default) {
-                                    runCatching { Jsoup.parse(raw).text() }.getOrDefault(raw)
+                                .height(heroHeight)
+                        ) {
+                            HorizontalPager(
+                                state = pagerState,
+                                key = { page -> spotlightItems[page].mediaId },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nanamiPagerDragScroll(pagerState)
+                            ) { page ->
+                                val hero = spotlightItems[page]
+                                val heroIsDubbed = hero.hasEnglishDub || hero.mediaId in knownDubIds
+                                val cleanHeroDesc by produceState(initialValue = "", key1 = hero.description) {
+                                    val raw = hero.description
+                                    value = if (raw.isNullOrBlank()) ""
+                                    else withContext(Dispatchers.Default) {
+                                        runCatching { Jsoup.parse(raw).text() }.getOrDefault(raw)
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable { onAnimeClick(hero) }
+                                ) {
+                                    CrossfadeImage(
+                                        model = hero.bannerUrl ?: hero.coverUrl,
+                                        contentDescription = hero.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.matchParentSize()
+                                    )
+                                    if (isWidescreen) {
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        0.0f to Color(0xCC000000),
+                                                        0.46f to Color(0x55000000),
+                                                        1.0f to Color(0x14000000)
+                                                    )
+                                                )
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color(0x2E000000),
+                                                        Color(0x9E000000),
+                                                        CrunchyBgBlack
+                                                    )
+                                                )
+                                            )
+                                    )
+
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .then(if (isWidescreen) Modifier.widthIn(max = 680.dp) else Modifier.fillMaxWidth())
+                                            .padding(
+                                                start = if (isWidescreen) 28.dp else 16.dp,
+                                                end = if (isWidescreen) 28.dp else 16.dp,
+                                                top = 72.dp,
+                                                bottom = if (isWidescreen) 18.dp else 12.dp
+                                            ),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = hero.title,
+                                            fontSize = if (isWidescreen) 26.sp else 21.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            lineHeight = if (isWidescreen) 30.sp else 25.sp
+                                        )
+
+                                        Text(
+                                            text = buildString {
+                                                append(if (heroIsDubbed) "Dub | Sub" else "Subtitled")
+                                                if (hero.averageScore != null && hero.averageScore > 0) {
+                                                    append("  •  ★ ${hero.averageScore}%")
+                                                }
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (heroIsDubbed) CrunchyTeal else MaruTextMuted
+                                        )
+
+                                        if (cleanHeroDesc.isNotBlank()) {
+                                            Text(
+                                                text = cleanHeroDesc,
+                                                fontSize = if (isWidescreen) 13.sp else 12.5.sp,
+                                                color = Color(0xFFD0D3DC),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                lineHeight = 18.sp
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = { onAnimeClick(hero) },
+                                            modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 4.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = CrunchyOrange,
+                                                contentColor = Color.Black
+                                            ),
+                                            shape = RoundedCornerShape(4.dp),
+                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("WATCH NOW", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                                        }
+                                    }
                                 }
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable { onAnimeClick(hero) }
-                            ) {
-                                CrossfadeImage(
-                                    model = hero.bannerUrl ?: hero.coverUrl,
-                                    contentDescription = hero.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.matchParentSize()
-                                )
-                                Box(
+                            if (showShelfArrows && spotlightItems.size > 1) {
+                                Surface(
+                                    onClick = {
+                                        val target = (pagerState.currentPage - 1 + spotlightItems.size) % spotlightItems.size
+                                        scope.launch { pagerState.animateScrollToPage(target) }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xAA0C0D12),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                                     modifier = Modifier
-                                        .matchParentSize()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color(0x33000000),
-                                                    Color(0xAA000000),
-                                                    CrunchyBgBlack
-                                                )
-                                            )
-                                        )
-                                )
-
-                                Column(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(start = 16.dp, end = 16.dp, top = 72.dp, bottom = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 12.dp)
+                                        .width(36.dp)
+                                        .height(54.dp)
                                 ) {
-                                    Text(
-                                        text = hero.title,
-                                        fontSize = 21.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        lineHeight = 25.sp
-                                    )
-
-                                    Text(
-                                        text = buildString {
-                                            append(if (heroIsDubbed) "Dub | Sub" else "Subtitled")
-                                            if (hero.averageScore != null && hero.averageScore > 0) {
-                                                append("  •  ★ ${hero.averageScore}%")
-                                            }
-                                        },
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (heroIsDubbed) CrunchyTeal else MaruTextMuted
-                                    )
-
-                                    if (cleanHeroDesc.isNotBlank()) {
-                                        Text(
-                                            text = cleanHeroDesc,
-                                            fontSize = 12.5.sp,
-                                            color = Color(0xFFD0D3DC),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            lineHeight = 17.sp
-                                        )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous", tint = Color.White)
                                     }
-
-                                    Button(
-                                        onClick = { onAnimeClick(hero) },
-                                        modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 4.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = CrunchyOrange,
-                                            contentColor = Color.Black
-                                        ),
-                                        shape = RoundedCornerShape(4.dp),
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("WATCH NOW", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                                }
+                                Surface(
+                                    onClick = {
+                                        val target = (pagerState.currentPage + 1) % spotlightItems.size
+                                        scope.launch { pagerState.animateScrollToPage(target) }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xAA0C0D12),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 12.dp)
+                                        .width(36.dp)
+                                        .height(54.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next", tint = Color.White)
                                     }
                                 }
                             }
@@ -601,7 +691,9 @@ fun DashboardScreen(
                                             .padding(horizontal = 3.dp)
                                             .width(dotWidth)
                                             .height(6.dp)
+                                            .clip(CircleShape)
                                             .background(dotColor, CircleShape)
+                                            .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
                                     )
                                 }
                             }
@@ -613,24 +705,35 @@ fun DashboardScreen(
             // 1. Continue Watching Lane (Works for BOTH AniList & Local Guest Mode!)
             if (filteredWatchingList.isNotEmpty()) {
                 item(key = "lane_continue_watching") {
+                    val rowState = rememberLazyListState()
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = "Continue Watching",
                             fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier.padding(horizontal = horizontalPad)
                         )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ShelfArrowWrapper(
+                            rowState = rowState,
+                            itemCount = filteredWatchingList.size,
+                            showArrows = showShelfArrows
                         ) {
-                            items(filteredWatchingList, key = { "watch_${it.mediaId}" }) { anime ->
-                                WatchingCard(
-                                    media = anime,
-                                    onClick = { onAnimeClick(anime) },
-                                    modifier = Modifier.width(posterWidth)
-                                )
+                            LazyRow(
+                                state = rowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .nanamiDragScroll(rowState, Orientation.Horizontal),
+                                contentPadding = PaddingValues(horizontal = horizontalPad),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(filteredWatchingList, key = { "watch_${it.mediaId}" }) { anime ->
+                                    WatchingCard(
+                                        media = anime,
+                                        onClick = { onAnimeClick(anime) },
+                                        modifier = Modifier.width(posterWidth)
+                                    )
+                                }
                             }
                         }
                     }
@@ -644,6 +747,8 @@ fun DashboardScreen(
                         label = "Recommended For You",
                         items = recommendedForYou,
                         posterWidth = posterWidth,
+                        horizontalPad = horizontalPad,
+                        showArrows = showShelfArrows,
                         onAnimeClick = onAnimeClick,
                         onExploreAll = null
                     )
@@ -657,6 +762,8 @@ fun DashboardScreen(
                         label = "Trending Now",
                         items = trendingList,
                         posterWidth = posterWidth,
+                        horizontalPad = horizontalPad,
+                        showArrows = showShelfArrows,
                         onAnimeClick = onAnimeClick,
                         onExploreAll = {
                             activeCollectionKey = AnimeHomeShelf(
@@ -669,12 +776,34 @@ fun DashboardScreen(
                 }
             }
 
-            if (selectedFilter == AnimeHomeFilter.ALL && (loadFailed || (!isLoading && trendingList.isEmpty() && simulcastList.isEmpty() && visibleCuratedShelves.isEmpty()))) {
+            if (selectedFilter == AnimeHomeFilter.ALL && (isLoading || isLoadingShelves) && homePool.isEmpty() && !loadFailed) {
+                item(key = "home_initial_loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 84.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(color = CrunchyOrange)
+                            Text(
+                                text = "Loading featured anime…",
+                                color = MaruTextMuted,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            } else if (selectedFilter == AnimeHomeFilter.ALL && (loadFailed || (!isLoading && !isLoadingShelves && trendingList.isEmpty() && simulcastList.isEmpty() && visibleCuratedShelves.isEmpty()))) {
                 item(key = "home_status") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                            .padding(horizontal = 16.dp, vertical = 28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val message = if (loadFailed) "Couldn't load Home right now." else "No anime to show yet."
@@ -693,11 +822,12 @@ fun DashboardScreen(
             // 3. Airing Simulcasts Lane (All tab)
             if (selectedFilter == AnimeHomeFilter.ALL && simulcastList.isNotEmpty()) {
                 item(key = "lane_simulcasts") {
+                    val rowState = rememberLazyListState()
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
+                                .padding(horizontal = horizontalPad),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -726,23 +856,33 @@ fun DashboardScreen(
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(16.dp))
                             }
                         }
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ShelfArrowWrapper(
+                            rowState = rowState,
+                            itemCount = simulcastList.size,
+                            showArrows = showShelfArrows
                         ) {
-                            items(simulcastList, key = { "sim_${it.mediaId}" }) { anime ->
-                                val aired = anime.latestAiredEpisode
-                                val isDub = anime.hasEnglishDub || anime.mediaId in knownDubIds
-                                val sub = buildString {
-                                    append(if (isDub) "Dub | Sub" else "Subtitled")
-                                    if (aired != null && aired > 0) append(" • $aired Out")
+                            LazyRow(
+                                state = rowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .nanamiDragScroll(rowState, Orientation.Horizontal),
+                                contentPadding = PaddingValues(horizontal = horizontalPad),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(simulcastList, key = { "sim_${it.mediaId}" }) { anime ->
+                                    val aired = anime.latestAiredEpisode
+                                    val isDub = anime.hasEnglishDub || anime.mediaId in knownDubIds
+                                    val sub = buildString {
+                                        append(if (isDub) "Dub | Sub" else "Subtitled")
+                                        if (aired != null && aired > 0) append(" • $aired Out")
+                                    }
+                                    PosterCard(
+                                        media = anime,
+                                        subtitleOverride = sub,
+                                        onClick = { onAnimeClick(anime) },
+                                        modifier = Modifier.width(posterWidth)
+                                    )
                                 }
-                                PosterCard(
-                                    media = anime,
-                                    subtitleOverride = sub,
-                                    onClick = { onAnimeClick(anime) },
-                                    modifier = Modifier.width(posterWidth)
-                                )
                             }
                         }
                     }
@@ -756,6 +896,8 @@ fun DashboardScreen(
                         label = "Popular Dubs & Dual Audio",
                         items = dubbedFavorites,
                         posterWidth = posterWidth,
+                        horizontalPad = horizontalPad,
+                        showArrows = showShelfArrows,
                         onAnimeClick = onAnimeClick,
                         onExploreAll = null
                     )
@@ -768,6 +910,8 @@ fun DashboardScreen(
                     label = shelf.label,
                     items = titles,
                     posterWidth = posterWidth,
+                    horizontalPad = horizontalPad,
+                    showArrows = showShelfArrows,
                     onAnimeClick = onAnimeClick,
                     onExploreAll = { activeCollectionKey = shelf.encode() }
                 )
@@ -845,18 +989,76 @@ private fun AnimeHomeChip(
 }
 
 @Composable
+private fun ShelfArrowWrapper(
+    rowState: LazyListState,
+    itemCount: Int,
+    showArrows: Boolean,
+    content: @Composable () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    Box(modifier = Modifier.fillMaxWidth()) {
+        content()
+        if (showArrows && itemCount > 1) {
+            if (rowState.canScrollBackward) {
+                Surface(
+                    onClick = {
+                        val target = (rowState.firstVisibleItemIndex - 4).coerceAtLeast(0)
+                        scope.launch { rowState.animateScrollToItem(target) }
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xCC0C0D12),
+                    border = BorderStroke(1.dp, CrunchyBorder),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 6.dp)
+                        .width(34.dp)
+                        .height(54.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Scroll Left", tint = Color.White)
+                    }
+                }
+            }
+            if (rowState.canScrollForward) {
+                Surface(
+                    onClick = {
+                        val target = (rowState.firstVisibleItemIndex + 4).coerceAtMost((itemCount - 1).coerceAtLeast(0))
+                        scope.launch { rowState.animateScrollToItem(target) }
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xCC0C0D12),
+                    border = BorderStroke(1.dp, CrunchyBorder),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp)
+                        .width(34.dp)
+                        .height(54.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Scroll Right", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AnimeHomeShelfRow(
     label: String,
     items: List<AnimeMedia>,
     posterWidth: Dp,
+    horizontalPad: Dp = 16.dp,
+    showArrows: Boolean = false,
     onAnimeClick: (AnimeMedia) -> Unit,
     onExploreAll: (() -> Unit)?
 ) {
+    val rowState = rememberLazyListState()
     Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = horizontalPad),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -885,16 +1087,26 @@ private fun AnimeHomeShelfRow(
                 }
             }
         }
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ShelfArrowWrapper(
+            rowState = rowState,
+            itemCount = items.size,
+            showArrows = showArrows
         ) {
-            items(items, key = { "${label}_${it.mediaId}" }) { anime ->
-                PosterCard(
-                    media = anime,
-                    onClick = { onAnimeClick(anime) },
-                    modifier = Modifier.width(posterWidth)
-                )
+            LazyRow(
+                state = rowState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nanamiDragScroll(rowState, Orientation.Horizontal),
+                contentPadding = PaddingValues(horizontal = horizontalPad),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(items, key = { "${label}_${it.mediaId}" }) { anime ->
+                    PosterCard(
+                        media = anime,
+                        onClick = { onAnimeClick(anime) },
+                        modifier = Modifier.width(posterWidth)
+                    )
+                }
             }
         }
     }
@@ -915,7 +1127,12 @@ private fun AnimeHomeCollectionScreen(
     var error by remember(shelf, hideNsfwContent) { mutableStateOf(false) }
 
     val formFactor = rememberDeviceFormFactor()
-    val gridMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 124.dp else 156.dp
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val gridMinSize = when {
+        formFactor == NanamiDeviceFormFactor.PHONE -> 124.dp
+        screenWidthDp >= 1280 -> 176.dp
+        else -> 156.dp
+    }
 
     LaunchedEffect(shelf, hideNsfwContent, requestTick) {
         if (!hasNextPage && titles.isNotEmpty()) return@LaunchedEffect
@@ -991,9 +1208,13 @@ private fun AnimeHomeCollectionScreen(
             }
             else -> {
                 val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+                val colGridState = rememberLazyGridState()
                 LazyVerticalGrid(
+                    state = colGridState,
                     columns = GridCells.Adaptive(gridMinSize),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nanamiDragScroll(colGridState, Orientation.Vertical),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp + miniBottom),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)

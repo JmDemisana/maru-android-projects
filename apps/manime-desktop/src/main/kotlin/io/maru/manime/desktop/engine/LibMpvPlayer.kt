@@ -277,8 +277,9 @@ class LibMpvPlayer {
     }
 
     fun setRenderTargetSize(widthPx: Int, heightPx: Int) {
-        val w = widthPx.coerceIn(320, 1920)
-        val h = heightPx.coerceIn(180, 1080)
+        // Keep SW render target crisp while protecting iGPU/low-power CPUs (max 1600x900)
+        val w = widthPx.coerceIn(320, 1600)
+        val h = heightPx.coerceIn(180, 900)
         val prevW = targetWidth.getAndSet(w)
         val prevH = targetHeight.getAndSet(h)
         if ((prevW != w || prevH != h) && renderSignal.availablePermits() == 0) {
@@ -528,7 +529,8 @@ class LibMpvPlayer {
             val formatMem = Memory(5).apply { setString(0, "bgr0") }
             val strideMem = Memory(Native.SIZE_T_SIZE.toLong())
             var byteBuffers = arrayOf(ByteArray(0), ByteArray(0))
-            var skiaBitmaps = arrayOf(Bitmap(), Bitmap())
+            var skiaBitmaps: Array<Bitmap>? = null
+            var imageInfo: ImageInfo? = null
             var bufferIndex = 0
 
             @Suppress("UNCHECKED_CAST")
@@ -552,7 +554,7 @@ class LibMpvPlayer {
 
                     val desiredW = targetWidth.get()
                     val desiredH = targetHeight.get()
-                    if (desiredW != curW || desiredH != curH || nativeBuf == null) {
+                    if (desiredW != curW || desiredH != curH || nativeBuf == null || skiaBitmaps == null) {
                         curW = desiredW
                         curH = desiredH
                         val stride = curW * 4
@@ -566,6 +568,7 @@ class LibMpvPlayer {
                         else strideMem.setInt(0, stride)
                         byteBuffers = arrayOf(ByteArray(byteCount), ByteArray(byteCount))
                         val info = ImageInfo(curW, curH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+                        imageInfo = info
                         skiaBitmaps = arrayOf(
                             Bitmap().apply { allocPixels(info) },
                             Bitmap().apply { allocPixels(info) }
@@ -582,8 +585,8 @@ class LibMpvPlayer {
                         val bytes = byteBuffers[slot]
                         nativeBuf!!.read(0, bytes, 0, bytes.size)
                         val stride = curW * 4
-                        val info = ImageInfo(curW, curH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-                        val bmp = skiaBitmaps[slot]
+                        val info = imageInfo ?: ImageInfo(curW, curH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+                        val bmp = skiaBitmaps!![slot]
                         bmp.installPixels(info, bytes, stride)
                         _frame.value = RenderedVideoFrame(
                             image = bmp.asComposeImageBitmap(),

@@ -5,12 +5,15 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,10 +47,13 @@ import io.maru.manime.desktop.DesktopPlaybackController
 import io.maru.manime.desktop.WatchSessionState
 import io.maru.manime.desktop.engine.MpvPlaybackState
 import io.maru.manime.desktop.engine.RenderedVideoFrame
-import io.maru.manime.player.QualityPickerSheet
+import io.maru.manime.extensions.playbackIdentity
+import io.maru.manime.extensions.sourceFamilyLabel
 import io.maru.manime.player.SnippetClipOverlay
 import io.maru.manime.player.normalizeSnippetRange
 import io.maru.manime.torrent.OfflineEpisodeEntry
+import io.maru.manime.tv.nanamiDragScroll
+import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -99,7 +105,7 @@ fun MpvVideoSurface(
 
 /**
  * Widescreen Theater Watch View pairing our zero-HWND libmpv Skia surface with Android's
- * real SnippetClipOverlay, QualityPickerSheet, CrunchyAdvisoryRow, and OLED theme.
+ * real SnippetClipOverlay, CrunchyAdvisoryRow, minimal Video Sources list, and OLED theme.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -132,7 +138,6 @@ fun TheaterWatchView(
     var fullscreenControlsVisible by remember { mutableStateOf(true) }
     var lastFullscreenPointerAt by remember { mutableStateOf(System.currentTimeMillis()) }
     var showRemainingTime by remember { mutableStateOf(false) }
-    var showSourcePickerDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(session.isVideoFullscreen, lastFullscreenPointerAt, mpvState.paused, session.settingsSheetOpen) {
         if (!session.isVideoFullscreen) {
@@ -279,9 +284,9 @@ fun TheaterWatchView(
                                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
                                         ) { Text("Retry", fontWeight = FontWeight.ExtraBold) }
                                         OutlinedButton(
-                                            onClick = { showSourcePickerDialog = true },
+                                            onClick = { controller.openSettingsSheet("SOURCES") },
                                             border = BorderStroke(1.dp, CrunchyBorder)
-                                        ) { Text("Choose Source", color = Color.White, fontWeight = FontWeight.Bold) }
+                                        ) { Text("Switch Source", color = Color.White, fontWeight = FontWeight.Bold) }
                                     }
                                 } else {
                                     CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 3.dp, modifier = Modifier.size(38.dp))
@@ -363,7 +368,7 @@ fun TheaterWatchView(
                                 hasNextEp = hasNextEp,
                                 showRemainingTime = showRemainingTime,
                                 onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
-                                onOpenSourcePicker = { showSourcePickerDialog = true },
+                                onOpenSourcePicker = { controller.openSettingsSheet("SOURCES") },
                                 isFullscreenOverlay = true
                             )
                         }
@@ -416,7 +421,7 @@ fun TheaterWatchView(
                             hasNextEp = hasNextEp,
                             showRemainingTime = showRemainingTime,
                             onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
-                            onOpenSourcePicker = { showSourcePickerDialog = true },
+                            onOpenSourcePicker = { controller.openSettingsSheet("SOURCES") },
                             isFullscreenOverlay = false
                         )
                     }
@@ -450,21 +455,6 @@ fun TheaterWatchView(
             )
         }
     }
-
-    // Real Android QualityPickerSheet when user picks "Choose Source"
-    if (showSourcePickerDialog) {
-        QualityPickerSheet(
-            streams = session.streams,
-            animeTitle = media.title,
-            isSearching = session.resolvingStreams,
-            onSearchCloudstream = {},
-            onSelectStream = { stream ->
-                showSourcePickerDialog = false
-                controller.selectStream(stream, rememberSeries = false)
-            },
-            onDismiss = { showSourcePickerDialog = false }
-        )
-    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -488,6 +478,7 @@ private fun PlayerControlDeck(
     val buffered = mpvState.bufferedSec.coerceIn(position, duration.coerceAtLeast(position))
 
     var hoverFraction by remember { mutableStateOf<Float?>(null) }
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
     var barWidthPx by remember { mutableStateOf(1f) }
 
     val deckBg = if (isFullscreenOverlay) {
@@ -514,7 +505,7 @@ private fun PlayerControlDeck(
             )
         }
 
-        // INTERACTIVE SEEKBAR WITH BUFFERED FILL, ANISKIP GOLD SEGMENTS & HOVER TIME BUBBLE
+        // INTERACTIVE SEEKBAR WITH BUFFERED FILL, ANISKIP GOLD SEGMENTS, DRAG SCRUBBING & HOVER TIME BUBBLE
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -532,16 +523,43 @@ private fun PlayerControlDeck(
                             controller.mpv.seekAbsolute(duration * frac)
                         }
                     }
+                }
+                .pointerInput(duration) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (duration > 0.0) {
+                                dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            if (duration > 0.0) {
+                                change.consume()
+                                val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                dragFraction = frac
+                                hoverFraction = frac
+                            }
+                        },
+                        onDragEnd = {
+                            val target = dragFraction
+                            dragFraction = null
+                            if (target != null && duration > 0.0) {
+                                controller.mpv.seekAbsolute(duration * target)
+                            }
+                        },
+                        onDragCancel = { dragFraction = null }
+                    )
                 },
             contentAlignment = Alignment.CenterStart
         ) {
-            val progFrac = if (duration > 0.0) (position / duration).toFloat().coerceIn(0f, 1f) else 0f
+            val baseProg = if (duration > 0.0) (position / duration).toFloat().coerceIn(0f, 1f) else 0f
+            val progFrac = dragFraction ?: baseProg
             val bufFrac = if (duration > 0.0) (buffered / duration).toFloat().coerceIn(progFrac, 1f) else 0f
+            val isScrubbingOrHovered = dragFraction != null || hoverFraction != null
 
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(5.dp)
+                    .height(if (isScrubbingOrHovered) 7.dp else 5.dp)
                     .clip(CircleShape)
             ) {
                 drawRect(color = Color.White.copy(alpha = 0.18f))
@@ -566,7 +584,18 @@ private fun PlayerControlDeck(
                 }
             }
 
-            val hf = hoverFraction
+            if (isScrubbingOrHovered && duration > 0.0) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(((barWidthPx * progFrac) - 7f).roundToInt().coerceIn(0, (barWidthPx - 14f).roundToInt().coerceAtLeast(0)), 0) }
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(CrunchyOrange)
+                        .border(1.5.dp, Color.White, CircleShape)
+                )
+            }
+
+            val hf = dragFraction ?: hoverFraction
             if (hf != null && duration > 0.0) {
                 Surface(
                     shape = RoundedCornerShape(4.dp),
@@ -806,6 +835,7 @@ private fun DeckIconButton(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
+            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
             .background(bg)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -864,8 +894,13 @@ private fun WatchEpisodeDrawer(
         }
         HorizontalDivider(color = CrunchyBorder)
 
+        val drawerListState = rememberLazyListState()
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = drawerListState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .nanamiDragScroll(drawerListState, Orientation.Vertical),
             contentPadding = PaddingValues(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -877,6 +912,7 @@ private fun WatchEpisodeDrawer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
                         .background(if (isCurrent) CrunchyOrange.copy(alpha = 0.14f) else Color.Transparent)
                         .border(1.dp, if (isCurrent) CrunchyOrange.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(8.dp))
                         .clickable { if (!isCurrent) controller.switchEpisode(ep.episodeNumber) }
@@ -946,9 +982,9 @@ private fun PlaybackSettingsSheet(
     mpvState: MpvPlaybackState,
     onClose: () -> Unit
 ) {
-    var sheetTab by remember { mutableStateOf("TRACKS") }
-    var rememberSeries by remember { mutableStateOf(false) }
+    val sheetTab = session.settingsSheetTab
     val scope = rememberCoroutineScope()
+    val uniqueStreams = remember(session.streams) { session.streams.distinctBy { it.playbackIdentity } }
 
     Column(
         modifier = Modifier
@@ -965,14 +1001,18 @@ private fun PlaybackSettingsSheet(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SheetTabPill("Audio & Subs", sheetTab == "TRACKS") { sheetTab = "TRACKS" }
-            SheetTabPill("Sources (${session.streams.size})", sheetTab == "SOURCES", teal = true) { sheetTab = "SOURCES" }
-            SheetTabPill("Speed & View", sheetTab == "STYLE") { sheetTab = "STYLE" }
+            SheetTabPill("Audio & Subs", sheetTab == "TRACKS") { controller.selectSettingsSheetTab("TRACKS") }
+            SheetTabPill("Sources (${uniqueStreams.size})", sheetTab == "SOURCES", teal = true) { controller.selectSettingsSheetTab("SOURCES") }
+            SheetTabPill("Speed & View", sheetTab == "STYLE") { controller.selectSettingsSheetTab("STYLE") }
         }
         HorizontalDivider(color = CrunchyBorder)
 
+        val sheetScroll = rememberScrollState()
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .weight(1f)
+                .nanamiDragScroll(sheetScroll, Orientation.Vertical)
+                .verticalScroll(sheetScroll),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             when (sheetTab) {
@@ -987,49 +1027,55 @@ private fun PlaybackSettingsSheet(
                     }
 
                     Spacer(Modifier.height(6.dp))
-                    Text("Subtitles (Embedded & Loaded)", color = CrunchyOrange, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
-                    SheetOptionRow("Off", mpvState.subTracks.none { it.selected }) { controller.mpv.selectSubtitleTrack(null) }
+                    Text("Subtitles", color = CrunchyOrange, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                    SheetOptionRow("Subtitles Off", mpvState.subTracks.none { it.selected }) { controller.mpv.selectSubtitleTrack(null) }
                     mpvState.subTracks.forEach { t ->
                         SheetOptionRow(t.displayLabel, t.selected) { controller.mpv.selectSubtitleTrack(t.id) }
                     }
 
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("External Subtitles", color = CrunchyTeal, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("Online Subtitles", color = CrunchyTeal, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
                         TextButton(
                             onClick = { controller.fetchExternalSubtitles(autoAttach = false) },
                             enabled = !session.loadingExternalSubs
                         ) {
-                            Text(if (session.loadingExternalSubs) "Searching..." else "Fetch Subtitles", color = CrunchyTeal, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(if (session.loadingExternalSubs) "Searching..." else "Search", color = CrunchyTeal, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     if (session.externalSubtitles.isEmpty()) {
-                        Text("Fetch OpenSubtitles v3+ & Hstream adult tracks for unsubbed streams.", color = MaruTextMuted, fontSize = 11.5.sp)
+                        Text("Search online subtitles if this episode has no embedded track.", color = MaruTextMuted, fontSize = 11.5.sp)
                     } else {
                         session.externalSubtitles.forEach { ext ->
-                            SheetOptionRow("${ext.langName} [${ext.format}]", false) { controller.attachExternalSubtitle(ext) }
+                            SheetOptionRow("${ext.langName} (${ext.format})", false) { controller.attachExternalSubtitle(ext) }
                         }
                     }
                 }
 
                 "SOURCES" -> {
-                    GlassFeatureRow(
-                        label = "Remember chosen source for series",
-                        checked = rememberSeries,
-                        onCheckedChange = { rememberSeries = it }
-                    )
-                    if (session.streams.isEmpty()) {
-                        Text("No alternate streams loaded.", color = MaruTextMuted, fontSize = 12.5.sp)
+                    Text("Video Sources", color = CrunchyOrange, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                    if (uniqueStreams.isEmpty()) {
+                        Text(
+                            if (session.resolvingStreams) "Looking for video sources..." else "No video sources available.",
+                            color = MaruTextMuted,
+                            fontSize = 12.5.sp
+                        )
                     } else {
-                        session.streams.forEach { st ->
-                            val selected = session.selectedStream?.url == st.url && session.selectedStream?.fileIdx == st.fileIdx
-                            val label = listOfNotNull(
-                                st.sourceName,
-                                st.seeders?.let { "$it peers" },
-                                if (!st.isTorrent) "Direct" else "Torrent"
-                            ).joinToString(" • ")
-                            SheetOptionRow(label, selected, subtitle = st.filename) {
-                                controller.selectStream(st, rememberSeries = rememberSeries)
+                        uniqueStreams.forEachIndexed { index, stream ->
+                            val isCurrent = stream.playbackIdentity == session.selectedStream?.playbackIdentity
+                            val seedCount = stream.seeders?.takeIf { stream.isTorrent }
+                            val sourceDetails = listOfNotNull(
+                                stream.sourceName,
+                                stream.sourceFamilyLabel(),
+                                seedCount?.let { "$it ${if (it == 1) "seed" else "seeds"}" }
+                            ).distinct().joinToString(" • ")
+                            SheetOptionRow(
+                                label = "Source ${index + 1} • ${stream.quality}",
+                                selected = isCurrent,
+                                subtitle = sourceDetails
+                            ) {
+                                controller.selectStream(stream, rememberSeries = true)
+                                onClose()
                             }
                         }
                     }
@@ -1071,7 +1117,9 @@ private fun SheetTabPill(label: String, selected: Boolean, teal: Boolean = false
         shape = RoundedCornerShape(6.dp),
         color = if (selected) accent else CrunchyCardBg,
         border = BorderStroke(1.dp, if (selected) accent else CrunchyBorder),
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier
+            .nanamiFocusHighlight(accent, cornerRadius = 6.dp)
+            .clickable(onClick = onClick)
     ) {
         Text(
             text = label,
@@ -1087,14 +1135,27 @@ private fun SheetTabPill(label: String, selected: Boolean, teal: Boolean = false
 private fun SheetOptionRow(label: String, selected: Boolean, subtitle: String? = null, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = if (selected) CrunchyOrange.copy(alpha = 0.16f) else CrunchyCardBg,
+        color = if (selected) CrunchyOrange.copy(alpha = 0.20f) else CrunchyCardBg,
         border = BorderStroke(1.dp, if (selected) CrunchyOrange else CrunchyBorder),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        modifier = Modifier
+            .fillMaxWidth()
+            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.015f)
+            .clickable(onClick = onClick)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, color = if (selected) CrunchyOrange else Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = MaruTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(label, color = if (selected) CrunchyOrange else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, color = MaruTextMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (selected) {
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = CrunchyOrange, modifier = Modifier.size(18.dp))
             }
         }
     }

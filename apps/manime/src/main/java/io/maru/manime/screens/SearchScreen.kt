@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -44,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isWidescreenWidth
+import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
@@ -92,7 +96,13 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val formFactor = rememberDeviceFormFactor()
-    val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 136.dp else 156.dp
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isWidescreen = isWidescreenWidth(screenWidthDp)
+    val posterMinSize = when {
+        formFactor == NanamiDeviceFormFactor.PHONE -> 136.dp
+        screenWidthDp >= 1280 -> 174.dp
+        else -> 156.dp
+    }
     val knownDubIds by KnownDubRegistry.dubbedIds.collectAsState()
 
     var query by rememberSaveable { mutableStateOf("") }
@@ -206,12 +216,14 @@ fun SearchScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val searchChipScroll = rememberScrollState()
+        val browseCatRowState = rememberLazyListState()
         Column(
             modifier = Modifier
-                .widthIn(max = 960.dp)
+                .widthIn(max = 1480.dp)
                 .fillMaxSize()
                 .imePadding()
-                .padding(horizontal = 14.dp)
+                .padding(horizontal = if (isWidescreen) 22.dp else 14.dp)
         ) {
             OutlinedTextField(
                 value = query,
@@ -250,6 +262,7 @@ fun SearchScreen(
                 }),
                 singleLine = true,
                 modifier = Modifier
+                    .widthIn(max = 840.dp)
                     .fillMaxWidth()
                     .padding(top = 8.dp)
             )
@@ -258,7 +271,8 @@ fun SearchScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .nanamiDragScroll(searchChipScroll, Orientation.Horizontal)
+                    .horizontalScroll(searchChipScroll)
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -304,13 +318,21 @@ fun SearchScreen(
                     LazyVerticalGrid(
                         state = browseGridState,
                         columns = GridCells.Adaptive(posterMinSize),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nanamiDragScroll(browseGridState, Orientation.Vertical),
                         contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp + miniBottom),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isWidescreen) 16.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isWidescreen) 20.dp else 16.dp)
                     ) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "browse_categories_bar") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                state = browseCatRowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .nanamiDragScroll(browseCatRowState, Orientation.Horizontal),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 items(browseCategories, key = { it }) { category ->
                                     CrunchyChip(
                                         label = category,
@@ -488,7 +510,10 @@ fun SearchScreen(
                         searchUsers && userResults.isEmpty() -> SearchMessage("No AniList users matched your search.")
                         searchUsers -> LazyColumn(
                             state = usersListState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .widthIn(max = 960.dp)
+                                .fillMaxSize()
+                                .nanamiDragScroll(usersListState, Orientation.Vertical),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp + LocalNanamiMiniplayerBottomPadding.current),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -507,10 +532,12 @@ fun SearchScreen(
                         else -> LazyVerticalGrid(
                             state = resultsGridState,
                             columns = GridCells.Adaptive(posterMinSize),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nanamiDragScroll(resultsGridState, Orientation.Vertical),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp + LocalNanamiMiniplayerBottomPadding.current),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isWidescreen) 16.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (isWidescreen) 20.dp else 16.dp)
                         ) {
                             items(filteredAnimeResults, key = { it.mediaId }) { media ->
                                 PosterCard(media = media, onClick = {

@@ -6,13 +6,16 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -37,6 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
+import io.maru.manime.tv.isDesktopDevice
+import io.maru.manime.tv.isWidescreenWidth
+import io.maru.manime.tv.nanamiDragScroll
+import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -167,6 +174,11 @@ fun UserProfileScreen(
         }
 
         val compact = LocalConfiguration.current.screenHeightDp < 430
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val isWidescreen = isWidescreenWidth(screenWidthDp)
+        val isDesktop = isDesktopDevice()
+        val watchlistGridState = rememberLazyGridState()
+        val peopleListState = rememberLazyListState()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -197,14 +209,16 @@ fun UserProfileScreen(
                         )
                 )
 
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .statusBarsPadding()
-                        .padding(8.dp)
-                        .background(Color(0x99000000), CircleShape)
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                if (!isDesktop) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(8.dp)
+                            .background(Color(0x99000000), CircleShape)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
                 }
 
                 Row(
@@ -310,31 +324,35 @@ fun UserProfileScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("Watchlist", "Following", "Followers").forEachIndexed { idx, title ->
-                    val isSelected = selectedTab == idx
-                    Surface(
-                        shape = MaruPillShape,
-                        color = if (isSelected) CrunchyOrange else CrunchyCardBg,
-                        border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .selectable(selected = isSelected, role = Role.Tab) { selectedTab = idx }
-                    ) {
-                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = title,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isSelected) Color.Black else Color.White
-                            )
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 960.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("Watchlist", "Following", "Followers").forEachIndexed { idx, title ->
+                        val isSelected = selectedTab == idx
+                        Surface(
+                            shape = MaruPillShape,
+                            color = if (isSelected) CrunchyOrange else CrunchyCardBg,
+                            border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                .selectable(selected = isSelected, role = Role.Tab) { selectedTab = idx }
+                        ) {
+                            Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = title,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isSelected) Color.Black else Color.White
+                                )
+                            }
                         }
                     }
                 }
@@ -395,10 +413,12 @@ fun UserProfileScreen(
                         }
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(140.dp),
+                            state = watchlistGridState,
+                            columns = GridCells.Adaptive(if (isWidescreen) 172.dp else 140.dp),
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 14.dp),
+                                .nanamiDragScroll(watchlistGridState, Orientation.Vertical)
+                                .padding(horizontal = if (isWidescreen) 22.dp else 14.dp),
                             contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp + LocalNanamiMiniplayerBottomPadding.current),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -438,11 +458,16 @@ fun UserProfileScreen(
                             )
                         }
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalNanamiMiniplayerBottomPadding.current),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                            LazyColumn(
+                                state = peopleListState,
+                                modifier = Modifier
+                                    .widthIn(max = 960.dp)
+                                    .fillMaxSize()
+                                    .nanamiDragScroll(peopleListState, Orientation.Vertical),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalNanamiMiniplayerBottomPadding.current),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                             items(people, key = { it.id }) { userItem ->
                                 UserCardRow(
                                     user = userItem,
@@ -462,6 +487,7 @@ fun UserProfileScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }

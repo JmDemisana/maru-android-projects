@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -24,6 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
@@ -34,6 +38,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
+import io.maru.manime.tv.nanamiFocusHighlight
 
 enum class MainTab(
     val label: String,
@@ -168,6 +173,9 @@ private fun RailTabItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 12.dp)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -269,14 +277,36 @@ fun DesktopPhoneDockControls(
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
             Spacer(Modifier.height(4.dp))
 
-            PhoneDockIconButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back (Esc)",
-                hoverBg = Color.White.copy(alpha = 0.12f),
-                hoverTint = Color.White,
-                modifier = Modifier.width(52.dp).height(40.dp).clip(RoundedCornerShape(20.dp)),
-                onClick = onBack
-            )
+            // Authentic Android Hollow Left-Pointing Back Triangle (◁) matching Tauri Phone Dock!
+            val backInteraction = remember { MutableInteractionSource() }
+            val backHovered by backInteraction.collectIsHoveredAsState()
+            Box(
+                modifier = Modifier
+                    .width(52.dp)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                    .background(if (backHovered) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                    .clickable(interactionSource = backInteraction, indication = null, onClick = onBack),
+                contentAlignment = Alignment.Center
+            ) {
+                val triTint = if (backHovered) Color.White else Color(0xFFD5D8E4)
+                Canvas(modifier = Modifier.size(16.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val path = Path().apply {
+                        moveTo(w * 0.80f, h * 0.12f)
+                        lineTo(w * 0.14f, h * 0.50f)
+                        lineTo(w * 0.80f, h * 0.88f)
+                        close()
+                    }
+                    drawPath(
+                        path = path,
+                        color = triTint,
+                        style = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
 
             if (canEnterPip) {
                 PhoneDockIconButton(
@@ -314,6 +344,7 @@ private fun PhoneDockIconButton(
     val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = modifier
+            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
             .background(if (hovered) hoverBg else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center

@@ -6,14 +6,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val mobileAnimeVersionFallback = runCatching {
+    val text = rootProject.file("apps/manime/build.gradle.kts").readText()
+    Regex("""versionName\s*=\s*.*?"([0-9]+\.[0-9]+\.[0-9]+)"""").find(text)?.groupValues?.get(1)
+}.getOrNull() ?: "2.2.3"
+
 val appVersionName = providers.environmentVariable("NANAMI_ANIME_DESKTOP_VERSION")
-    .orElse("2.3.0")
+    .orElse(mobileAnimeVersionFallback)
     .get()
 
 val appVersionCode = providers.environmentVariable("NANAMI_ANIME_DESKTOP_VERSION_CODE")
-    .orElse("2300")
+    .orElse("2230")
     .get()
-    .toLongOrNull() ?: 2300L
+    .toLongOrNull() ?: 2230L
 
 val desktopPackageVersion = appVersionName
     .substringBefore('-')
@@ -21,8 +26,8 @@ val desktopPackageVersion = appVersionName
     .take(3)
     .let { parts ->
         val major = parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(1) ?: 2
-        val minor = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 3
-        val patch = parts.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val minor = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 2
+        val patch = parts.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: 3
         "$major.$minor.$patch"
     }
 
@@ -61,7 +66,6 @@ val syncSharedAnimeCore by tasks.registering(Sync::class) {
             "io/maru/manime/screens/UserProfileScreen.kt",
             "io/maru/manime/player/AnimeWatchInfoSheet.kt",
             "io/maru/manime/player/PlayerChrome.kt",
-            "io/maru/manime/player/QualityPickerSheet.kt",
             "io/maru/manime/player/SnippetClipOverlay.kt"
         )
     }
@@ -117,9 +121,20 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
 
-    // Coil 3 (backing the Android Coil 2 compat layer seamlessly)
-    implementation("io.coil-kt.coil3:coil-compose:3.3.0")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
+    // Coil 3 (backing the Android Coil 2 compat layer seamlessly).
+    // Exclude duplicate AndroidX Compose/Lifecycle/SavedState artifacts so JetBrains Compose Desktop
+    // owns a single coherent runtime classpath (prevents split 1.9.3 vs 1.9.4 crashes!).
+    implementation("io.coil-kt.coil3:coil-compose:3.3.0") {
+        exclude(group = "androidx.compose.runtime")
+        exclude(group = "androidx.compose.foundation")
+        exclude(group = "androidx.compose.ui")
+        exclude(group = "androidx.lifecycle")
+        exclude(group = "androidx.savedstate")
+    }
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0") {
+        exclude(group = "androidx.compose.runtime")
+        exclude(group = "androidx.lifecycle")
+    }
 
     // Shared JVM networking, parsing, and QR code libs matching Android
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

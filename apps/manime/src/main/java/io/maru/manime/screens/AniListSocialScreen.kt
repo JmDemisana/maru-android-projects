@@ -22,12 +22,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.maru.manime.*
+import io.maru.manime.tv.nanamiDragScroll
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1454,12 +1457,20 @@ fun AniListSocialScreen(
         else feed.filter { it.type == "TEXT" || it.rawMedia?.isVisibleWithNsfwHidden == true }
     }
 
-    Column(
+    val socialListState = rememberLazyListState()
+    val socialFilterScroll = rememberScrollState()
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(CrunchyBgBlack)
-            .then(if (isTabMode) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+            .then(if (isTabMode) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)),
+        contentAlignment = Alignment.TopCenter
     ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 780.dp)
+                .fillMaxSize()
+        ) {
         // Top Header (compact action strip in tab mode; full header with back button when pushed)
         if (!isTabMode) {
             Row(
@@ -1592,7 +1603,8 @@ fun AniListSocialScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .nanamiDragScroll(socialFilterScroll, Orientation.Horizontal)
+                .horizontalScroll(socialFilterScroll)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1653,7 +1665,10 @@ fun AniListSocialScreen(
 
         val miniBottom = LocalNanamiMiniplayerBottomPadding.current
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            state = socialListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .nanamiDragScroll(socialListState, Orientation.Vertical),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + miniBottom),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1884,6 +1899,7 @@ fun AniListSocialScreen(
                     }
                 }
             }
+        }
         }
     }
 

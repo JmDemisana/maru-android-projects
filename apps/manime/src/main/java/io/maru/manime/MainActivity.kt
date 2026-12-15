@@ -238,6 +238,11 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (ActiveMediaKeyBridge.dispatch(event)) return true
+        // Support Bluetooth/USB Gamepad B button as smooth Back navigation on Android Tablets & TV
+        if (event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+            onBackPressedDispatcher.onBackPressed()
+            return true
+        }
         return super.dispatchKeyEvent(event)
     }
 

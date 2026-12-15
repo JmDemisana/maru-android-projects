@@ -25,12 +25,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -76,6 +78,9 @@ import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isDesktopDevice
+import io.maru.manime.tv.isWidescreenWidth
+import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
@@ -86,7 +91,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AnimeDetailScreen(
     media: AnimeMedia,
@@ -862,6 +867,54 @@ fun AnimeDetailScreen(
     }
 
     val compact = LocalConfiguration.current.screenHeightDp < 430
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isWidescreen = isWidescreenWidth(screenWidthDp)
+    val isDesktop = isDesktopDevice()
+
+    val seasonRelations = remember(similarAnime) {
+        similarAnime.filter {
+            it.relationType == "PREQUEL" || it.relationType == "SEQUEL" || it.relationType == "SIDE_STORY"
+        }
+    }
+    val standaloneEp = remember(currentMedia, completeEpisodes, isSingleStandalone) {
+        if (!isSingleStandalone) null
+        else completeEpisodes.firstOrNull() ?: if (!currentMedia.status.equals("NOT_YET_RELEASED", true)) {
+            CrunchyEpisodeMeta(
+                episodeNumber = 1,
+                title = currentMedia.title,
+                overview = cleanDescription,
+                thumbnail = currentMedia.bannerUrl ?: currentMedia.coverUrl
+            )
+        } else null
+    }
+    val nextEpNum = (currentMedia.progress + 1).coerceAtMost(completeEpisodes.size.coerceAtLeast(1))
+    val targetEpMeta = if (isSingleStandalone) {
+        standaloneEp
+    } else {
+        completeEpisodes.firstOrNull { it.episodeNumber == nextEpNum } ?: completeEpisodes.firstOrNull()
+    }
+    val standaloneOfflineEntry = if (isSingleStandalone) {
+        offlineVaultList.firstOrNull { it.mediaId == currentMedia.mediaId && it.episodeNumber == 1 }
+    } else null
+    val standalonePending = pendingOfflineActions.containsKey(currentMedia.mediaId to 1)
+
+    val subCountdownLabel = remember(currentMedia.nextEpisode, currentMedia.nextEpisodeAt, countdownNowSec) {
+        val nextAt = currentMedia.nextEpisodeAt ?: return@remember null
+        val formatted = formatReleaseCountdown(nextAt, countdownNowSec) ?: return@remember null
+        val ep = currentMedia.nextEpisode
+        if (ep != null) "Sub Ep $ep • $formatted" else "Next Ep • $formatted"
+    }
+    val dubCountdownLabel = remember(dubSchedule, countdownNowSec) {
+        dubSchedule?.upcomingDubCountdownLabel(countdownNowSec)
+    }
+    val isDubDelayed = remember(dubSchedule, countdownNowSec) {
+        dubSchedule?.activeDelayUntilSec(countdownNowSec) != null
+    }
+
+    val wideTabs = if (isSingleStandalone) listOf("More Like This", "Cast") else listOf("Episodes", "Cast", "More Like This")
+    var selectedWideTab by rememberSaveable(currentMedia.mediaId, isSingleStandalone) { mutableIntStateOf(0) }
+    val safeWideTab = selectedWideTab.coerceIn(0, wideTabs.lastIndex)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -869,10 +922,1101 @@ fun AnimeDetailScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
     ) {
         val miniBottom = LocalNanamiMiniplayerBottomPadding.current
-        // Keep LazyColumn mounted underneath overlays so scroll position never resets!
+
+        if (isWidescreen) {
+            val leftColScroll = rememberScrollState()
+            val rightEpListState = rememberLazyListState()
+            val rightSimilarGridState = rememberLazyGridState()
+            val leftColWidth = if (screenWidthDp >= 1240) 392.dp else 340.dp
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Widescreen Compact Hero Header (Desktop, Tablet & Android TV)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(234.dp)
+                ) {
+                    CrossfadeImage(
+                        model = currentMedia.bannerUrl ?: currentMedia.coverUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.0f to Color(0xC0000000),
+                                    0.52f to Color(0x44000000),
+                                    1.0f to Color(0x22000000)
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0x55000000), Color(0xB8000000), CrunchyBgBlack)
+                                )
+                            )
+                    )
+
+                    if (!isDesktop) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .statusBarsPadding()
+                                .padding(10.dp)
+                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                                .background(Color(0x99000000), CircleShape)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(start = 26.dp, end = 26.dp, top = 40.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        CrossfadeImage(
+                            model = currentMedia.coverUrl,
+                            contentDescription = currentMedia.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(108.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(5.dp))
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = currentMedia.title,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 24.sp,
+                                color = Color.White,
+                                lineHeight = 28.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            val metaPieces = buildList {
+                                if (currentMedia.averageScore != null && currentMedia.averageScore!! > 0) add("★ ${currentMedia.averageScore}%")
+                                if (!isSingleStandalone) {
+                                    if (isReleasing && latestAiredEp != null) add("$latestAiredEp Released")
+                                    else if (currentMedia.episodes != null) add("${currentMedia.episodes} Eps")
+                                }
+                                if (!currentMedia.format.isNullOrBlank()) add(currentMedia.format!!)
+                                val yr = currentMedia.seasonYear ?: currentMedia.startDateYear
+                                if (yr != null && yr > 0) add(yr.toString())
+                            }
+                            if (metaPieces.isNotEmpty()) {
+                                Text(
+                                    text = metaPieces.joinToString("  •  "),
+                                    fontSize = 13.sp,
+                                    color = Color(0xFFD0D3DC),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            if (currentMedia.listStatus != null) {
+                                val scoreStr = currentMedia.score?.let { formatScoreDisplay(it, userScoreFormat) }
+                                Text(
+                                    text = buildString {
+                                        append(formatListStatusName(currentMedia.listStatus!!))
+                                        if (!isSingleStandalone || currentMedia.progress > 0) {
+                                            append(" • Ep ${currentMedia.progress}")
+                                        }
+                                        if (scoreStr != null) append(" • $scoreStr")
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CrunchyTeal
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2-Column Widescreen Split: Left Pinned Actions & Overview, Right Scrollable Episodes / Cast / Related
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(26.dp)
+                ) {
+                    // LEFT PINNED COLUMN (Comfortable 340-392dp width, independently scrollable)
+                    Column(
+                        modifier = Modifier
+                            .width(leftColWidth)
+                            .fillMaxHeight()
+                            .nanamiDragScroll(leftColScroll, Orientation.Vertical)
+                            .verticalScroll(leftColScroll)
+                            .padding(top = 8.dp, bottom = 44.dp + miniBottom),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Primary Play + Standalone Download/Cast + My List Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { targetEpMeta?.let(::launchEpisode) },
+                                enabled = targetEpMeta != null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .nanamiFocusHighlight(Color.White, cornerRadius = 4.dp),
+                                shape = RoundedCornerShape(4.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CrunchyOrange,
+                                    contentColor = Color.Black
+                                )
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                val btnText = when {
+                                    isSingleStandalone && targetEpMeta == null -> "Not Released Yet"
+                                    isSingleStandalone && (currentMedia.isMusicOrConcert || currentMedia.format.equals("MUSIC", true)) ->
+                                        if (currentMedia.progress > 0) "Watch Again" else "Play Music Video"
+                                    isSingleStandalone && currentMedia.format.equals("MOVIE", true) ->
+                                        if (currentMedia.progress > 0) "Watch Movie Again" else "Play Movie"
+                                    isSingleStandalone -> "Play Special"
+                                    targetEpMeta == null && isEpisodeInfoLoading -> "Loading episodes…"
+                                    targetEpMeta == null -> "No episodes released yet"
+                                    currentMedia.progress > 0 -> "Continue · E${targetEpMeta.episodeNumber}"
+                                    else -> "Start Watching E${targetEpMeta.episodeNumber}"
+                                }
+                                Text(text = btnText, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+
+                            if (!isTv && isSingleStandalone && standaloneEp != null) {
+                                if (!isDesktop && standaloneOfflineEntry?.isCompleted == true && onCastOffline != null) {
+                                    val isStandaloneCasting = activeCastKey == "anime:${standaloneOfflineEntry.mediaId}:e${standaloneOfflineEntry.episodeNumber}"
+                                    Surface(
+                                        onClick = { onCastOffline(standaloneOfflineEntry) },
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = if (isStandaloneCasting) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
+                                        border = BorderStroke(1.dp, if (isStandaloneCasting) CrunchyOrange else CrunchyBorder),
+                                        modifier = Modifier.size(48.dp).nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (isStandaloneCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                                contentDescription = "Cast to TV",
+                                                tint = if (isStandaloneCasting) CrunchyOrange else Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        if (!standalonePending) {
+                                            onOfflineAction(standaloneEp, currentMedia.title, standaloneOfflineEntry, if (hasAnyDub) selectedAudioMode else "SUB")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (standaloneOfflineEntry?.isCompleted == true) CrunchyTeal.copy(alpha = 0.16f) else CrunchyCardBg,
+                                    border = BorderStroke(1.dp, if (standaloneOfflineEntry?.isCompleted == true) CrunchyTeal else CrunchyBorder),
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        when {
+                                            standalonePending -> CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                                            standaloneOfflineEntry?.isCompleted == true -> Icon(Icons.Default.DownloadDone, contentDescription = "Downloaded", tint = CrunchyTeal)
+                                            standaloneOfflineEntry?.state == OfflineDownloadState.FAILED -> Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = CrunchyOrange)
+                                            standaloneOfflineEntry?.state?.isWaitingOrPaused == true -> Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = Color(0xFFFFD166))
+                                            standaloneOfflineEntry != null -> Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = CrunchyOrange)
+                                            else -> Icon(Icons.Default.Download, contentDescription = "Download offline", tint = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                onClick = { showEditPage = true },
+                                enabled = canEditList,
+                                shape = RoundedCornerShape(4.dp),
+                                color = if (currentMedia.listStatus != null) CrunchyOrange.copy(alpha = 0.16f) else CrunchyCardBg,
+                                border = BorderStroke(1.dp, if (currentMedia.listStatus != null) CrunchyOrange else CrunchyBorder),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (currentMedia.listStatus != null) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                        contentDescription = "My List",
+                                        tint = CrunchyOrange,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = currentMedia.listStatus?.let { formatListStatusName(it) } ?: "My List",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        // Series Batch Download Bar
+                        if (!isTv && !isSingleStandalone && completeEpisodes.isNotEmpty()) {
+                            val allUnwatched = completeEpisodes.filter { it.episodeNumber > currentMedia.progress }
+                            val targetPool = if (allUnwatched.isNotEmpty()) allUnwatched else completeEpisodes
+                            val isSeasonFallback = allUnwatched.isEmpty()
+                            val downloadableTargets = targetPool.filter { ep ->
+                                val existing = offlineVaultList.firstOrNull { it.mediaId == currentMedia.mediaId && it.episodeNumber == ep.episodeNumber }
+                                val pending = pendingOfflineActions.containsKey(currentMedia.mediaId to ep.episodeNumber)
+                                !pending && (existing == null || existing.state == OfflineDownloadState.FAILED)
+                            }
+                            val activeTargetDownloads = targetPool.count { ep ->
+                                val existing = offlineVaultList.firstOrNull { it.mediaId == currentMedia.mediaId && it.episodeNumber == ep.episodeNumber }
+                                pendingOfflineActions.containsKey(currentMedia.mediaId to ep.episodeNumber) ||
+                                    (existing != null && !existing.isCompleted && existing.state != OfflineDownloadState.FAILED)
+                            }
+                            val allDone = downloadableTargets.isEmpty() && activeTargetDownloads == 0
+                            Surface(
+                                onClick = { if (!isBatchQueueingUnwatched) showSeriesDownloadDialog = true },
+                                enabled = !isBatchQueueingUnwatched,
+                                shape = RoundedCornerShape(4.dp),
+                                color = if (allDone) CrunchyTeal.copy(alpha = 0.14f) else CrunchyCardBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        allDone -> CrunchyTeal
+                                        activeTargetDownloads > 0 -> CrunchyOrange.copy(alpha = 0.7f)
+                                        else -> CrunchyBorder
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(42.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    if (isBatchQueueingUnwatched || (downloadableTargets.isEmpty() && activeTargetDownloads > 0)) {
+                                        CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                    } else {
+                                        Icon(
+                                            imageVector = if (allDone) Icons.Default.DownloadDone else Icons.Default.Download,
+                                            contentDescription = null,
+                                            tint = if (allDone) CrunchyTeal else CrunchyOrange,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = when {
+                                            allDone && isSeasonFallback -> "All Episodes Downloaded (${targetPool.size})"
+                                            allDone -> "All Unwatched Downloaded (${targetPool.size})"
+                                            downloadableTargets.isEmpty() && activeTargetDownloads > 0 -> "Downloading ($activeTargetDownloads active)…"
+                                            isSeasonFallback && activeTargetDownloads > 0 -> "Download Season (${downloadableTargets.size} left • $activeTargetDownloads active)"
+                                            isSeasonFallback -> "Download Season (${downloadableTargets.size})"
+                                            activeTargetDownloads > 0 -> "Download Unwatched (${downloadableTargets.size} left • $activeTargetDownloads active)"
+                                            else -> "Download Unwatched (${downloadableTargets.size})"
+                                        },
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (allDone) CrunchyTeal else Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        // Audio Split
+                        if (hasAnyDub) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val dubLabel = if (streamDubStatus.hasStreamDubOrDual && !currentMedia.hasEnglishDubCast) "Dub / Dual Audio" else "English Dub"
+                                listOf("SUB" to "Japanese (Sub)", "DUB" to dubLabel).forEach { (mode, label) ->
+                                    val isSelected = selectedAudioMode == mode
+                                    Surface(
+                                        onClick = {
+                                            selectedAudioMode = mode
+                                            scope.launch { prefs.setPreferredAudio(mode) }
+                                        },
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = if (isSelected) Color(0xFF1F2128) else Color.Transparent,
+                                        border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
+                                        modifier = Modifier.weight(1f).nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSelected) CrunchyOrange else MaruTextMuted
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Dual Sub + Dub Countdown Strip
+                        if (subCountdownLabel != null || dubCountdownLabel != null) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (subCountdownLabel != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = CrunchyOrange.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.55f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Default.Schedule, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(14.dp))
+                                            Text(subCountdownLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                                        }
+                                    }
+                                }
+                                if (dubCountdownLabel != null) {
+                                    val dubAccent = if (isDubDelayed) Color(0xFFFFD166) else CrunchyTeal
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = dubAccent.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, dubAccent.copy(alpha = 0.55f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = dubAccent, modifier = Modifier.size(14.dp))
+                                            Text(dubCountdownLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Related Seasons
+                        if (seasonRelations.isNotEmpty()) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                seasonRelations.forEach { rel ->
+                                    val tag = when (rel.relationType) {
+                                        "PREQUEL" -> "PREV"
+                                        "SEQUEL" -> "NEXT"
+                                        else -> "SPECIAL"
+                                    }
+                                    Surface(
+                                        onClick = { onAnimeClick(rel) },
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = CrunchyCardBg,
+                                        border = BorderStroke(1.dp, CrunchyBorder),
+                                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(tag, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = CrunchyTeal)
+                                            Text(rel.title, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Genres
+                        if (currentMedia.genres.isNotEmpty()) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                currentMedia.genres.forEach { genre ->
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = CrunchyCardBg,
+                                        border = BorderStroke(1.dp, CrunchyBorder)
+                                    ) {
+                                        Text(
+                                            text = genre,
+                                            fontSize = 11.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Content Advisory Card
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Content Advisory", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                CrunchyAdvisoryRow(advisory = advisory)
+                                if (advisory.warnings.isEmpty()) {
+                                    Text("Suitable for general audiences.", fontSize = 11.5.sp, color = MaruTextMuted)
+                                }
+                            }
+                        }
+
+                        // Synopsis
+                        Column(
+                            modifier = Modifier
+                                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                                .clickable { isSynopsisExpanded = !isSynopsisExpanded },
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("Synopsis", fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                            Text(
+                                text = cleanDescription,
+                                fontSize = 13.sp,
+                                color = Color(0xFFD0D3DC),
+                                lineHeight = 19.5.sp,
+                                maxLines = if (isSynopsisExpanded) Int.MAX_VALUE else 6,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isSynopsisExpanded) "Show less" else "Read more",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CrunchyOrange
+                            )
+                        }
+
+                        // Friends Watching
+                        if (anilistToken.isNotBlank()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Friends Watching", fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                if (isFriendsLoading) {
+                                    Text("Loading friends activity…", fontSize = 12.sp, color = MaruTextMuted)
+                                } else if (friendsStatus.isEmpty()) {
+                                    Text("No recent friends activity for this anime.", fontSize = 12.sp, color = MaruTextMuted)
+                                } else {
+                                    friendsStatus.take(6).forEach { friend ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .clickable { onUserClick(friend.userName) }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            if (friend.userAvatar != null) {
+                                                CrossfadeImage(
+                                                    model = friend.userAvatar,
+                                                    contentDescription = friend.userName,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.size(32.dp).clip(CircleShape)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(friend.userName, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                                val prog = friend.progress?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                                                Text(
+                                                    text = if (prog != null) "${friend.status} $prog" else friend.status,
+                                                    fontSize = 11.5.sp,
+                                                    color = CrunchyOrange
+                                                )
+                                            }
+                                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaruTextMuted)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // RIGHT COLUMN (Underline Tabs + Scrollable Episodes / 2-Column Cast / Related Grid)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            wideTabs.forEachIndexed { idx, title ->
+                                val isSelected = safeWideTab == idx
+                                val isTabEnabled = when (title) {
+                                    "Cast" -> castList.isNotEmpty()
+                                    else -> true
+                                }
+                                val label = when (title) {
+                                    "Episodes" -> "Episodes (${completeEpisodes.size})"
+                                    "More Like This" -> if (similarAnime.isNotEmpty()) "More Like This (${similarAnime.size})" else "More Like This"
+                                    else -> title
+                                }
+                                val tabColor by animateColorAsState(
+                                    targetValue = when {
+                                        isSelected -> Color.White
+                                        isTabEnabled -> MaruTextMuted
+                                        else -> MaruTextMuted.copy(alpha = 0.45f)
+                                    },
+                                    animationSpec = tween(160),
+                                    label = "wide_tab_text"
+                                )
+                                val indColor by animateColorAsState(
+                                    targetValue = if (isSelected) CrunchyOrange else Color.Transparent,
+                                    animationSpec = tween(180),
+                                    label = "wide_tab_bar"
+                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Bottom,
+                                    modifier = Modifier
+                                        .heightIn(min = 46.dp)
+                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                        .selectable(
+                                            selected = isSelected,
+                                            enabled = isTabEnabled,
+                                            role = Role.Tab,
+                                            onClick = { selectedWideTab = idx }
+                                        )
+                                        .padding(horizontal = 14.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = tabColor,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .height(3.dp)
+                                            .background(indColor, RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
+
+                        when (wideTabs[safeWideTab]) {
+                            "Episodes" -> {
+                                LazyColumn(
+                                    state = rightEpListState,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .nanamiDragScroll(rightEpListState, Orientation.Vertical),
+                                    contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp + miniBottom)
+                                ) {
+                                    if (episodeChunks.size > 1) {
+                                        item(key = "wide_ep_range_chunks") {
+                                            val chunkScroll = rememberScrollState()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .nanamiDragScroll(chunkScroll, Orientation.Horizontal)
+                                                    .horizontalScroll(chunkScroll)
+                                                    .padding(vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                episodeChunks.forEachIndexed { idx, chunk ->
+                                                    val firstEp = chunk.firstOrNull()?.episodeNumber ?: 1
+                                                    val lastEp = chunk.lastOrNull()?.episodeNumber ?: firstEp
+                                                    val isRangeSelected = selectedRange == idx
+                                                    Surface(
+                                                        onClick = { selectedEpRangeIndex = idx },
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = if (isRangeSelected) CrunchyOrange else CrunchyCardBg,
+                                                        border = BorderStroke(1.dp, if (isRangeSelected) CrunchyOrange else CrunchyBorder)
+                                                    ) {
+                                                        Text(
+                                                            text = "EP $firstEp–$lastEp",
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = if (isRangeSelected) Color.Black else Color.White,
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (visibleEpisodes.isEmpty()) {
+                                        item(key = "wide_no_eps") {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isEpisodeInfoLoading) {
+                                                    CircularProgressIndicator(color = CrunchyOrange, modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Text("No released episodes available yet.", color = MaruTextMuted, fontSize = 13.5.sp)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        items(visibleEpisodes, key = { "wide_ep_${it.episodeNumber}" }) { streamEp ->
+                                            val episodeNum = streamEp.episodeNumber
+                                            val isWatched = episodeNum <= currentMedia.progress
+                                            val displayTitle = streamEp.title.ifBlank { "Episode $episodeNum" }
+                                            val offlineEntry = offlineVaultList.firstOrNull {
+                                                it.mediaId == currentMedia.mediaId && it.episodeNumber == episodeNum
+                                            }
+                                            val offlineActionPending = pendingOfflineActions.containsKey(currentMedia.mediaId to episodeNum)
+                                            val isWaitingOrPaused = offlineEntry != null && !offlineEntry.isCompleted && offlineEntry.state.isWaitingOrPaused
+                                            val isFailed = offlineEntry != null && !offlineEntry.isCompleted && offlineEntry.state == OfflineDownloadState.FAILED
+                                            val isActivelyDownloading = offlineActionPending || (offlineEntry != null && !offlineEntry.isCompleted && !isFailed)
+                                            val isKnownUndubbed = hasAnyDub && dubSchedule?.isEpisodeKnownUndubbed(episodeNum) == true
+                                            val nextDubHintForEp = if (dubSchedule?.nextDubEpisode == episodeNum) {
+                                                dubSchedule?.upcomingDubCountdownLabel(countdownNowSec)
+                                            } else null
+                                            val downloadStatus = when {
+                                                offlineActionPending -> "Finding download source…"
+                                                offlineEntry == null -> null
+                                                offlineEntry.isCompleted -> {
+                                                    if (offlineEntry.sizeBytes > 0L) {
+                                                        "${offlineEntry.quality} • ${android.text.format.Formatter.formatFileSize(context, offlineEntry.sizeBytes)}"
+                                                    } else null
+                                                }
+                                                isFailed -> offlineEntry.failure ?: "Download failed"
+                                                !offlineEntry.statusText.isNullOrBlank() -> offlineEntry.statusText
+                                                offlineEntry.progressPercent == 0 -> "Preparing download…"
+                                                else -> buildString {
+                                                    append("Downloading ${offlineEntry.progressPercent}%")
+                                                    if (offlineEntry.downloadSpeedKbps > 0) {
+                                                        val speed = if (offlineEntry.downloadSpeedKbps >= 1024) {
+                                                            String.format(java.util.Locale.US, "%.1f MB/s", offlineEntry.downloadSpeedKbps / 1024f)
+                                                        } else "${offlineEntry.downloadSpeedKbps} KB/s"
+                                                        append(" • $speed")
+                                                    }
+                                                }
+                                            }
+                                            val downloadStatusColor = when {
+                                                offlineEntry?.isCompleted == true -> CrunchyTeal
+                                                isFailed -> Color(0xFFFF8A80)
+                                                isWaitingOrPaused -> Color(0xFFFFD166)
+                                                else -> CrunchyOrange
+                                            }
+
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                                    .clickable { launchEpisode(streamEp) }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.width(156.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .aspectRatio(16f / 9f)
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(CrunchyCardBg),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            CrossfadeImage(
+                                                                model = streamEp.thumbnail ?: currentMedia.bannerUrl ?: currentMedia.coverUrl,
+                                                                contentDescription = displayTitle,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                            if (isWatched) {
+                                                                Box(Modifier.fillMaxSize().background(Color(0x77000000)))
+                                                                Icon(
+                                                                    Icons.Default.CheckCircle,
+                                                                    contentDescription = "Watched",
+                                                                    tint = CrunchyTeal,
+                                                                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(18.dp)
+                                                                )
+                                                            }
+                                                            Surface(
+                                                                color = Color(0xCC000000),
+                                                                shape = RoundedCornerShape(2.dp),
+                                                                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "${streamEp.durationMinutes ?: 24}m",
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = Color.White,
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                )
+                                                            }
+                                                        }
+
+                                                        if (!isTv) {
+                                                            val showCastPill = !isDesktop && offlineEntry?.isCompleted == true && onCastOffline != null
+                                                            val dlBorder = when {
+                                                                offlineEntry?.isCompleted == true -> CrunchyTeal.copy(alpha = 0.7f)
+                                                                isFailed -> Color(0xFFFF8A80).copy(alpha = 0.7f)
+                                                                isWaitingOrPaused -> Color(0xFFFFD166).copy(alpha = 0.7f)
+                                                                isActivelyDownloading -> CrunchyOrange.copy(alpha = 0.7f)
+                                                                else -> CrunchyBorder
+                                                            }
+                                                            val dlBg = when {
+                                                                offlineEntry?.isCompleted == true -> CrunchyTeal.copy(alpha = 0.14f)
+                                                                isWaitingOrPaused -> Color(0xFFFFD166).copy(alpha = 0.12f)
+                                                                isActivelyDownloading -> CrunchyOrange.copy(alpha = 0.12f)
+                                                                else -> CrunchyCardBg
+                                                            }
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Surface(
+                                                                    onClick = {
+                                                                        if (!offlineActionPending) {
+                                                                            onOfflineAction(streamEp, displayTitle, offlineEntry, if (hasAnyDub) selectedAudioMode else "SUB")
+                                                                        }
+                                                                    },
+                                                                    enabled = !offlineActionPending,
+                                                                    shape = RoundedCornerShape(14.dp),
+                                                                    color = dlBg,
+                                                                    border = BorderStroke(1.dp, dlBorder),
+                                                                    modifier = (if (showCastPill) Modifier.width(36.dp) else Modifier.fillMaxWidth())
+                                                                        .height(28.dp)
+                                                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 14.dp)
+                                                                ) {
+                                                                    Row(
+                                                                        modifier = Modifier.padding(horizontal = if (showCastPill) 0.dp else 8.dp),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                                                                    ) {
+                                                                        when {
+                                                                            offlineActionPending -> CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 1.8.dp, modifier = Modifier.size(13.dp))
+                                                                            offlineEntry?.isCompleted == true -> Icon(Icons.Default.DownloadDone, contentDescription = "Remove download", tint = CrunchyTeal, modifier = Modifier.size(14.dp))
+                                                                            isFailed -> Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = CrunchyOrange, modifier = Modifier.size(14.dp))
+                                                                            isWaitingOrPaused -> Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = Color(0xFFFFD166), modifier = Modifier.size(14.dp))
+                                                                            offlineEntry != null -> Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = CrunchyOrange, modifier = Modifier.size(14.dp))
+                                                                            else -> Icon(Icons.Default.Download, contentDescription = "Download", tint = Color.White, modifier = Modifier.size(14.dp))
+                                                                        }
+                                                                        if (!showCastPill) {
+                                                                            Text(
+                                                                                text = when {
+                                                                                    offlineActionPending -> "Finding…"
+                                                                                    offlineEntry?.isCompleted == true -> "Remove"
+                                                                                    isFailed -> "Retry"
+                                                                                    isWaitingOrPaused -> "Resume"
+                                                                                    offlineEntry != null -> "Cancel"
+                                                                                    else -> "Download"
+                                                                                },
+                                                                                fontSize = 11.sp,
+                                                                                fontWeight = FontWeight.Bold,
+                                                                                maxLines = 1,
+                                                                                color = when {
+                                                                                    offlineEntry?.isCompleted == true -> CrunchyTeal
+                                                                                    isWaitingOrPaused -> Color(0xFFFFD166)
+                                                                                    offlineEntry != null || offlineActionPending -> CrunchyOrange
+                                                                                    else -> Color.White
+                                                                                }
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if (showCastPill && offlineEntry != null && onCastOffline != null) {
+                                                                    val isEpCasting = activeCastKey == "anime:${offlineEntry.mediaId}:e${offlineEntry.episodeNumber}"
+                                                                    Surface(
+                                                                        onClick = { onCastOffline(offlineEntry) },
+                                                                        shape = RoundedCornerShape(14.dp),
+                                                                        color = if (isEpCasting) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
+                                                                        border = BorderStroke(1.dp, if (isEpCasting) CrunchyOrange else CrunchyBorder),
+                                                                        modifier = Modifier.weight(1f).height(28.dp)
+                                                                    ) {
+                                                                        Row(
+                                                                            modifier = Modifier.padding(horizontal = 8.dp),
+                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                                                                        ) {
+                                                                            Icon(
+                                                                                imageVector = if (isEpCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                                                                contentDescription = null,
+                                                                                tint = if (isEpCasting) CrunchyOrange else Color.White,
+                                                                                modifier = Modifier.size(13.dp)
+                                                                            )
+                                                                            Text(
+                                                                                text = if (isEpCasting) "Casting" else "Cast",
+                                                                                fontSize = 11.sp,
+                                                                                fontWeight = FontWeight.Bold,
+                                                                                maxLines = 1,
+                                                                                color = if (isEpCasting) CrunchyOrange else Color.White
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            Text("S${streamEp.seasonNumber} E$episodeNum", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = CrunchyOrange)
+                                                            if (isKnownUndubbed) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(3.dp),
+                                                                    color = Color(0xFF232530),
+                                                                    border = BorderStroke(1.dp, CrunchyBorder)
+                                                                ) {
+                                                                    Text(
+                                                                        text = "SUB ONLY",
+                                                                        fontSize = 9.sp,
+                                                                        fontWeight = FontWeight.ExtraBold,
+                                                                        color = Color(0xFFD5D8E4),
+                                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        Text(
+                                                            text = displayTitle,
+                                                            fontSize = 15.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.White,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            lineHeight = 19.sp
+                                                        )
+                                                        if (nextDubHintForEp != null) {
+                                                            Text(nextDubHintForEp, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CrunchyTeal)
+                                                        }
+                                                        if (!streamEp.overview.isNullOrBlank()) {
+                                                            Text(
+                                                                text = streamEp.overview,
+                                                                fontSize = 12.5.sp,
+                                                                color = MaruTextMuted,
+                                                                maxLines = 3,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                lineHeight = 17.5.sp
+                                                            )
+                                                        }
+                                                        if (!isTv && downloadStatus != null) {
+                                                            Text(downloadStatus, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = downloadStatusColor)
+                                                        }
+                                                        if (!isTv && isActivelyDownloading) {
+                                                            val pct = offlineEntry?.progressPercent ?: 0
+                                                            if (pct > 0 || isWaitingOrPaused) {
+                                                                LinearProgressIndicator(
+                                                                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                                                    color = downloadStatusColor,
+                                                                    trackColor = CrunchyBorder
+                                                                )
+                                                            } else {
+                                                                LinearProgressIndicator(
+                                                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                                                    color = downloadStatusColor,
+                                                                    trackColor = CrunchyBorder
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                HorizontalDivider(color = Color(0xFF15161B), thickness = 1.dp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            "Cast" -> {
+                                val castListState = rememberLazyListState()
+                                LazyColumn(
+                                    state = castListState,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .nanamiDragScroll(castListState, Orientation.Vertical),
+                                    contentPadding = PaddingValues(top = 12.dp, bottom = 48.dp + miniBottom),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (isCastLoading) {
+                                        item(key = "wide_cast_loading") {
+                                            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(color = CrunchyOrange)
+                                            }
+                                        }
+                                    } else if (castList.isEmpty()) {
+                                        item(key = "wide_cast_empty") {
+                                            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                                                Text("No voice cast listed yet.", color = MaruTextMuted, fontSize = 13.sp)
+                                            }
+                                        }
+                                    } else {
+                                        val pairs = castList.chunked(2)
+                                        items(pairs, key = { row -> "wide_cast_${row.first().characterId}" }) { rowPair ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                            ) {
+                                                rowPair.forEach { cast ->
+                                                    GlassCard(modifier = Modifier.weight(1f)) {
+                                                        Column(
+                                                            modifier = Modifier.padding(12.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                        ) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                            ) {
+                                                                if (cast.characterImage != null) {
+                                                                    CrossfadeImage(
+                                                                        model = cast.characterImage,
+                                                                        contentDescription = cast.characterName,
+                                                                        contentScale = ContentScale.Crop,
+                                                                        modifier = Modifier.size(44.dp).clip(CircleShape)
+                                                                    )
+                                                                }
+                                                                Column(modifier = Modifier.weight(1f)) {
+                                                                    Text(cast.characterName, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                    if (!cast.role.isNullOrBlank()) {
+                                                                        Text(cast.role, fontSize = 11.sp, color = CrunchyOrange, fontWeight = FontWeight.SemiBold)
+                                                                    }
+                                                                }
+                                                            }
+                                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                                cast.japaneseVa?.let { va ->
+                                                                    Surface(
+                                                                        onClick = { openVoiceActorWorks(va) },
+                                                                        shape = RoundedCornerShape(4.dp),
+                                                                        color = CrunchySurface,
+                                                                        border = BorderStroke(1.dp, CrunchyBorder),
+                                                                        modifier = Modifier.weight(1f).nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                                                    ) {
+                                                                        Row(
+                                                                            modifier = Modifier.padding(8.dp),
+                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                        ) {
+                                                                            if (va.image != null) {
+                                                                                CrossfadeImage(
+                                                                                    model = va.image,
+                                                                                    contentDescription = va.name,
+                                                                                    contentScale = ContentScale.Crop,
+                                                                                    modifier = Modifier.size(28.dp).clip(CircleShape)
+                                                                                )
+                                                                            }
+                                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                                Text("JAPANESE", fontSize = 9.sp, color = MaruTextMuted, fontWeight = FontWeight.Bold)
+                                                                                Text(va.name, fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                cast.englishVa?.let { va ->
+                                                                    Surface(
+                                                                        onClick = { openVoiceActorWorks(va) },
+                                                                        shape = RoundedCornerShape(4.dp),
+                                                                        color = CrunchySurface,
+                                                                        border = BorderStroke(1.dp, CrunchyBorder),
+                                                                        modifier = Modifier.weight(1f).nanamiFocusHighlight(CrunchyTeal, cornerRadius = 4.dp)
+                                                                    ) {
+                                                                        Row(
+                                                                            modifier = Modifier.padding(8.dp),
+                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                        ) {
+                                                                            if (va.image != null) {
+                                                                                CrossfadeImage(
+                                                                                    model = va.image,
+                                                                                    contentDescription = va.name,
+                                                                                    contentScale = ContentScale.Crop,
+                                                                                    modifier = Modifier.size(28.dp).clip(CircleShape)
+                                                                                )
+                                                                            }
+                                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                                Text("ENGLISH", fontSize = 9.sp, color = CrunchyTeal, fontWeight = FontWeight.Bold)
+                                                                                Text(va.name, fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (rowPair.size == 1) Spacer(Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                if (isSimilarLoading && similarAnime.isEmpty()) {
+                                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(color = CrunchyOrange)
+                                    }
+                                } else if (similarAnime.isEmpty()) {
+                                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                        Text("No similar anime listed yet.", color = MaruTextMuted, fontSize = 13.sp)
+                                    }
+                                } else {
+                                    LazyVerticalGrid(
+                                        state = rightSimilarGridState,
+                                        columns = GridCells.Adaptive(160.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .nanamiDragScroll(rightSimilarGridState, Orientation.Vertical),
+                                        contentPadding = PaddingValues(top = 14.dp, bottom = 48.dp + miniBottom),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                                    ) {
+                                        items(similarAnime, key = { "wide_sim_${it.mediaId}" }) { sim ->
+                                            PosterCard(media = sim, onClick = { onAnimeClick(sim) })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+        // Phone / Compact Vertical Layout (100% preserved!)
         LazyColumn(
             state = detailScroll,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .nanamiDragScroll(detailScroll, Orientation.Vertical),
             contentPadding = PaddingValues(bottom = 44.dp + miniBottom)
         ) {
             // 1. Hero Banner + Wrapped Title + Crunchyroll Content Advisory
@@ -2190,6 +3334,7 @@ fun AnimeDetailScreen(
                 }
             }
         }
+        }
 
         // Animated Watchlist & Scoring Editor Overlay (Works in Guest Mode & Offline Queue!)
         AnimatedVisibility(
@@ -2250,13 +3395,18 @@ fun AnimeDetailScreen(
 
                     HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
 
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 20.dp),
-                        contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp + miniBottom),
-                        verticalArrangement = Arrangement.spacedBy(22.dp)
-                    ) {
+                    val editListState = rememberLazyListState()
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        LazyColumn(
+                            state = editListState,
+                            modifier = Modifier
+                                .widthIn(max = 720.dp)
+                                .fillMaxSize()
+                                .nanamiDragScroll(editListState, Orientation.Vertical)
+                                .padding(horizontal = 20.dp),
+                            contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp + miniBottom),
+                            verticalArrangement = Arrangement.spacedBy(22.dp)
+                        ) {
                         if (trackingToken.isBlank()) {
                             item {
                                 GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -2512,6 +3662,7 @@ fun AnimeDetailScreen(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -2560,23 +3711,28 @@ fun AnimeDetailScreen(
                                         }
                                     }
                                 }
-                            } else LazyVerticalGrid(
-                                columns = GridCells.Adaptive(if (formFactor == NanamiDeviceFormFactor.PHONE) 140.dp else 160.dp),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 16.dp),
-                                contentPadding = PaddingValues(top = 16.dp, bottom = 20.dp + miniBottom),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(18.dp)
-                            ) {
-                                items(works, key = { "va_work_${it.mediaId}" }) { w ->
-                                    PosterCard(
-                                        media = w,
-                                        onClick = {
-                                            activeVoiceActor = null
-                                            onAnimeClick(w)
-                                        }
-                                    )
+                            } else {
+                                val vaGridState = rememberLazyGridState()
+                                LazyVerticalGrid(
+                                    state = vaGridState,
+                                    columns = GridCells.Adaptive(if (formFactor == NanamiDeviceFormFactor.PHONE) 140.dp else 172.dp),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nanamiDragScroll(vaGridState, Orientation.Vertical)
+                                        .padding(horizontal = 16.dp),
+                                    contentPadding = PaddingValues(top = 16.dp, bottom = 20.dp + miniBottom),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                                ) {
+                                    items(works, key = { "va_work_${it.mediaId}" }) { w ->
+                                        PosterCard(
+                                            media = w,
+                                            onClick = {
+                                                activeVoiceActor = null
+                                                onAnimeClick(w)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2781,41 +3937,43 @@ fun AnimeDetailScreen(
 
                         HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    scope.launch {
-                                        prefs.setAllowCellularDownload(!allowCellularDownload)
-                                        TorrentStreamService.onNetworkPolicyChanged(context)
+                        if (!isDesktop) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        scope.launch {
+                                            prefs.setAllowCellularDownload(!allowCellularDownload)
+                                            TorrentStreamService.onNetworkPolicyChanged(context)
+                                        }
                                     }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Checkbox(
+                                    checked = allowCellularDownload,
+                                    onCheckedChange = null,
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = CrunchyOrange,
+                                        checkmarkColor = Color.Black,
+                                        uncheckedColor = MaruTextMuted
+                                    )
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Allow Download with Cellular",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Allow episode downloads over mobile data when Wi-Fi is unavailable.",
+                                        fontSize = 11.5.sp,
+                                        color = MaruTextMuted,
+                                        lineHeight = 15.sp
+                                    )
                                 }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Checkbox(
-                                checked = allowCellularDownload,
-                                onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = CrunchyOrange,
-                                    checkmarkColor = Color.Black,
-                                    uncheckedColor = MaruTextMuted
-                                )
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Allow Download with Cellular",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "Allow episode downloads over mobile data when Wi-Fi is unavailable.",
-                                    fontSize = 11.5.sp,
-                                    color = MaruTextMuted,
-                                    lineHeight = 15.sp
-                                )
                             }
                         }
 

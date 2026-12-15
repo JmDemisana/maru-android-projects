@@ -10,7 +10,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -19,6 +22,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.DesktopConfiguration
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -29,19 +33,30 @@ import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import io.maru.manime.*
+import io.maru.manime.desktop.engine.DesktopGamepadInput
 import io.maru.manime.desktop.engine.DesktopPlatform
+import io.maru.manime.desktop.engine.DesktopStore
+import io.maru.manime.desktop.engine.GamepadAction
 import io.maru.manime.desktop.engine.LibMpvPlayer
 import io.maru.manime.desktop.ui.*
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.screens.*
 import io.maru.manime.torrent.TorrentStreamService
+import io.maru.manime.tv.DesktopNavFocusState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import org.jetbrains.skia.Image as SkiaImage
 import java.awt.AWTEvent
+import java.awt.Component
 import java.awt.Toolkit
 import java.awt.event.AWTEventListener
+import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.time.Instant
+import javax.imageio.ImageIO
+import kotlin.math.abs
 
 // Exact Android OLED Pitch-Black Color Scheme from MainActivity.kt
 private val NanamiColors = darkColorScheme(
@@ -62,8 +77,37 @@ private sealed interface DesktopScreenRoute {
     data class User(val username: String) : DesktopScreenRoute
 }
 
+private object DesktopCrashLogger {
+    private val lock = Any()
+
+    fun record(source: String, throwable: Throwable) {
+        synchronized(lock) {
+            runCatching {
+                val sw = StringWriter()
+                throwable.printStackTrace(PrintWriter(sw))
+                val logFile = File(DesktopStore.appDataDir(), "crash.log")
+                if (logFile.isFile && logFile.length() > 512 * 1024) {
+                    logFile.writeText("")
+                }
+                logFile.appendText(
+                    "\n=== ${Instant.now()} [$source] ===\n" +
+                        "${throwable.javaClass.name}: ${throwable.message}\n" +
+                        sw.toString() + "\n"
+                )
+            }
+            System.err.println("[$source] ${throwable.javaClass.name}: ${throwable.message}")
+            throwable.printStackTrace(System.err)
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     if (!DesktopPlatform.acquireSingleInstanceLock()) return
+
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        DesktopCrashLogger.record("Thread:${thread.name}", throwable)
+    }
 
     SingletonImageLoader.setSafe { ctx ->
         ImageLoader.Builder(ctx)
@@ -74,14 +118,13 @@ fun main() {
 
     val desktopContext = Context()
     val prefs = MAnimePrefs(desktopContext)
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val mpvPlayer = LibMpvPlayer().also { it.initialize() }
-
-    val brandIcon: ImageBitmap? = runCatching {
-        val bytes = DesktopPlaybackController::class.java.classLoader
-            ?.getResourceAsStream("icon.png")?.use { it.readBytes() }
-        bytes?.let { SkiaImage.makeFromEncoded(it).toComposeImageBitmap() }
-    }.getOrNull()
+    val coroutineErrors = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        DesktopCrashLogger.record("Coroutine", throwable)
+        val detail = throwable.message?.takeIf { it.isNotBlank() } ?: throwable.javaClass.simpleName
+        DesktopToastBus.emit("Action failed: $detail")
+    }
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + coroutineErrors)
 
     // Trigger initial loads for Android's real LocalLibraryStore, KnownDubRegistry, and OfflineVault
     appScope.launch(Dispatchers.IO) {
@@ -91,7 +134,31 @@ fun main() {
     }
 
     application {
+        // Initialize libmpv + Chibi Nami icon INSIDE application {} so Skiko native libs are ready!
+        val mpvPlayer = remember { LibMpvPlayer().also { it.initialize() } }
+        val brandIcon: ImageBitmap? = remember {
+            runCatching {
+                DesktopPlaybackController::class.java.classLoader
+                    ?.getResourceAsStream("icon.png")
+                    ?.use { stream -> ImageIO.read(stream)?.toComposeImageBitmap() }
+            }.getOrNull()
+        }
+        val windowExceptionFactory = remember {
+            WindowExceptionHandlerFactory { _ ->
+                WindowExceptionHandler { throwable ->
+                    DesktopCrashLogger.record("ComposeWindow", throwable)
+                    val cls = throwable.javaClass.simpleName
+                    val msg = throwable.message?.takeIf { it.isNotBlank() } ?: "logged to crash.log"
+                    DesktopToastBus.emit("Recovered from $cls: $msg")
+                }
+            }
+        }
+
         val navBackInvoker = remember { mutableStateOf<() -> Boolean>({ false }) }
+        val tabSelectInvoker = remember { mutableStateOf<(MainTab) -> Unit>({}) }
+        val tabCycleInvoker = remember { mutableStateOf<(Int) -> Unit>({}) }
+        val focusManagerRef = remember { mutableStateOf<FocusManager?>(null) }
+        val awtWindowRef = remember { mutableStateOf<java.awt.Window?>(null) }
         var mediaRefreshTrigger by remember { mutableStateOf(0) }
 
         val playbackController = remember {
@@ -106,6 +173,7 @@ fun main() {
 
         fun cleanExit() {
             playbackController.saveCurrentPosition()
+            DesktopGamepadInput.stop()
             DesktopPlatform.stopMediaKeyListener()
             DesktopPlatform.cancelAniListOAuth()
             TorrentStreamService.shutdown()
@@ -115,7 +183,38 @@ fun main() {
             exitApplication()
         }
 
-        // Global Windows Media Keys (Bluetooth earbuds + keyboard Play/Pause/Next/Prev)
+        fun moveNavFocus(dir: FocusDirection): Boolean {
+            val fm = focusManagerRef.value ?: return false
+            DesktopNavFocusState.enterNavMode()
+            return fm.moveFocus(dir) || fm.moveFocus(FocusDirection.Next)
+        }
+
+        fun dispatchSyntheticEnter() {
+            val win = awtWindowRef.value ?: return
+            val target: Component = win.mostRecentFocusOwner ?: win
+            val now = System.currentTimeMillis()
+            runCatching {
+                target.dispatchEvent(
+                    AwtKeyEvent(target, AwtKeyEvent.KEY_PRESSED, now, 0, AwtKeyEvent.VK_ENTER, '\n')
+                )
+                target.dispatchEvent(
+                    AwtKeyEvent(target, AwtKeyEvent.KEY_RELEASED, now + 10L, 0, AwtKeyEvent.VK_ENTER, '\n')
+                )
+            }
+        }
+
+        fun stepPlayerVolume(delta: Int) {
+            val next = (playbackController.mpvState.value.volume + delta).coerceIn(0, 150)
+            mpvPlayer.setMuted(false)
+            mpvPlayer.setVolume(next)
+            appScope.launch {
+                prefs.setDesktopMuted(false)
+                prefs.setDesktopVolume(next)
+            }
+        }
+
+        // Global Windows Media Keys (Bluetooth earbuds + keyboard Play/Pause/Next/Prev),
+        // Mouse Back (XButton1), Pointer Auto-Exit of Focus Ring, and XInput Gamepad support
         DisposableEffect(Unit) {
             DesktopPlatform.startMediaKeyListener(
                 isActive = { playbackController.session.value != null },
@@ -123,14 +222,79 @@ fun main() {
                 onNext = { playbackController.playNextEpisode() },
                 onPrev = { playbackController.playPreviousEpisode() }
             )
-            val mouseBackListener = AWTEventListener { ev ->
-                if (ev is MouseEvent && ev.id == MouseEvent.MOUSE_PRESSED && ev.button == 4) {
-                    appScope.launch { navBackInvoker.value.invoke() }
+            var lastMouseX = Int.MIN_VALUE
+            var lastMouseY = Int.MIN_VALUE
+            val mouseListener = AWTEventListener { ev ->
+                if (ev is MouseEvent) {
+                    when (ev.id) {
+                        MouseEvent.MOUSE_PRESSED -> {
+                            DesktopNavFocusState.exitNavMode()
+                            if (ev.button == 4) {
+                                appScope.launch { navBackInvoker.value.invoke() }
+                            }
+                        }
+                        MouseEvent.MOUSE_MOVED, MouseEvent.MOUSE_DRAGGED -> {
+                            val x = ev.xOnScreen
+                            val y = ev.yOnScreen
+                            if (lastMouseX == Int.MIN_VALUE || abs(x - lastMouseX) + abs(y - lastMouseY) > 6) {
+                                lastMouseX = x
+                                lastMouseY = y
+                                DesktopNavFocusState.exitNavMode()
+                            }
+                        }
+                    }
                 }
             }
-            runCatching { Toolkit.getDefaultToolkit().addAWTEventListener(mouseBackListener, AWTEvent.MOUSE_EVENT_MASK) }
+            runCatching {
+                Toolkit.getDefaultToolkit().addAWTEventListener(
+                    mouseListener,
+                    AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK
+                )
+            }
+            DesktopGamepadInput.start { action ->
+                appScope.launch {
+                    val ws = playbackController.session.value
+                    val activeVideoStage = ws != null && !ws.isMinimized && !ws.isPip && !ws.clipStudioOpen && !ws.settingsSheetOpen
+                    when (action) {
+                        GamepadAction.UP -> if (activeVideoStage) stepPlayerVolume(+5) else moveNavFocus(FocusDirection.Up)
+                        GamepadAction.DOWN -> if (activeVideoStage) stepPlayerVolume(-5) else moveNavFocus(FocusDirection.Down)
+                        GamepadAction.LEFT -> if (activeVideoStage) mpvPlayer.seekRelative(-10.0) else moveNavFocus(FocusDirection.Left)
+                        GamepadAction.RIGHT -> if (activeVideoStage) mpvPlayer.seekRelative(10.0) else moveNavFocus(FocusDirection.Right)
+                        GamepadAction.CONFIRM -> {
+                            if (activeVideoStage) {
+                                mpvPlayer.togglePlayPause()
+                            } else {
+                                DesktopNavFocusState.enterNavMode()
+                                dispatchSyntheticEnter()
+                            }
+                        }
+                        GamepadAction.BACK -> navBackInvoker.value.invoke()
+                        GamepadAction.PREV_TAB_OR_REWIND -> {
+                            if (activeVideoStage) mpvPlayer.seekRelative(-10.0) else tabCycleInvoker.value.invoke(-1)
+                        }
+                        GamepadAction.NEXT_TAB_OR_FORWARD -> {
+                            if (activeVideoStage) mpvPlayer.seekRelative(10.0) else tabCycleInvoker.value.invoke(+1)
+                        }
+                        GamepadAction.PLAY_PAUSE -> if (ws != null) mpvPlayer.togglePlayPause()
+                        GamepadAction.SKIP_INTRO -> if (activeVideoStage) mpvPlayer.seekRelative(85.0)
+                        GamepadAction.TOGGLE_DRAWER -> if (activeVideoStage) {
+                            val cur = prefs.desktopDrawerOpen.first()
+                            prefs.setDesktopDrawerOpen(!cur)
+                        }
+                        GamepadAction.TOGGLE_FULLSCREEN -> {
+                            if (activeVideoStage) {
+                                playbackController.toggleVideoFullscreen()
+                            } else {
+                                DesktopNavFocusState.enterNavMode()
+                                tabSelectInvoker.value.invoke(MainTab.SEARCH)
+                            }
+                        }
+                    }
+                }
+            }
             onDispose {
-                runCatching { Toolkit.getDefaultToolkit().removeAWTEventListener(mouseBackListener) }
+                DesktopGamepadInput.stop()
+                runCatching { Toolkit.getDefaultToolkit().removeAWTEventListener(mouseListener) }
                 DesktopPlatform.stopMediaKeyListener()
             }
         }
@@ -138,7 +302,7 @@ fun main() {
         val watchSession by playbackController.session.collectAsState()
         val isPip = watchSession != null && watchSession!!.isPip
 
-        // FULLSCREEN-ONLY DESKTOP WINDOW (hides cleanly when popped out into PiP!)
+        // BORDERLESS FULLSCREEN-ONLY DESKTOP WINDOW (hides cleanly when popped out into PiP!)
         val mainWindowState = rememberWindowState(placement = WindowPlacement.Fullscreen)
         LaunchedEffect(isPip) {
             if (!isPip) {
@@ -146,63 +310,94 @@ fun main() {
             }
         }
 
-        val screenWidthDp = remember(mainWindowState.size) {
-            mainWindowState.size.width.value.toInt().takeIf { it > 400 } ?: 1440
-        }
-        val screenHeightDp = remember(mainWindowState.size) {
-            mainWindowState.size.height.value.toInt().takeIf { it > 300 } ?: 900
-        }
-
-        Window(
-            onCloseRequest = ::cleanExit,
-            state = mainWindowState,
-            visible = !isPip,
-            title = "Nanami Anime",
-            icon = brandIcon?.let { BitmapPainter(it) },
-            onPreviewKeyEvent = { keyEvent ->
-                handleGlobalKeyEvent(keyEvent, playbackController, navBackInvoker.value)
-            }
-        ) {
-            CompositionLocalProvider(
-                LocalContext provides desktopContext,
-                LocalConfiguration provides DesktopConfiguration(
-                    screenWidthDp = screenWidthDp,
-                    screenHeightDp = screenHeightDp,
-                    smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
-                )
-            ) {
-                MaterialTheme(colorScheme = NanamiColors) {
-                    NanamiRealAndroidDesktopApp(
-                        context = desktopContext,
-                        prefs = prefs,
-                        playbackController = playbackController,
-                        brandIcon = brandIcon,
-                        mediaRefreshTrigger = mediaRefreshTrigger,
-                        onRegisterBackHandler = { navBackInvoker.value = it },
-                        onExitApp = ::cleanExit
-                    )
-                }
-            }
-        }
-
-        // Borderless Always-On-Top PiP Window when user clicks PiP
-        val pipSession = watchSession
-        if (isPip && pipSession != null) {
-            val pipState = rememberWindowState(
-                size = DpSize(480.dp, 270.dp),
-                position = WindowPosition(Alignment.BottomEnd)
-            )
+        CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides windowExceptionFactory) {
             Window(
-                onCloseRequest = { playbackController.togglePip() },
-                state = pipState,
-                title = "${pipSession.playback.media.title} • PiP",
+                onCloseRequest = ::cleanExit,
+                state = mainWindowState,
+                visible = !isPip,
+                title = "Nanami Anime",
                 icon = brandIcon?.let { BitmapPainter(it) },
                 undecorated = true,
-                alwaysOnTop = true,
-                resizable = true
+                resizable = false,
+                onPreviewKeyEvent = { keyEvent ->
+                    handleGlobalKeyEvent(
+                        event = keyEvent,
+                        controller = playbackController,
+                        prefs = prefs,
+                        scope = appScope,
+                        onBack = navBackInvoker.value,
+                        onSelectTab = tabSelectInvoker.value
+                    )
+                }
             ) {
-                MaterialTheme(colorScheme = NanamiColors) {
-                    PipPlayerContent(controller = playbackController, session = pipSession)
+                val rootFocusManager = LocalFocusManager.current
+                SideEffect {
+                    focusManagerRef.value = rootFocusManager
+                    awtWindowRef.value = window
+                }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(CrunchyBgBlack)
+                        .onKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            when (keyEvent.key) {
+                                Key.DirectionUp -> moveNavFocus(FocusDirection.Up)
+                                Key.DirectionDown -> moveNavFocus(FocusDirection.Down)
+                                Key.DirectionLeft -> moveNavFocus(FocusDirection.Left)
+                                Key.DirectionRight -> moveNavFocus(FocusDirection.Right)
+                                else -> false
+                            }
+                        }
+                ) {
+                    val widthDp = maxWidth.value.toInt().takeIf { it > 320 } ?: 1440
+                    val heightDp = maxHeight.value.toInt().takeIf { it > 240 } ?: 900
+                    CompositionLocalProvider(
+                        LocalContext provides desktopContext,
+                        LocalConfiguration provides DesktopConfiguration(
+                            screenWidthDp = widthDp,
+                            screenHeightDp = heightDp,
+                            smallestScreenWidthDp = minOf(widthDp, heightDp)
+                        )
+                    ) {
+                        MaterialTheme(colorScheme = NanamiColors) {
+                            NanamiRealAndroidDesktopApp(
+                                context = desktopContext,
+                                prefs = prefs,
+                                playbackController = playbackController,
+                                brandIcon = brandIcon,
+                                mediaRefreshTrigger = mediaRefreshTrigger,
+                                onRegisterBackHandler = { navBackInvoker.value = it },
+                                onRegisterTabHandlers = { selectFn, cycleFn ->
+                                    tabSelectInvoker.value = selectFn
+                                    tabCycleInvoker.value = cycleFn
+                                },
+                                onExitApp = ::cleanExit
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Borderless Always-On-Top PiP Window when user clicks PiP
+            val pipSession = watchSession
+            if (isPip && pipSession != null) {
+                val pipState = rememberWindowState(
+                    size = DpSize(480.dp, 270.dp),
+                    position = WindowPosition(Alignment.BottomEnd)
+                )
+                Window(
+                    onCloseRequest = { playbackController.togglePip() },
+                    state = pipState,
+                    title = "${pipSession.playback.media.title} • PiP",
+                    icon = brandIcon?.let { BitmapPainter(it) },
+                    undecorated = true,
+                    alwaysOnTop = true,
+                    resizable = true
+                ) {
+                    MaterialTheme(colorScheme = NanamiColors) {
+                        PipPlayerContent(controller = playbackController, session = pipSession)
+                    }
                 }
             }
         }
@@ -217,6 +412,7 @@ private fun NanamiRealAndroidDesktopApp(
     brandIcon: ImageBitmap?,
     mediaRefreshTrigger: Int,
     onRegisterBackHandler: (() -> Boolean) -> Unit,
+    onRegisterTabHandlers: ((MainTab) -> Unit, (Int) -> Unit) -> Unit,
     onExitApp: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -255,6 +451,7 @@ private fun NanamiRealAndroidDesktopApp(
     var routeStack by remember { mutableStateOf<List<DesktopScreenRoute>>(listOf(DesktopScreenRoute.Tab(MainTab.HOME))) }
     val currentRoute = routeStack.lastOrNull() ?: DesktopScreenRoute.Tab(MainTab.HOME)
     val activeTab = (currentRoute as? DesktopScreenRoute.Tab)?.tab ?: MainTab.HOME
+    val composerHost = remember { AniListComposerHost() }
 
     // Shared Data States fed into Android's REAL DashboardScreen, ProfileScreen, SearchScreen, SettingsScreen
     var viewer by remember { mutableStateOf<AniListUser?>(null) }
@@ -263,7 +460,6 @@ private fun NanamiRealAndroidDesktopApp(
     var listsLoadFailed by remember { mutableStateOf(false) }
     var trendingList by remember { mutableStateOf<List<AnimeMedia>>(emptyList()) }
     var simulcastList by remember { mutableStateOf<List<AnimeMedia>>(emptyList()) }
-    var activitiesList by remember { mutableStateOf<List<AniListActivity>>(emptyList()) }
     var homeLoading by remember { mutableStateOf(true) }
     var homeLoadFailed by remember { mutableStateOf(false) }
     var selectedBrowseCategory by remember { mutableStateOf("For You") }
@@ -284,7 +480,7 @@ private fun NanamiRealAndroidDesktopApp(
     LaunchedEffect(Unit) {
         DesktopToastBus.messages.collect { msg ->
             toastMsg = msg
-            delay(3_000L)
+            delay(3_200L)
             if (toastMsg == msg) toastMsg = null
         }
     }
@@ -303,9 +499,9 @@ private fun NanamiRealAndroidDesktopApp(
             activeAccountId = activeAccountObj?.id
         )
     }
-    val watchingList = remember(mergedLists) { mergedLists["CURRENT"].orEmpty() }
+    val watchingList = remember(mergedLists) { mergedLists["Watching"].orEmpty().ifEmpty { mergedLists["CURRENT"].orEmpty() } }
     val librarySeeds = remember(mergedLists) {
-        mergedLists.values.asSequence().flatten().map { it.mediaId }.distinct().take(24).toList()
+        mergedLists.values.asSequence().flatten().map { it.mediaId }.distinct().take(12).toList()
     }
     val completedOffline = remember(offlineEpisodes) { offlineEpisodes.filter { it.isCompleted } }
     val offlineTotalBytes = remember(completedOffline) { completedOffline.sumOf { it.sizeBytes } }
@@ -326,6 +522,13 @@ private fun NanamiRealAndroidDesktopApp(
         routeStack = listOf(DesktopScreenRoute.Tab(tab))
     }
 
+    fun cycleTab(delta: Int) {
+        val tabs = MainTab.entries
+        val curIdx = tabs.indexOf(activeTab).coerceAtLeast(0)
+        val nextIdx = (curIdx + delta).mod(tabs.size)
+        selectTab(tabs[nextIdx])
+    }
+
     fun handleBack(): Boolean {
         val ws = playbackController.session.value
         if (ws != null && !ws.isMinimized && !ws.isPip) {
@@ -344,6 +547,11 @@ private fun NanamiRealAndroidDesktopApp(
             playbackController.minimize()
             return true
         }
+        if (composerHost.activeRequest != null) {
+            composerHost.activeRequest?.onDismiss?.invoke()
+            composerHost.activeRequest = null
+            return true
+        }
         // Let real Android screens' BackHandler run first (modals, edit sheets, voice actor popup, home collection!)
         if (DesktopBackDispatcher.dispatchBack()) return true
         if (routeStack.size > 1) {
@@ -357,7 +565,10 @@ private fun NanamiRealAndroidDesktopApp(
         return false
     }
 
-    SideEffect { onRegisterBackHandler(::handleBack) }
+    SideEffect {
+        onRegisterBackHandler(::handleBack)
+        onRegisterTabHandlers(::selectTab, ::cycleTab)
+    }
 
     fun startAniListSignIn() {
         if (signInBusy) return
@@ -388,11 +599,6 @@ private fun NanamiRealAndroidDesktopApp(
         coroutineScope {
             val tJob = async(Dispatchers.IO) { runCatching { AniListClient.getTrending(24) }.getOrNull() }
             val sJob = async(Dispatchers.IO) { runCatching { AniListClient.getSimulcastSchedule(24) }.getOrNull() }
-            val aJob = async(Dispatchers.IO) {
-                runCatching {
-                    AniListClient.getActivities(page = 1, perPage = 18, isFollowing = tok.isNotBlank(), token = tok.takeIf { it.isNotBlank() })
-                }.getOrDefault(emptyList())
-            }
             val listJob = if (tok.isNotBlank() && uname.isNotBlank()) {
                 listsLoading = true
                 async(Dispatchers.IO) { runCatching { AniListClient.getUserList(uname, tok) }.getOrNull() }
@@ -406,10 +612,9 @@ private fun NanamiRealAndroidDesktopApp(
             if (t == null && s == null) {
                 homeLoadFailed = true
             } else {
-                trendingList = t.orEmpty()
-                simulcastList = s.orEmpty()
+                if (t != null) trendingList = t
+                if (s != null) simulcastList = s
             }
-            activitiesList = aJob.await()
             if (listJob != null) {
                 val res = listJob.await()
                 if (res != null) {
@@ -436,6 +641,11 @@ private fun NanamiRealAndroidDesktopApp(
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 when (cat) {
+                    HENTAI_BROWSE_CATEGORY -> AniListClient.browseHentaiSuggestions(
+                        seedMediaIds = emptyList(),
+                        perPage = 36,
+                        token = session.token.ifBlank { null }
+                    )
                     "For You" -> if (librarySeeds.isNotEmpty()) AniListClient.getRecommendations(librarySeeds) else AniListClient.getTrending(36)
                     "Simulcast Calendar" -> AniListClient.getSimulcastSchedule(36)
                     "Trending Now" -> AniListClient.getTrending(36)
@@ -458,7 +668,10 @@ private fun NanamiRealAndroidDesktopApp(
         refreshDashboardAndLists()
     }
 
-    LaunchedEffect(selectedBrowseCategory, librarySeeds.size) {
+    // Lazy-load Search browse category ONLY when Search tab is opened (prevents AniList 429 on boot!)
+    val isSearchActive = currentRoute is DesktopScreenRoute.Tab && activeTab == MainTab.SEARCH
+    LaunchedEffect(isSearchActive, selectedBrowseCategory, librarySeeds.size) {
+        if (!isSearchActive) return@LaunchedEffect
         loadBrowseCategory(selectedBrowseCategory)
     }
 
@@ -479,7 +692,10 @@ private fun NanamiRealAndroidDesktopApp(
     val isSubScreen = currentRoute !is DesktopScreenRoute.Tab
     val miniPad = if (showMiniplayer) 88.dp else 0.dp
 
-    CompositionLocalProvider(LocalNanamiMiniplayerBottomPadding provides miniPad) {
+    CompositionLocalProvider(
+        LocalNanamiMiniplayerBottomPadding provides miniPad,
+        LocalAniListComposerHost provides composerHost
+    ) {
         Box(modifier = Modifier.fillMaxSize().background(CrunchyBgBlack)) {
             Row(modifier = Modifier.fillMaxSize()) {
                 // Left NavigationRail + Desktop-only Phone-Simulated Sidebar Dock
@@ -567,16 +783,16 @@ private fun NanamiRealAndroidDesktopApp(
                                             user = viewer,
                                             anilistToken = session.token,
                                             watchingList = watchingList,
-                                            trendingList = trendingList,
-                                            simulcastList = simulcastList,
-                                            activitiesList = activitiesList,
+                                            trendingList = trendingList.filterNsfw(hideNsfwContent),
+                                            simulcastList = simulcastList.filterNsfw(hideNsfwContent),
+                                            activitiesList = emptyList(),
                                             isLoading = homeLoading,
                                             onRefresh = { scope.launch { refreshDashboardAndLists() } },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser,
                                             onOpenSocial = { selectTab(MainTab.SOCIAL) },
-                                            onActivityPosted = { created -> activitiesList = listOf(created) + activitiesList },
-                                            onActivityDeleted = { id -> activitiesList = activitiesList.filterNot { it.id == id } },
+                                            onActivityPosted = {},
+                                            onActivityDeleted = {},
                                             loadFailed = homeLoadFailed,
                                             onLoginClick = ::startAniListSignIn,
                                             hideNsfwContent = hideNsfwContent,
@@ -584,7 +800,7 @@ private fun NanamiRealAndroidDesktopApp(
                                         )
 
                                         MainTab.LISTS -> ProfileScreen(
-                                            allLists = mergedLists,
+                                            allLists = mergedLists.mapValues { (_, entries) -> entries.filterNsfw(hideNsfwContent) },
                                             anilistToken = session.token,
                                             prefs = prefs,
                                             hideNsfwContent = hideNsfwContent,
@@ -601,7 +817,7 @@ private fun NanamiRealAndroidDesktopApp(
 
                                         MainTab.SEARCH -> SearchScreen(
                                             anilistToken = session.token,
-                                            browseItems = browseItems,
+                                            browseItems = browseItems.filterNsfw(hideNsfwContent),
                                             hideNsfwContent = hideNsfwContent,
                                             nsfwEnabled = !hideNsfwContent,
                                             isBrowseLoading = browseLoading,
@@ -626,8 +842,8 @@ private fun NanamiRealAndroidDesktopApp(
                                             onBack = { handleBack() },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser,
-                                            onActivityPosted = { created -> activitiesList = listOf(created) + activitiesList },
-                                            onActivityDeleted = { id -> activitiesList = activitiesList.filterNot { it.id == id } }
+                                            onActivityPosted = {},
+                                            onActivityDeleted = {}
                                         )
 
                                         MainTab.ACCOUNT -> SettingsScreen(
@@ -714,6 +930,22 @@ private fun NanamiRealAndroidDesktopApp(
                 }
             }
 
+            composerHost.activeRequest?.let { req ->
+                AniListPostComposerOverlay(
+                    title = req.title,
+                    submitLabel = req.submitLabel,
+                    placeholder = req.placeholder,
+                    initialText = req.initialText,
+                    viewerName = req.viewerName,
+                    viewerAvatar = req.viewerAvatar,
+                    onDismiss = {
+                        composerHost.activeRequest = null
+                        req.onDismiss()
+                    },
+                    onSubmit = req.onSubmit
+                )
+            }
+
             // Toast Overlay (renders android.widget.Toast.makeText(...) natively!)
             if (!toastMsg.isNullOrBlank()) {
                 Surface(
@@ -741,12 +973,12 @@ private fun NanamiRealAndroidDesktopApp(
     if (showWhatsNew && activeRemoteNotice == null) {
         WhatsNewDialog(
             versionName = DesktopBuildInfo.VERSION_NAME,
-            headline = "True 1:1 Android + Desktop Kotlin Multiplatform Edition",
+            headline = "Unified Multiplatform Desktop Edition",
             highlights = listOf(
-                "Runs the exact same Compose UI screens, OLED theme, AniList Markdown social feed, and stream resolvers as Nanami Anime Android.",
-                "Fullscreen-first desktop interface with the Phone-Simulated Sidebar Dock (+ / - System Volume Rocker, Back, PiP, and Exit).",
-                "Zero-HWND libmpv Skia rendering eliminates fullscreen black screens, double progress bars, and frozen player buttons.",
-                "Includes HentaiCity & HentaiGasm adult mirrors, cross-source Hstream + OpenSubtitles v3+ subtitles, dual Sub/Dub countdowns, and resilient offline downloads."
+                "Shares the exact same screens, OLED theme, AniList social feed, and watch features as Nanami Anime on mobile.",
+                "True borderless fullscreen shell with Phone-Simulated Sidebar Dock (+ / - Volume, Back, PiP, and Exit) and smooth drag-to-scroll.",
+                "Responsive 2-column widescreen Series Details layout with seamless keyboard, TV remote, and gamepad navigation.",
+                "Smooth seekbar scrubbing, clean source switching, expanded subtitle support, and resilient offline downloads."
             ),
             onDismiss = {
                 showWhatsNew = false
@@ -795,13 +1027,36 @@ private fun NanamiRealAndroidDesktopApp(
 private fun handleGlobalKeyEvent(
     event: KeyEvent,
     controller: DesktopPlaybackController,
-    onBack: () -> Boolean
+    prefs: MAnimePrefs,
+    scope: CoroutineScope,
+    onBack: () -> Boolean,
+    onSelectTab: (MainTab) -> Unit
 ): Boolean {
     if (event.type != KeyEventType.KeyDown) return false
-    if (event.key == Key.Escape) return onBack()
+    if (event.key == Key.Escape || event.key == Key.Back) return onBack()
+
+    if (event.key == Key.Tab) {
+        DesktopNavFocusState.enterNavMode()
+        return false
+    }
+
+    if (event.isAltPressed) {
+        val tab = when (event.key) {
+            Key.One -> MainTab.HOME
+            Key.Two -> MainTab.LISTS
+            Key.Three -> MainTab.SEARCH
+            Key.Four -> MainTab.SOCIAL
+            Key.Five -> MainTab.ACCOUNT
+            else -> null
+        }
+        if (tab != null) {
+            onSelectTab(tab)
+            return true
+        }
+    }
 
     val watch = controller.session.value
-    val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen
+    val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen && !watch.settingsSheetOpen
     if (!activeWatch) return false
 
     return when (event.key) {
@@ -817,12 +1072,41 @@ private fun handleGlobalKeyEvent(
             controller.mpv.seekRelative(10.0)
             true
         }
+        Key.DirectionUp -> {
+            val next = (controller.mpvState.value.volume + 5).coerceIn(0, 150)
+            controller.mpv.setMuted(false)
+            controller.mpv.setVolume(next)
+            scope.launch {
+                prefs.setDesktopMuted(false)
+                prefs.setDesktopVolume(next)
+            }
+            true
+        }
+        Key.DirectionDown -> {
+            val next = (controller.mpvState.value.volume - 5).coerceIn(0, 150)
+            controller.mpv.setMuted(false)
+            controller.mpv.setVolume(next)
+            scope.launch {
+                prefs.setDesktopMuted(false)
+                prefs.setDesktopVolume(next)
+            }
+            true
+        }
         Key.F -> {
             controller.toggleVideoFullscreen()
             true
         }
+        Key.D -> {
+            scope.launch {
+                val cur = prefs.desktopDrawerOpen.first()
+                prefs.setDesktopDrawerOpen(!cur)
+            }
+            true
+        }
         Key.M -> {
-            controller.mpv.setMuted(!controller.mpvState.value.muted)
+            val nextMute = !controller.mpvState.value.muted
+            controller.mpv.setMuted(nextMute)
+            scope.launch { prefs.setDesktopMuted(nextMute) }
             true
         }
         Key.S -> {

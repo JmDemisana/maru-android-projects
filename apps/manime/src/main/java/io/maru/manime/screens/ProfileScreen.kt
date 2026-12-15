@@ -12,6 +12,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -42,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +61,10 @@ import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isDesktopDevice
+import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiPagerDragScroll
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -156,7 +162,13 @@ fun ProfileScreen(
     val scope = rememberCoroutineScope()
     val formFactor = rememberDeviceFormFactor()
     val isTv = formFactor == NanamiDeviceFormFactor.TV
-    val posterMinSize = if (formFactor == NanamiDeviceFormFactor.PHONE) 140.dp else 156.dp
+    val isDesktop = isDesktopDevice()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val posterMinSize = when {
+        formFactor == NanamiDeviceFormFactor.PHONE -> 140.dp
+        screenWidthDp >= 1280 -> 176.dp
+        else -> 156.dp
+    }
     val allOfflineEpisodes by TorrentStreamService.offlineEpisodes.collectAsState()
     val knownDubIds by KnownDubRegistry.dubbedIds.collectAsState()
     val offlineEpisodes = remember(allOfflineEpisodes, hideNsfwContent) {
@@ -360,6 +372,7 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(CrunchyBgBlack)
+                .nanamiDragScroll(tabListState, Orientation.Horizontal)
                 .selectableGroup(),
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -475,7 +488,9 @@ fun ProfileScreen(
             state = pagerState,
             beyondViewportPageCount = 1,
             key = { page -> availableCategories.getOrNull(page) ?: page },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .nanamiPagerDragScroll(pagerState)
         ) { page ->
             val activeCat = availableCategories.getOrNull(page) ?: return@HorizontalPager
             if (activeCat == "Downloads") {
@@ -485,9 +500,11 @@ fun ProfileScreen(
                     }
                 } else if (offlineEpisodes.isEmpty()) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        NanamiAnimeCastInfoNoticeCard(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
+                        if (!isDesktop) {
+                            NanamiAnimeCastInfoNoticeCard(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                        }
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -497,7 +514,11 @@ fun ProfileScreen(
                                 Icon(Icons.Default.CloudDownload, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(44.dp))
                                 Text("No Downloads Yet", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "Tap the download icon next to any episode to save it privately inside Nanami Anime for offline viewing or TV casting.",
+                                    if (isDesktop) {
+                                        "Click the download button on any episode to save it privately inside Nanami Anime for instant zero-buffer offline playback."
+                                    } else {
+                                        "Tap the download icon next to any episode to save it privately inside Nanami Anime for offline viewing or TV casting."
+                                    },
                                     color = MaruTextMuted,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center
@@ -596,10 +617,13 @@ fun ProfileScreen(
                     }
 
                     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+                    val downloadsGridState = rememberLazyGridState()
                     LazyVerticalGrid(
+                        state = downloadsGridState,
                         columns = GridCells.Adaptive(posterMinSize),
                         modifier = Modifier
                             .fillMaxSize()
+                            .nanamiDragScroll(downloadsGridState, Orientation.Vertical)
                             .padding(horizontal = 16.dp),
                         contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp + miniBottom),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -607,7 +631,9 @@ fun ProfileScreen(
                     ) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "dl_cast_notice") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NanamiAnimeCastInfoNoticeCard()
+                                if (!isDesktop) {
+                                    NanamiAnimeCastInfoNoticeCard()
+                                }
                                 val doneCount = offlineEpisodes.count { it.isCompleted }
                                 val summaryParts = buildList {
                                     if (doneCount > 0) {
@@ -941,10 +967,13 @@ fun ProfileScreen(
                         }
 
                         val miniBottom = LocalNanamiMiniplayerBottomPadding.current
+                        val libGridState = rememberLazyGridState()
                         LazyVerticalGrid(
+                            state = libGridState,
                             columns = GridCells.Adaptive(posterMinSize),
                             modifier = Modifier
                                 .fillMaxSize()
+                                .nanamiDragScroll(libGridState, Orientation.Vertical)
                                 .padding(horizontal = 16.dp),
                             contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp + miniBottom),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),

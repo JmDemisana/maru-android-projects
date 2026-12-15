@@ -49,7 +49,9 @@ jobs:
       - name: Resolve Desktop Rotator version
         shell: pwsh
         run: |
-          $baseVer = "2.3.0"
+          $mobileGradle = Get-Content "apps/manime/build.gradle.kts" -Raw
+          $m = [regex]::Match($mobileGradle, 'versionName\s*=\s*.*?"([0-9]+\.[0-9]+\.[0-9]+)"')
+          $baseVer = if ($m.Success) { $m.Groups[1].Value } else { "2.2.3" }
           $rotatorVer = "$baseVer-rotator.$env:GITHUB_RUN_NUMBER"
           $verCode = 2000 + [int]$env:GITHUB_RUN_NUMBER
           "NANAMI_ANIME_DESKTOP_VERSION=$rotatorVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

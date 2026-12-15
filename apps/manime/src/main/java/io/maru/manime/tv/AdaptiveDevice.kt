@@ -5,6 +5,13 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.StatFs
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -16,12 +23,16 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -31,6 +42,19 @@ internal enum class NanamiDeviceFormFactor {
     TABLET,
     TV,
 }
+
+internal fun isDesktopDevice(): Boolean = false
+
+internal fun isWidescreenWidth(screenWidthDp: Int): Boolean = screenWidthDp >= 840
+
+internal fun Modifier.nanamiDragScroll(
+    state: ScrollableState,
+    orientation: Orientation,
+): Modifier = this
+
+internal fun Modifier.nanamiPagerDragScroll(
+    pagerState: PagerState,
+): Modifier = this
 
 @Suppress("DEPRECATION")
 internal fun isAndroidTv(context: Context): Boolean {
@@ -96,30 +120,57 @@ private fun computeDirectoryBytes(file: File): Long {
 }
 
 /**
- * Adds a high-contrast focus outline and gentle scale transform when focused via TV D-pad or keyboard,
- * without interfering with normal touch interactions.
+ * Adds a sleek, console-style focus ring and gentle lift ONLY while navigating with TV remote,
+ * gamepad, or keyboard (InputMode.Keyboard), fading away cleanly during touch/pointer use so
+ * there is never an awkward static box left over the UI.
  */
 internal fun Modifier.nanamiFocusHighlight(
     accentColor: Color,
     cornerRadius: Dp = 8.dp,
-    focusedScale: Float = 1.035f,
-    strokeWidth: Dp = 2.5.dp,
+    focusedScale: Float = 1.024f,
+    strokeWidth: Dp = 1.8.dp,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
+    val inputMode = LocalInputModeManager.current.inputMode
+    val isTv = rememberDeviceFormFactor() == NanamiDeviceFormFactor.TV
+    val showRing = focused && (isTv || inputMode == InputMode.Keyboard)
+    val scale by animateFloatAsState(
+        targetValue = if (showRing) focusedScale else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "focus_scale"
+    )
+    val ringAlpha by animateFloatAsState(
+        targetValue = if (showRing) 1f else 0f,
+        animationSpec = tween(durationMillis = 130),
+        label = "focus_alpha"
+    )
     this
-        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+        .onFocusChanged { focused = it.isFocused }
         .graphicsLayer {
-            val scale = if (focused) focusedScale else 1f
             scaleX = scale
             scaleY = scale
         }
         .drawWithContent {
             drawContent()
-            if (focused) {
+            if (ringAlpha > 0.01f) {
                 val r = cornerRadius.toPx()
                 val stroke = strokeWidth.toPx()
+                val half = stroke / 2f
+                val insetSize = Size(
+                    width = (size.width - stroke).coerceAtLeast(0f),
+                    height = (size.height - stroke).coerceAtLeast(0f)
+                )
                 drawRoundRect(
-                    color = accentColor,
+                    color = accentColor.copy(alpha = 0.22f * ringAlpha),
+                    topLeft = Offset(half, half),
+                    size = insetSize,
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = stroke * 2.2f),
+                )
+                drawRoundRect(
+                    color = accentColor.copy(alpha = 0.92f * ringAlpha),
+                    topLeft = Offset(half, half),
+                    size = insetSize,
                     cornerRadius = CornerRadius(r, r),
                     style = Stroke(width = stroke),
                 )

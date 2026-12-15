@@ -1,18 +1,62 @@
 package io.maru.manime.tv
 
 import android.content.Context
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
+
+/**
+ * Tracks whether Desktop is currently in keyboard/gamepad/remote navigation mode
+ * vs mouse pointer mode so the focus halo appears ONLY during controller/key navigation
+ * and fades away immediately when moving the mouse.
+ */
+object DesktopNavFocusState {
+    private val _isNavMode = MutableStateFlow(false)
+    val isNavMode: StateFlow<Boolean> = _isNavMode.asStateFlow()
+
+    fun enterNavMode() {
+        if (!_isNavMode.value) _isNavMode.value = true
+    }
+
+    fun exitNavMode() {
+        if (_isNavMode.value) _isNavMode.value = false
+    }
+}
 
 internal enum class NanamiDeviceFormFactor {
     PHONE,
@@ -22,8 +66,158 @@ internal enum class NanamiDeviceFormFactor {
 
 internal fun isAndroidTv(context: Context): Boolean = false
 
+internal fun isDesktopDevice(): Boolean = true
+
+internal fun isWidescreenWidth(screenWidthDp: Int): Boolean = screenWidthDp >= 840
+
 @Composable
 internal fun rememberDeviceFormFactor(): NanamiDeviceFormFactor = NanamiDeviceFormFactor.TABLET
+
+/**
+ * Simulates silky touchscreen grab-and-drag scrolling + inertial fling with a mouse on Desktop,
+ * while preserving crisp normal clicks (movement within 7px slop never gets consumed).
+ */
+internal fun Modifier.nanamiDragScroll(
+    state: ScrollableState,
+    orientation: Orientation,
+): Modifier = composed {
+    val scope = rememberCoroutineScope()
+    var flingJob by remember { mutableStateOf<Job?>(null) }
+
+    this.pointerInput(state, orientation) {
+        val slop = 7f
+        val decay = exponentialDecay<Float>(frictionMultiplier = 1.65f)
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.type != PointerType.Mouse) return@awaitEachGesture
+            flingJob?.cancel()
+            flingJob = null
+
+            val tracker = VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            var dragging = false
+            var totalX = 0f
+            var totalY = 0f
+
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                    if (dragging) {
+                        // Consume release so dragging across a poster/button never fires an accidental click
+                        change.consume()
+                        val velocity = tracker.calculateVelocity()
+                        val rawV = if (orientation == Orientation.Horizontal) velocity.x else velocity.y
+                        val v = rawV.coerceIn(-4500f, 4500f)
+                        if (abs(v) > 90f) {
+                            flingJob = scope.launch {
+                                runCatching {
+                                    state.scroll {
+                                        var prev = 0f
+                                        animateDecay(initialValue = 0f, initialVelocity = -v, animationSpec = decay) { value, _ ->
+                                            val d = value - prev
+                                            prev = value
+                                            if (abs(d) > 0.05f) scrollBy(d)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break
+                }
+
+                val delta = change.positionChange()
+                totalX += delta.x
+                totalY += delta.y
+                tracker.addPosition(change.uptimeMillis, change.position)
+
+                if (!dragging) {
+                    val primary = if (orientation == Orientation.Horizontal) abs(totalX) else abs(totalY)
+                    val cross = if (orientation == Orientation.Horizontal) abs(totalY) else abs(totalX)
+                    if (primary > slop && primary > cross * 1.15f) {
+                        dragging = true
+                        val initialStep = if (orientation == Orientation.Horizontal) -totalX else -totalY
+                        change.consume()
+                        scope.launch { state.scrollBy(initialStep) }
+                    } else if (cross > slop * 1.6f && cross > primary * 1.4f) {
+                        // User is dragging along the perpendicular axis; yield cleanly to parent/child
+                        break
+                    }
+                } else {
+                    val step = if (orientation == Orientation.Horizontal) -delta.x else -delta.y
+                    change.consume()
+                    if (abs(step) > 0.05f) {
+                        scope.launch { state.scrollBy(step) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Simulates touchscreen horizontal swipe with mouse drag on HorizontalPager (Hero Spotlight, My Lists).
+ */
+internal fun Modifier.nanamiPagerDragScroll(
+    pagerState: PagerState,
+): Modifier = composed {
+    val scope = rememberCoroutineScope()
+    this.pointerInput(pagerState) {
+        val slop = 9f
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.type != PointerType.Mouse) return@awaitEachGesture
+            val tracker = VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            var dragging = false
+            var totalX = 0f
+            var totalY = 0f
+
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                    if (dragging) {
+                        change.consume()
+                        val vx = tracker.calculateVelocity().x
+                        val count = pagerState.pageCount
+                        if (count > 1) {
+                            val current = pagerState.currentPage
+                            val target = when {
+                                vx < -320f || totalX < -size.width * 0.16f -> (current + 1).coerceAtMost(count - 1)
+                                vx > 320f || totalX > size.width * 0.16f -> (current - 1).coerceAtLeast(0)
+                                else -> current
+                            }
+                            scope.launch { runCatching { pagerState.animateScrollToPage(target) } }
+                        }
+                    }
+                    break
+                }
+
+                val delta = change.positionChange()
+                totalX += delta.x
+                totalY += delta.y
+                tracker.addPosition(change.uptimeMillis, change.position)
+
+                if (!dragging) {
+                    if (abs(totalX) > slop && abs(totalX) > abs(totalY) * 1.25f) {
+                        dragging = true
+                        change.consume()
+                        scope.launch { pagerState.scrollBy(-totalX) }
+                    } else if (abs(totalY) > slop * 1.5f && abs(totalY) > abs(totalX) * 1.3f) {
+                        break
+                    }
+                } else {
+                    change.consume()
+                    if (abs(delta.x) > 0.05f) {
+                        scope.launch { pagerState.scrollBy(-delta.x) }
+                    }
+                }
+            }
+        }
+    }
+}
 
 internal fun computeTvStreamCacheLimitBytes(availableBytes: Long): Long {
     if (availableBytes <= 0L) return 96L * 1024L * 1024L
@@ -56,24 +250,49 @@ internal fun enforceStreamCacheBudget(rootDir: File, maxBytes: Long) {
 internal fun Modifier.nanamiFocusHighlight(
     accentColor: Color,
     cornerRadius: Dp = 8.dp,
-    focusedScale: Float = 1.02f,
-    strokeWidth: Dp = 2.dp,
+    focusedScale: Float = 1.022f,
+    strokeWidth: Dp = 1.8.dp,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
+    val navMode by DesktopNavFocusState.isNavMode.collectAsState()
+    val showRing = focused && navMode
+    val scale by animateFloatAsState(
+        targetValue = if (showRing) focusedScale else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "desk_focus_scale"
+    )
+    val ringAlpha by animateFloatAsState(
+        targetValue = if (showRing) 1f else 0f,
+        animationSpec = tween(durationMillis = 130),
+        label = "desk_focus_alpha"
+    )
     this
-        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+        .onFocusChanged { focused = it.isFocused }
         .graphicsLayer {
-            val scale = if (focused) focusedScale else 1f
             scaleX = scale
             scaleY = scale
         }
         .drawWithContent {
             drawContent()
-            if (focused) {
+            if (ringAlpha > 0.01f) {
                 val r = cornerRadius.toPx()
                 val stroke = strokeWidth.toPx()
+                val half = stroke / 2f
+                val insetSize = Size(
+                    width = (size.width - stroke).coerceAtLeast(0f),
+                    height = (size.height - stroke).coerceAtLeast(0f)
+                )
                 drawRoundRect(
-                    color = accentColor,
+                    color = accentColor.copy(alpha = 0.22f * ringAlpha),
+                    topLeft = Offset(half, half),
+                    size = insetSize,
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = stroke * 2.2f),
+                )
+                drawRoundRect(
+                    color = accentColor.copy(alpha = 0.92f * ringAlpha),
+                    topLeft = Offset(half, half),
+                    size = insetSize,
                     cornerRadius = CornerRadius(r, r),
                     style = Stroke(width = stroke),
                 )
