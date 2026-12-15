@@ -38,13 +38,13 @@ internal fun formatNanamiVersionLabel(rawVersion: String): String {
  * and always re-readable from Settings -> About -> What's New.
  */
 internal object NanamiReleaseNotes {
-    const val HEADLINE = "Release 21: Rate-limit proof AniList, strict Release-only updater, and Desktop player polish"
+    const val HEADLINE = "Release 22: Cleaner non-clickable Cast cards, rate-limit proof AniList, and Release-only updater"
 
     val HIGHLIGHTS: List<String> = listOf(
-        "Check for Updates now strictly updates to official Releases only, while Install Latest Rotator skips redundant re-downloads when you are already up to date.",
-        "Rate-limit proof AniList client: bounded TTL caching, 6-hour stale-if-error fallback, in-flight deduplication, adaptive pacing, and clear friendly messaging if AniList ever hits rate limits.",
-        "Desktop polish: universal Esc key acting as the sidebar Back button everywhere and a cleaner seekbar with the clipped hover tooltip removed.",
-        "Unified Release numbering across Nanami Anime and Nanami Movies on Android and Desktop (Release N for stable, Rotator N-01 for testing builds).",
+        "Cast cards on Anime Detail pages (Android and Desktop) are now clean display-only cards and no longer open an empty voice actor page when tapped.",
+        "Check for Updates strictly updates to official Releases only, while Install Latest Rotator skips redundant re-downloads when already up to date.",
+        "Rate-limit proof AniList client with bounded TTL caching, 6-hour stale-if-error fallback, in-flight deduplication, adaptive pacing, and clear friendly messaging.",
+        "Desktop polish: universal Esc acting as the sidebar Back button everywhere and a cleaner seekbar with the hover tooltip removed.",
         "Widescreen Detail view with crisp left-pane hero backdrop, full 6-button Android TV remote navigation, unified QR + Browser sign-in, and icon-only 4K Android TV cards."
     )
 }
