@@ -759,21 +759,21 @@ private fun NanamiRealAndroidDesktopApp(
 
     fun openAnime(media: AnimeMedia) {
         if (watchSession != null && !watchSession!!.isMinimized) {
-            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.closeSession() else playbackController.minimize()
         }
         routeStack = routeStack + DesktopScreenRoute.Anime(media, depth = routeStack.size, navId = nextNavId++)
     }
 
     fun openUser(username: String) {
         if (watchSession != null && !watchSession!!.isMinimized) {
-            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.closeSession() else playbackController.minimize()
         }
         routeStack = routeStack + DesktopScreenRoute.User(username, depth = routeStack.size, navId = nextNavId++)
     }
 
     fun selectTab(tab: MainTab) {
         if (watchSession != null && !watchSession!!.isMinimized) {
-            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.closeSession() else playbackController.minimize()
         }
         routeStack = listOf(DesktopScreenRoute.Tab(tab))
     }
@@ -813,7 +813,7 @@ private fun NanamiRealAndroidDesktopApp(
                 return true
             }
             if (NanamiTheaterModeState.isTheaterMode.value) {
-                playbackController.close()
+                playbackController.closeSession()
             } else {
                 playbackController.minimize()
             }
@@ -993,7 +993,7 @@ private fun NanamiRealAndroidDesktopApp(
     val isTheaterMode = rememberIsTheaterMode()
     LaunchedEffect(isTheaterMode, watchSession?.isMinimized) {
         if (isTheaterMode && watchSession?.isMinimized == true) {
-            playbackController.close()
+            playbackController.closeSession()
         }
     }
     val mpvState by playbackController.mpvState.collectAsState()

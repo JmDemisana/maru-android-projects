@@ -808,7 +808,7 @@ private fun NanamiMoviesDesktopApp(
     fun openDetail(title: MovieTitle) {
         if (hideMature && title.isMature) return
         if (watchSession != null && !watchSession!!.isMinimized) {
-            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.closeSession() else playbackController.minimize()
         }
         if ((routeStack.lastOrNull() as? MoviesDesktopRoute.Detail)?.title?.ref == title.ref) return
         routeStack = routeStack + MoviesDesktopRoute.Detail(title, depth = routeStack.size, navId = nextNavId++)
@@ -816,7 +816,7 @@ private fun NanamiMoviesDesktopApp(
 
     fun selectTab(tab: MoviesDesktopTab) {
         if (watchSession != null && !watchSession!!.isMinimized) {
-            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.closeSession() else playbackController.minimize()
         }
         routeStack = listOf(MoviesDesktopRoute.Tab(tab))
     }
@@ -855,7 +855,7 @@ private fun NanamiMoviesDesktopApp(
                 return true
             }
             if (NanamiTheaterModeState.isTheaterMode.value) {
-                playbackController.close()
+                playbackController.closeSession()
             } else {
                 playbackController.minimize()
             }
@@ -1009,7 +1009,7 @@ private fun NanamiMoviesDesktopApp(
     val isTheaterMode = rememberIsTheaterMode()
     LaunchedEffect(isTheaterMode, watchSession?.isMinimized) {
         if (isTheaterMode && watchSession?.isMinimized == true) {
-            playbackController.close()
+            playbackController.closeSession()
         }
     }
     val mpvState by playbackController.mpvState.collectAsState()
