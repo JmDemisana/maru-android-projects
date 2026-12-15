@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
@@ -22,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -87,6 +89,7 @@ fun NanamiAdaptiveNavigationRail(
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(12.dp))
+                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 12.dp)
                 .clickable(onClick = onBrandClick),
             contentAlignment = Alignment.Center
         ) {
@@ -114,7 +117,9 @@ fun NanamiAdaptiveNavigationRail(
 
         if (!phoneFocusMode) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusGroup(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -285,7 +290,7 @@ fun DesktopPhoneDockControls(
                     .width(52.dp)
                     .height(40.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                    .focusProperties { canFocus = false }
                     .background(if (backHovered) Color.White.copy(alpha = 0.12f) else Color.Transparent)
                     .clickable(interactionSource = backInteraction, indication = null, onClick = onBack),
                 contentAlignment = Alignment.Center
@@ -344,7 +349,7 @@ private fun PhoneDockIconButton(
     val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = modifier
-            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+            .focusProperties { canFocus = false }
             .background(if (hovered) hoverBg else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -411,6 +416,8 @@ fun NanamiTopBar(
     activeAvatarUrl: String?,
     isLoggedIn: Boolean,
     savedAccounts: List<SavedAniListAccount>,
+    isRefreshing: Boolean = false,
+    onRefreshClick: (() -> Unit)? = null,
     onBrandClick: () -> Unit,
     onSignInClick: () -> Unit,
     onSwitchAccount: (SavedAniListAccount) -> Unit,
@@ -424,6 +431,7 @@ fun NanamiTopBar(
             .fillMaxWidth()
             .height(58.dp)
             .background(CrunchyBgBlack)
+            .focusGroup()
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -435,7 +443,9 @@ fun NanamiTopBar(
                     withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) { append("anime") }
                 },
                 fontSize = 19.sp,
-                modifier = Modifier.clickable(onClick = onBrandClick)
+                modifier = Modifier
+                    .focusProperties { canFocus = false }
+                    .clickable(onClick = onBrandClick)
             )
         } else {
             Text(
@@ -454,93 +464,129 @@ fun NanamiTopBar(
             )
         }
 
-        Box {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = CrunchyCardBg,
-                border = BorderStroke(1.dp, if (isLoggedIn) CrunchyOrange else CrunchyBorder),
-                modifier = Modifier.clickable {
-                    if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
-                    else menuExpanded = true
-                }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (onRefreshClick != null) {
+                Surface(
+                    onClick = onRefreshClick,
+                    enabled = !isRefreshing,
+                    shape = CircleShape,
+                    color = CrunchyCardBg,
+                    border = BorderStroke(1.dp, CrunchyBorder),
+                    modifier = Modifier
+                        .size(32.dp)
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 16.dp)
                 ) {
-                    if (!activeAvatarUrl.isNullOrBlank()) {
-                        CrossfadeImage(
-                            model = activeAvatarUrl,
-                            contentDescription = activeUsername,
-                            modifier = Modifier.size(20.dp).clip(CircleShape)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.AccountCircle,
-                            contentDescription = null,
-                            tint = CrunchyOrange,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Text(
-                        text = if (isLoggedIn && activeUsername.isNotBlank()) activeUsername else "Sign In",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (isLoggedIn || savedAccounts.isNotEmpty()) {
-                        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(16.dp))
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                color = CrunchyOrange,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Refresh (F5)",
+                                tint = Color(0xFFD5D8E4),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.background(CrunchySurface).widthIn(min = 215.dp)
-            ) {
-                savedAccounts.forEach { acc ->
-                    val isActive = isLoggedIn && acc.username.equals(activeUsername, ignoreCase = true)
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (isActive) "${acc.username} (Active)" else acc.username,
-                                color = if (isActive) CrunchyOrange else Color.White,
-                                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
-                                fontSize = 13.sp
+            Box {
+                Surface(
+                    onClick = {
+                        if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
+                        else menuExpanded = true
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = CrunchyCardBg,
+                    border = BorderStroke(1.dp, if (isLoggedIn) CrunchyOrange else CrunchyBorder),
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!activeAvatarUrl.isNullOrBlank()) {
+                            CrossfadeImage(
+                                model = activeAvatarUrl,
+                                contentDescription = activeUsername,
+                                modifier = Modifier.size(20.dp).clip(CircleShape)
                             )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onSwitchAccount(acc)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.AccountCircle,
+                                contentDescription = null,
+                                tint = CrunchyOrange,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
-                    )
-                }
-                HorizontalDivider(color = CrunchyBorder)
-                DropdownMenuItem(
-                    text = { Text("Add AniList Account", color = CrunchyTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
-                    onClick = {
-                        menuExpanded = false
-                        onSignInClick()
+                        Text(
+                            text = if (isLoggedIn && activeUsername.isNotBlank()) activeUsername else "Sign In",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isLoggedIn || savedAccounts.isNotEmpty()) {
+                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(16.dp))
+                        }
                     }
-                )
-                if (isLoggedIn) {
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(CrunchySurface).widthIn(min = 215.dp)
+                ) {
+                    savedAccounts.forEach { acc ->
+                        val isActive = isLoggedIn && acc.username.equals(activeUsername, ignoreCase = true)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isActive) "${acc.username} (Active)" else acc.username,
+                                    color = if (isActive) CrunchyOrange else Color.White,
+                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                    fontSize = 13.sp
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onSwitchAccount(acc)
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = CrunchyBorder)
                     DropdownMenuItem(
-                        text = { Text("Switch to Guest Mode", color = MaruTextMuted, fontSize = 13.sp) },
+                        text = { Text("Add AniList Account", color = CrunchyTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
                         onClick = {
                             menuExpanded = false
-                            onUseGuest()
+                            onSignInClick()
+                        }
+                    )
+                    if (isLoggedIn) {
+                        DropdownMenuItem(
+                            text = { Text("Switch to Guest Mode", color = MaruTextMuted, fontSize = 13.sp) },
+                            onClick = {
+                                menuExpanded = false
+                                onUseGuest()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Account & Settings", color = Color.White, fontSize = 13.sp) },
+                        onClick = {
+                            menuExpanded = false
+                            onManageAccount()
                         }
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text("Account & Settings", color = Color.White, fontSize = 13.sp) },
-                    onClick = {
-                        menuExpanded = false
-                        onManageAccount()
-                    }
-                )
             }
         }
     }

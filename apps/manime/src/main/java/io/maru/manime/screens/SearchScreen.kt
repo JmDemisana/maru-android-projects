@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
@@ -138,7 +139,9 @@ fun SearchScreen(
     }
 
     LaunchedEffect(browseGridState.isScrollInProgress, resultsGridState.isScrollInProgress, usersListState.isScrollInProgress) {
-        if (browseGridState.isScrollInProgress || resultsGridState.isScrollInProgress || usersListState.isScrollInProgress) {
+        if (!isDesktopDevice() && formFactor != NanamiDeviceFormFactor.TV &&
+            (browseGridState.isScrollInProgress || resultsGridState.isScrollInProgress || usersListState.isScrollInProgress)
+        ) {
             dismissKeyboard()
         }
     }

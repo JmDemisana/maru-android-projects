@@ -5,6 +5,7 @@ import android.widget.DesktopToastBus
 import androidx.activity.compose.DesktopBackDispatcher
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -14,6 +15,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -157,8 +159,11 @@ fun main() {
         val navBackInvoker = remember { mutableStateOf<() -> Boolean>({ false }) }
         val tabSelectInvoker = remember { mutableStateOf<(MainTab) -> Unit>({}) }
         val tabCycleInvoker = remember { mutableStateOf<(Int) -> Unit>({}) }
+        val refreshInvoker = remember { mutableStateOf<() -> Unit>({}) }
+        val isTextInputRouteRef = remember { mutableStateOf(false) }
         val focusManagerRef = remember { mutableStateOf<FocusManager?>(null) }
         val awtWindowRef = remember { mutableStateOf<java.awt.Window?>(null) }
+        var rootHasFocus by remember { mutableStateOf(false) }
         var mediaRefreshTrigger by remember { mutableStateOf(0) }
 
         val playbackController = remember {
@@ -186,7 +191,23 @@ fun main() {
         fun moveNavFocus(dir: FocusDirection): Boolean {
             val fm = focusManagerRef.value ?: return false
             DesktopNavFocusState.enterNavMode()
-            return fm.moveFocus(dir) || fm.moveFocus(FocusDirection.Next)
+            if (!rootHasFocus) {
+                // Entering keyboard/gamepad navigation from mouse/idle: land on the first logical item
+                fm.moveFocus(FocusDirection.Next)
+                return true
+            }
+            // Already focused: strictly move in the requested direction (never teleport to Next at boundaries!)
+            fm.moveFocus(dir)
+            return true
+        }
+
+        fun exitNavModeFromPointer() {
+            val wasNav = DesktopNavFocusState.isNavMode.value
+            DesktopNavFocusState.exitNavMode()
+            if (wasNav && !isTextInputRouteRef.value) {
+                // Clear stale keyboard focus so later arrow presses don't yank scroll back to an off-screen item
+                appScope.launch { focusManagerRef.value?.clearFocus(force = true) }
+            }
         }
 
         fun dispatchSyntheticEnter() {
@@ -228,7 +249,7 @@ fun main() {
                 if (ev is MouseEvent) {
                     when (ev.id) {
                         MouseEvent.MOUSE_PRESSED -> {
-                            DesktopNavFocusState.exitNavMode()
+                            exitNavModeFromPointer()
                             if (ev.button == 4) {
                                 appScope.launch { navBackInvoker.value.invoke() }
                             }
@@ -239,7 +260,7 @@ fun main() {
                             if (lastMouseX == Int.MIN_VALUE || abs(x - lastMouseX) + abs(y - lastMouseY) > 6) {
                                 lastMouseX = x
                                 lastMouseY = y
-                                DesktopNavFocusState.exitNavMode()
+                                exitNavModeFromPointer()
                             }
                         }
                     }
@@ -263,6 +284,8 @@ fun main() {
                         GamepadAction.CONFIRM -> {
                             if (activeVideoStage) {
                                 mpvPlayer.togglePlayPause()
+                            } else if (!rootHasFocus) {
+                                moveNavFocus(FocusDirection.Next)
                             } else {
                                 DesktopNavFocusState.enterNavMode()
                                 dispatchSyntheticEnter()
@@ -325,8 +348,11 @@ fun main() {
                         controller = playbackController,
                         prefs = prefs,
                         scope = appScope,
+                        rootHasFocus = rootHasFocus,
                         onBack = navBackInvoker.value,
-                        onSelectTab = tabSelectInvoker.value
+                        onSelectTab = tabSelectInvoker.value,
+                        onRefresh = refreshInvoker.value,
+                        onInitialArrow = { dir -> moveNavFocus(dir) }
                     )
                 }
             ) {
@@ -339,6 +365,8 @@ fun main() {
                     modifier = Modifier
                         .fillMaxSize()
                         .background(CrunchyBgBlack)
+                        .onFocusChanged { rootHasFocus = it.hasFocus }
+                        .focusGroup()
                         .onKeyEvent { keyEvent ->
                             if (keyEvent.type != KeyEventType.KeyDown) return@onKeyEvent false
                             when (keyEvent.key) {
@@ -372,6 +400,8 @@ fun main() {
                                     tabSelectInvoker.value = selectFn
                                     tabCycleInvoker.value = cycleFn
                                 },
+                                onRegisterRefreshHandler = { refreshInvoker.value = it },
+                                onTextInputActiveChanged = { isTextInputRouteRef.value = it },
                                 onExitApp = ::cleanExit
                             )
                         }
@@ -413,6 +443,8 @@ private fun NanamiRealAndroidDesktopApp(
     mediaRefreshTrigger: Int,
     onRegisterBackHandler: (() -> Boolean) -> Unit,
     onRegisterTabHandlers: ((MainTab) -> Unit, (Int) -> Unit) -> Unit,
+    onRegisterRefreshHandler: (() -> Unit) -> Unit,
+    onTextInputActiveChanged: (Boolean) -> Unit,
     onExitApp: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -529,6 +561,18 @@ private fun NanamiRealAndroidDesktopApp(
         selectTab(tabs[nextIdx])
     }
 
+    fun popRoute(): Boolean {
+        if (routeStack.size > 1) {
+            routeStack = routeStack.dropLast(1)
+            return true
+        }
+        if (activeTab != MainTab.HOME) {
+            routeStack = listOf(DesktopScreenRoute.Tab(MainTab.HOME))
+            return true
+        }
+        return false
+    }
+
     fun handleBack(): Boolean {
         val ws = playbackController.session.value
         if (ws != null && !ws.isMinimized && !ws.isPip) {
@@ -554,20 +598,26 @@ private fun NanamiRealAndroidDesktopApp(
         }
         // Let real Android screens' BackHandler run first (modals, edit sheets, voice actor popup, home collection!)
         if (DesktopBackDispatcher.dispatchBack()) return true
-        if (routeStack.size > 1) {
-            routeStack = routeStack.dropLast(1)
-            return true
+        return popRoute()
+    }
+
+    val routeFocusManager = LocalFocusManager.current
+    LaunchedEffect(currentRoute) {
+        if (DesktopNavFocusState.isNavMode.value) {
+            delay(60L)
+            if (DesktopNavFocusState.isNavMode.value) {
+                routeFocusManager.moveFocus(FocusDirection.Next)
+            }
         }
-        if (activeTab != MainTab.HOME) {
-            routeStack = listOf(DesktopScreenRoute.Tab(MainTab.HOME))
-            return true
-        }
-        return false
     }
 
     SideEffect {
         onRegisterBackHandler(::handleBack)
         onRegisterTabHandlers(::selectTab, ::cycleTab)
+        onTextInputActiveChanged(
+            composerHost.activeRequest != null ||
+                (currentRoute is DesktopScreenRoute.Tab && (activeTab == MainTab.SEARCH || activeTab == MainTab.SOCIAL))
+        )
     }
 
     fun startAniListSignIn() {
@@ -664,6 +714,14 @@ private fun NanamiRealAndroidDesktopApp(
         browseLoading = false
     }
 
+    fun triggerManualRefresh() {
+        AnimeHomeShelfCache.clear()
+        DesktopToastBus.emit("Refreshing...")
+        scope.launch { refreshDashboardAndLists() }
+    }
+
+    SideEffect { onRegisterRefreshHandler(::triggerManualRefresh) }
+
     LaunchedEffect(session.token, session.username, mediaRefreshTrigger) {
         refreshDashboardAndLists()
     }
@@ -738,6 +796,8 @@ private fun NanamiRealAndroidDesktopApp(
                                     activeAvatarUrl = session.avatarUrl,
                                     isLoggedIn = isLoggedIn,
                                     savedAccounts = savedAccounts,
+                                    isRefreshing = homeLoading || listsLoading,
+                                    onRefreshClick = if (activeTab == MainTab.HOME || activeTab == MainTab.LISTS) ::triggerManualRefresh else null,
                                     onBrandClick = { selectTab(MainTab.HOME) },
                                     onSignInClick = ::startAniListSignIn,
                                     onSwitchAccount = { acc -> scope.launch { prefs.switchAnilistAccount(acc) } },
@@ -756,7 +816,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             prefs = prefs,
                                             isActive = true,
                                             hideNsfwContent = hideNsfwContent,
-                                            onBack = { handleBack() },
+                                            onBack = { popRoute() },
                                             onMediaUpdated = { scope.launch { refreshDashboardAndLists() } },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser,
@@ -772,7 +832,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             viewerUsername = session.username,
                                             isActive = true,
                                             hideNsfwContent = hideNsfwContent,
-                                            onBack = { handleBack() },
+                                            onBack = { popRoute() },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser
                                         )
@@ -839,7 +899,7 @@ private fun NanamiRealAndroidDesktopApp(
                                             hideNsfwContent = hideNsfwContent,
                                             isTabMode = true,
                                             onLoginClick = ::startAniListSignIn,
-                                            onBack = { handleBack() },
+                                            onBack = { popRoute() },
                                             onAnimeClick = ::openAnime,
                                             onUserClick = ::openUser,
                                             onActivityPosted = {},
@@ -1029,11 +1089,19 @@ private fun handleGlobalKeyEvent(
     controller: DesktopPlaybackController,
     prefs: MAnimePrefs,
     scope: CoroutineScope,
+    rootHasFocus: Boolean,
     onBack: () -> Boolean,
-    onSelectTab: (MainTab) -> Unit
+    onSelectTab: (MainTab) -> Unit,
+    onRefresh: () -> Unit,
+    onInitialArrow: (FocusDirection) -> Boolean
 ): Boolean {
     if (event.type != KeyEventType.KeyDown) return false
     if (event.key == Key.Escape || event.key == Key.Back) return onBack()
+
+    if (event.key == Key.F5 || (event.isCtrlPressed && event.key == Key.R)) {
+        onRefresh()
+        return true
+    }
 
     if (event.key == Key.Tab) {
         DesktopNavFocusState.enterNavMode()
@@ -1057,7 +1125,21 @@ private fun handleGlobalKeyEvent(
 
     val watch = controller.session.value
     val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen && !watch.settingsSheetOpen
-    if (!activeWatch) return false
+    if (!activeWatch) {
+        // When nothing currently has focus (idle/after mouse click), BoxWithConstraints.onKeyEvent won't fire,
+        // so start keyboard navigation right here on the very first arrow press!
+        if (!rootHasFocus) {
+            val dir = when (event.key) {
+                Key.DirectionUp -> FocusDirection.Up
+                Key.DirectionDown -> FocusDirection.Down
+                Key.DirectionLeft -> FocusDirection.Left
+                Key.DirectionRight -> FocusDirection.Right
+                else -> null
+            }
+            if (dir != null) return onInitialArrow(dir)
+        }
+        return false
+    }
 
     return when (event.key) {
         Key.Spacebar, Key.K -> {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -46,6 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
@@ -125,7 +128,7 @@ private fun String.decodeAnimeHomeShelf(): AnimeHomeShelf? {
     )
 }
 
-private object AnimeHomeShelfCache {
+internal object AnimeHomeShelfCache {
     private const val TTL_MS = 5L * 60L * 1000L
     private data class Entry(val items: List<AnimeMedia>, val cachedAtMs: Long)
     private val map = ConcurrentHashMap<String, Entry>()
@@ -443,24 +446,20 @@ fun DashboardScreen(
     }
 
     var isUserRefreshing by remember { mutableStateOf(false) }
+    val isDesktop = isDesktopDevice()
     LaunchedEffect(isLoading, isLoadingShelves, isUserRefreshing) {
         if (isUserRefreshing && !isLoading && !isLoadingShelves) {
             isUserRefreshing = false
         }
     }
+    LaunchedEffect(isUserRefreshing) {
+        if (isUserRefreshing) {
+            delay(12_000L)
+            isUserRefreshing = false
+        }
+    }
 
-    PullToRefreshBox(
-        isRefreshing = isUserRefreshing,
-        onRefresh = {
-            isUserRefreshing = true
-            AnimeHomeShelfCache.clear()
-            shelvesRefreshTick++
-            onRefresh()
-        },
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CrunchyBgBlack)
-    ) {
+    val homeContent: @Composable BoxScope.() -> Unit = {
         val miniBottom = LocalNanamiMiniplayerBottomPadding.current
         val mainListState = rememberLazyListState()
         val filterScrollState = rememberScrollState()
@@ -477,6 +476,7 @@ fun DashboardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusGroup()
                         .nanamiDragScroll(filterScrollState, Orientation.Horizontal)
                         .horizontalScroll(filterScrollState)
                         .padding(horizontal = horizontalPad, vertical = 4.dp),
@@ -532,6 +532,7 @@ fun DashboardScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .focusProperties { canFocus = false }
                                         .clickable { onAnimeClick(hero) }
                                 ) {
                                     CrossfadeImage(
@@ -572,8 +573,16 @@ fun DashboardScreen(
                                             .align(Alignment.BottomStart)
                                             .then(if (isWidescreen) Modifier.widthIn(max = 680.dp) else Modifier.fillMaxWidth())
                                             .padding(
-                                                start = if (isWidescreen) 28.dp else 16.dp,
-                                                end = if (isWidescreen) 28.dp else 16.dp,
+                                                start = when {
+                                                    isWidescreen && showShelfArrows -> 68.dp
+                                                    isWidescreen -> 28.dp
+                                                    else -> 16.dp
+                                                },
+                                                end = when {
+                                                    isWidescreen && showShelfArrows -> 68.dp
+                                                    isWidescreen -> 28.dp
+                                                    else -> 16.dp
+                                                },
                                                 top = 72.dp,
                                                 bottom = if (isWidescreen) 18.dp else 12.dp
                                             ),
@@ -642,6 +651,7 @@ fun DashboardScreen(
                                         .padding(start = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
+                                        .focusProperties { canFocus = false }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous", tint = Color.White)
@@ -660,6 +670,7 @@ fun DashboardScreen(
                                         .padding(end = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
+                                        .focusProperties { canFocus = false }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next", tint = Color.White)
@@ -693,6 +704,7 @@ fun DashboardScreen(
                                             .height(6.dp)
                                             .clip(CircleShape)
                                             .background(dotColor, CircleShape)
+                                            .focusProperties { canFocus = false }
                                             .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
                                     )
                                 }
@@ -723,6 +735,7 @@ fun DashboardScreen(
                                 state = rowState,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusGroup()
                                     .nanamiDragScroll(rowState, Orientation.Horizontal),
                                 contentPadding = PaddingValues(horizontal = horizontalPad),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -865,6 +878,7 @@ fun DashboardScreen(
                                 state = rowState,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusGroup()
                                     .nanamiDragScroll(rowState, Orientation.Horizontal),
                                 contentPadding = PaddingValues(horizontal = horizontalPad),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -948,6 +962,29 @@ fun DashboardScreen(
             }
         }
     }
+
+    if (isDesktop) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrunchyBgBlack),
+            content = homeContent
+        )
+    } else {
+        PullToRefreshBox(
+            isRefreshing = isUserRefreshing,
+            onRefresh = {
+                isUserRefreshing = true
+                AnimeHomeShelfCache.clear()
+                shelvesRefreshTick++
+                onRefresh()
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrunchyBgBlack),
+            content = homeContent
+        )
+    }
 }
 
 @Composable
@@ -1013,6 +1050,7 @@ private fun ShelfArrowWrapper(
                         .padding(start = 6.dp)
                         .width(34.dp)
                         .height(54.dp)
+                        .focusProperties { canFocus = false }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Scroll Left", tint = Color.White)
@@ -1033,6 +1071,7 @@ private fun ShelfArrowWrapper(
                         .padding(end = 6.dp)
                         .width(34.dp)
                         .height(54.dp)
+                        .focusProperties { canFocus = false }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Scroll Right", tint = Color.White)
@@ -1096,6 +1135,7 @@ private fun AnimeHomeShelfRow(
                 state = rowState,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusGroup()
                     .nanamiDragScroll(rowState, Orientation.Horizontal),
                 contentPadding = PaddingValues(horizontal = horizontalPad),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)

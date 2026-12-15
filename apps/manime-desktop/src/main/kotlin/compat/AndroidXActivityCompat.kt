@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 object DesktopBackDispatcher {
     private class Entry(val onBack: () -> Unit)
     private val stack = CopyOnWriteArrayList<Entry>()
+    private var dispatching = false
 
     internal fun register(onBack: () -> Unit): () -> Unit {
         val entry = Entry(onBack)
@@ -18,9 +19,15 @@ object DesktopBackDispatcher {
     }
 
     fun dispatchBack(): Boolean {
+        if (dispatching) return false
         val top = stack.lastOrNull() ?: return false
-        top.onBack()
-        return true
+        dispatching = true
+        return try {
+            top.onBack()
+            true
+        } finally {
+            dispatching = false
+        }
     }
 }
 
