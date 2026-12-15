@@ -1076,7 +1076,7 @@ private fun NanamiRealAndroidDesktopApp(
                     }
 
                     // Smooth Animated Theater Watch Overlay
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = isExpandedWatch && watchSession != null,
                         enter = slideInVertically(tween(260)) { it / 6 } + fadeIn(tween(200)),
                         exit = slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(160)),
@@ -1099,7 +1099,7 @@ private fun NanamiRealAndroidDesktopApp(
                     }
 
                     // Smooth Spring Floating Miniplayer
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = showMiniplayer && watchSession != null,
                         enter = slideInVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(tween(180)),
                         exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),

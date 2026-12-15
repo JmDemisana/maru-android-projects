@@ -395,7 +395,7 @@ fun TheaterWatchView(
                             }
                         }
 
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = fullscreenControlsVisible && !session.clipStudioOpen,
                             enter = slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(180)),
                             exit = slideOutVertically(tween(180)) { it / 3 } + fadeOut(tween(150)),
