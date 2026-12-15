@@ -1,0 +1,175 @@
+name: Nanami Movies Desktop Completer
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Stable release tag (e.g. nanami-movies-desktop-v1.1.0)"
+        required: true
+  push:
+    tags:
+      - "nanami-movies-desktop-v*"
+      - "!*rotator*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nanami-movies-desktop-stable-release
+  cancel-in-progress: false
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Resolve stable release version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { "$env:GITHUB_REF_NAME" }
+          if ($tag -notmatch '^nanami-movies-desktop-v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            throw "Expected stable tag in form nanami-movies-desktop-vX.Y.Z, got '$tag'"
+          }
+          $ver = $Matches[1]
+          $parts = $ver.Split('.')
+          $verCode = ([int]$parts[0] * 10000) + ([int]$parts[1] * 100) + [int]$parts[2]
+          $sha = (git rev-parse HEAD).Trim()
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_SHA=$sha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NANAMI_MOVIES_DESKTOP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NANAMI_MOVIES_DESKTOP_VERSION_CODE=$verCode" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Building Nanami Movies Desktop Stable $ver (code $verCode) from $sha"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Download libmpv-2.dll (Windows x64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $release = gh release view -R shinchiro/mpv-winbuild-cmake --json assets | ConvertFrom-Json
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-[0-9].*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "Could not locate mpv-dev-x86_64 .7z asset from shinchiro/mpv-winbuild-cmake" }
+          $tmpDir = Join-Path $env:RUNNER_TEMP "libmpv-dl"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $archive = Join-Path $tmpDir $asset.name
+          Invoke-WebRequest -Uri $asset.url -OutFile $archive
+          7z e $archive "libmpv-2.dll" "-o$tmpDir" -y | Out-Null
+          $dll = Join-Path $tmpDir "libmpv-2.dll"
+          if (-not (Test-Path $dll)) { throw "libmpv-2.dll missing from archive" }
+          $destDir = "apps/nanami-movies-desktop/resources/windows"
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Copy-Item $dll (Join-Path $destDir "libmpv-2.dll") -Force
+          Get-Item (Join-Path $destDir "libmpv-2.dll") | Select-Object Name, Length
+
+      - name: Run Desktop unit tests and build Windows distributable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\gradlew.bat :apps:nanami-movies-desktop:test :apps:nanami-movies-desktop:createDistributable --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build NSIS Windows installer and stage release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          $distDir = (Resolve-Path "apps\nanami-movies-desktop\build\compose\binaries\main\app\Nanami Movies").Path
+          if (-not (Test-Path (Join-Path $distDir "Nanami Movies.exe"))) {
+            throw "Nanami Movies.exe missing in $distDir"
+          }
+          New-Item -ItemType Directory -Force -Path out, latest | Out-Null
+          $ver = $env:NANAMI_MOVIES_DESKTOP_VERSION
+          $verExeName = "NanamiMovies-$ver-x64-setup.exe"
+          $outExe = (Resolve-Path "out").Path + "\$verExeName"
+          & $makensis "/DAPP_VERSION=$ver" "/DDIST_DIR=$distDir" "/DOUT_FILE=$outExe" "apps\nanami-movies-desktop\installer\nanami-movies.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exeHash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeSize = (Get-Item $outExe).Length
+          "$exeHash  $verExeName" | Set-Content -Path "out\SHA256SUMS.txt" -Encoding utf8
+          $meta = [ordered]@{
+            version = $ver
+            versionCode = [int]$env:NANAMI_MOVIES_DESKTOP_VERSION_CODE
+            commit = $env:RELEASE_SHA
+            sha256 = $exeHash
+            exeSize = $exeSize
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "out\update.json" -Encoding utf8
+
+          Copy-Item $outExe "latest\NanamiMovies-latest-x64-setup.exe" -Force
+          "$exeHash  NanamiMovies-latest-x64-setup.exe" | Set-Content -Path "latest\SHA256SUMS.txt" -Encoding utf8
+          Copy-Item "out\update.json" "latest\update.json" -Force
+          Get-ChildItem out, latest | Select-Object Directory, Name, Length
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nanami-movies-desktop-${{ env.NANAMI_MOVIES_DESKTOP_VERSION }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Publish versioned GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ env.RELEASE_SHA }}
+          name: Nanami Movies Desktop ${{ env.NANAMI_MOVIES_DESKTOP_VERSION }}
+          draft: false
+          prerelease: false
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            out/NanamiMovies-${{ env.NANAMI_MOVIES_DESKTOP_VERSION }}-x64-setup.exe
+            out/SHA256SUMS.txt
+            out/update.json
+          body: |
+            Official Kotlin Multiplatform Windows release of **Nanami Movies Desktop ${{ env.NANAMI_MOVIES_DESKTOP_VERSION }}**.
+
+            - 1:1 UI, catalog, SIMKL sync, and offline download parity with Nanami Movies on Android
+            - Bundled `libmpv` video engine, full playback & subtitle settings, and Clip Studio MP4 export
+            - Borderless fullscreen, draggable/resizable PiP, gamepad & 6-button remote support, and native Windows volume HUD
+            - Direct download: `NanamiMovies-${{ env.NANAMI_MOVIES_DESKTOP_VERSION }}-x64-setup.exe`
+
+      - name: Update latest stable release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nanami-movies-desktop-latest
+          target_commitish: ${{ env.RELEASE_SHA }}
+          name: Nanami Movies Desktop Latest Stable (${{ env.NANAMI_MOVIES_DESKTOP_VERSION }})
+          draft: false
+          prerelease: false
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            latest/NanamiMovies-latest-x64-setup.exe
+            latest/SHA256SUMS.txt
+            latest/update.json
+          body: |
+            Current stable release of **Nanami Movies Desktop**: **${{ env.NANAMI_MOVIES_DESKTOP_VERSION }}**.
+
+            [Versioned release notes](https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }})
+
+      - name: Point latest stable tag at published commit
+        shell: bash
+        run: git push origin "+HEAD:refs/tags/nanami-movies-desktop-latest"
