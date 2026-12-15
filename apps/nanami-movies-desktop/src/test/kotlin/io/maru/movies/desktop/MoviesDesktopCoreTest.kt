@@ -74,9 +74,9 @@ class MoviesDesktopCoreTest {
 
     @Test
     fun downloadKeysClockFormattingAndTrackParsingWork() {
-        assertEquals("tt1234567", downloadKey("tt1234567", null))
+        assertEquals("tt1234567_movie", downloadKey("tt1234567", null))
         val ep = MovieEpisode(id = "tt1234567:2:5", title = "Ep 5", season = 2, episode = 5)
-        assertEquals("tt1234567:s2:e5", downloadKey("tt1234567", ep))
+        assertEquals("tt1234567_s2_e5", downloadKey("tt1234567", ep))
 
         assertEquals("4:05", formatMoviesClockSec(245.0))
         assertEquals("1:02:03", formatMoviesClockSec(3723.0))
