@@ -731,7 +731,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Nanami Anime $versionName".trimEnd(),
+                            text = if (versionName.isNotBlank()) "Nanami Anime • ${formatNanamiVersionLabel(versionName)}" else "Nanami Anime",
                             fontSize = 13.sp,
                             color = MaruTextStrong,
                             fontWeight = FontWeight.Bold

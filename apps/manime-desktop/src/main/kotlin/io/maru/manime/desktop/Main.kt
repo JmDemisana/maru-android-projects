@@ -208,6 +208,7 @@ fun main() {
         val focusManagerRef = remember { mutableStateOf<FocusManager?>(null) }
         val awtWindowRef = remember { mutableStateOf<java.awt.Window?>(null) }
         var rootHasFocus by remember { mutableStateOf(false) }
+        val lastEscHandledMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
         var mediaRefreshTrigger by remember { mutableStateOf(0) }
 
         val playbackController = remember {
@@ -343,12 +344,23 @@ fun main() {
                             }
                         }
                     }
+                } else if (ev is AwtKeyEvent && ev.id == AwtKeyEvent.KEY_PRESSED && ev.keyCode == AwtKeyEvent.VK_ESCAPE) {
+                    // Universal Esc fallback when main window is active even if no Compose node holds focus
+                    if (awtWindowRef.value?.isActive == true) {
+                        javax.swing.SwingUtilities.invokeLater {
+                            val now = System.currentTimeMillis()
+                            if (now - lastEscHandledMs.get() > 120L) {
+                                lastEscHandledMs.set(now)
+                                appScope.launch { navBackInvoker.value.invoke() }
+                            }
+                        }
+                    }
                 }
             }
             runCatching {
                 Toolkit.getDefaultToolkit().addAWTEventListener(
                     mouseListener,
-                    AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK
+                    AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK or AWTEvent.KEY_EVENT_MASK
                 )
             }
             DesktopGamepadInput.start { action ->
@@ -461,7 +473,11 @@ fun main() {
                 undecorated = true,
                 resizable = false,
                 onPreviewKeyEvent = { keyEvent ->
-                    handleGlobalKeyEvent(
+                    if (keyEvent.type == KeyEventType.KeyDown && (keyEvent.key == Key.Escape || keyEvent.key == Key.Back)) {
+                        lastEscHandledMs.set(System.currentTimeMillis())
+                        navBackInvoker.value.invoke()
+                        true
+                    } else handleGlobalKeyEvent(
                         event = keyEvent,
                         controller = playbackController,
                         prefs = prefs,
@@ -560,7 +576,14 @@ fun main() {
                     icon = brandIcon?.let { BitmapPainter(it) },
                     undecorated = true,
                     alwaysOnTop = true,
-                    resizable = true
+                    resizable = true,
+                    onPreviewKeyEvent = { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown && (keyEvent.key == Key.Escape || keyEvent.key == Key.Back)) {
+                            lastEscHandledMs.set(System.currentTimeMillis())
+                            playbackController.togglePip()
+                            true
+                        } else false
+                    }
                 ) {
                     MaterialTheme(colorScheme = NanamiColors) {
                         PipPlayerContent(
@@ -748,6 +771,16 @@ private fun NanamiRealAndroidDesktopApp(
                 return true
             }
             playbackController.minimize()
+            return true
+        }
+        if (showWhatsNewDialog) {
+            showWhatsNewDialog = false
+            return true
+        }
+        val notice = activeRemoteNotice
+        if (notice != null && notice.dismissible) {
+            activeRemoteNotice = null
+            if (notice.showOnce) scope.launch { prefs.markRemoteNoticeDismissed(notice.id) }
             return true
         }
         if (showQrAuthDialog) {
@@ -1339,7 +1372,7 @@ private fun NanamiRealAndroidDesktopApp(
                         noticeUpdating = false
                         noticeUpdateStatus = "No newer installer found yet."
                     } else {
-                        noticeUpdateStatus = "Downloading v${rel.version}..."
+                        noticeUpdateStatus = "Downloading ${formatNanamiVersionLabel(rel.version)}..."
                         runCatching { NanamiUpdater.download(context, rel) }
                             .onSuccess { onExitApp() }
                             .onFailure {

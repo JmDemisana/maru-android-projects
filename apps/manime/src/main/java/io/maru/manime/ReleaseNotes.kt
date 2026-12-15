@@ -19,22 +19,34 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
+internal fun formatNanamiVersionLabel(rawVersion: String): String {
+    val v = rawVersion.trim()
+    if (v.isEmpty()) return ""
+    Regex("""^(\d+)-rotator\.(\d+)$""", RegexOption.IGNORE_CASE).matchEntire(v)?.let { m ->
+        val rel = m.groupValues[1]
+        val rot = m.groupValues[2].toIntOrNull()?.let { "%02d".format(it) } ?: m.groupValues[2]
+        return "Rotator $rel-$rot"
+    }
+    if (Regex("""^\d+$""").matches(v)) {
+        return "Release $v"
+    }
+    return if (v.startsWith("v", ignoreCase = true) || v.startsWith("Release ", ignoreCase = true) || v.startsWith("Rotator ", ignoreCase = true)) v else "v$v"
+}
+
 /**
  * Offline-first curated highlights displayed once when a user opens a newly installed update,
  * and always re-readable from Settings -> About -> What's New.
  */
 internal object NanamiReleaseNotes {
-    const val HEADLINE = "Smoother playback, earbuds controls, resilient downloads & dual Sub/Dub timers"
+    const val HEADLINE = "Unified multiplatform Release 20: Desktop parity, TV & Tablet polish, and cleaner widescreen details"
 
     val HIGHLIGHTS: List<String> = listOf(
-        "Fixed black status bar icons and cutout styling so system bar icons stay crisp white across Light and Dark themes, Android 15/16, and fullscreen exits.",
-        "Bluetooth earbuds & headset Play/Pause, Next, and Previous buttons now work reliably in foreground, miniplayer, PiP, and lockscreen.",
-        "Always-accessible +85s OP skip button in portrait and fullscreen controls (fading cleanly with media controls), plus silky flingable miniplayer gestures.",
-        "New modern gestures: long-press for 2x speed, horizontal drag to scrub, and pinch-to-zoom Fit/Crop.",
-        "Offline downloads now pause cleanly on disconnects and automatically resume with progress intact when you reconnect, plus full queue controls in Downloads.",
-        "Slow buffering detection now recommends downloading the episode instead with one tap.",
-        "Dual Sub + English Dub release countdowns on anime pages, SUB ONLY badges, and a friendly prompt before falling back on undubbed episodes.",
-        "Upgraded adult anime fallback with working direct MP4 offline downloads, 1080p streaming, and faster Asian CDN mirrors."
+        "Unified Release numbering across Nanami Anime and Nanami Movies on Android and Desktop (Release N for stable, Rotator N-01 for testing builds).",
+        "Refined widescreen Detail view (Desktop, Tablet, and Android TV): crisp left-pane hero backdrop with zero stretched blur and full-height Episodes, Cast, and More Like This tabs.",
+        "Full 6-button Android TV remote navigation across browsing and the video player, non-clipping focus highlights, icon-only 4K Android TV launcher cards, and zero PiP buttons on TV.",
+        "Unified QR + Same-Device Browser Sign-In dialog on TV, Tablet, and Desktop with an upgraded sign-in handoff page.",
+        "Desktop player parity: real Windows master volume HUD with zero redundant player volume, full Mobile playback & subtitle settings, Clip Studio MP4 export, fullscreen hint pill, and double-press X exit protection.",
+        "Bluetooth earbuds & headset controls, resilient auto-resuming downloads, dual Sub/Dub release countdowns, and slow-buffer Download Instead prompts."
     )
 }
 
@@ -88,7 +100,7 @@ internal fun WhatsNewDialog(
                         )
                         if (versionName.isNotBlank()) {
                             Text(
-                                text = "Nanami Anime v$versionName",
+                                text = "Nanami Anime • ${formatNanamiVersionLabel(versionName)}",
                                 color = CrunchyOrange,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold

@@ -39,7 +39,7 @@ internal object NanamiUpdater {
     private const val LATEST_TAG = "nanami-anime-latest"
     private const val LATEST_APK = "nanami-anime-latest.apk"
     private const val MAX_APK_BYTES = 160L * 1024L * 1024L
-    private val stableTag = Regex("""nanami-anime-v(\d{1,4})\.(\d{1,4})\.(\d{1,4})""")
+    private val stableTag = Regex("""nanami-anime-(?:r(\d{1,6})|v(\d{1,4})\.(\d{1,4})\.(\d{1,4}))""")
     private val sha256Pattern = Regex("[0-9a-f]{64}")
     private val client = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
     private val downloadClient = client.newBuilder().callTimeout(3, TimeUnit.MINUTES).build()
@@ -103,24 +103,34 @@ internal object NanamiUpdater {
 
     suspend fun latestStable(): NanamiRelease? = withContext(Dispatchers.IO) {
         val api = "https://api.github.com/repos/$REPO"
-        val refs = JSONArray(checkNotNull(fetchText("$api/git/matching-refs/tags/nanami-anime-v")))
-        val tags = (0 until refs.length())
-            .mapNotNull { refs.optJSONObject(it)?.optString("ref")?.removePrefix("refs/tags/") }
+        val rRefs = runCatching { JSONArray(fetchText("$api/git/matching-refs/tags/nanami-anime-r") ?: "[]") }.getOrElse { JSONArray() }
+        val vRefs = runCatching { JSONArray(fetchText("$api/git/matching-refs/tags/nanami-anime-v") ?: "[]") }.getOrElse { JSONArray() }
+        val tags = (
+            (0 until rRefs.length()).mapNotNull { rRefs.optJSONObject(it)?.optString("ref")?.removePrefix("refs/tags/") } +
+                (0 until vRefs.length()).mapNotNull { vRefs.optJSONObject(it)?.optString("ref")?.removePrefix("refs/tags/") }
+            )
+            .distinct()
             .filter(stableTag::matches)
             .sortedByDescending(::versionOrder)
         for (tag in tags.take(12)) {
             val release = fetchText("$api/releases/tags/$tag", acceptNotFound = true)?.let(::JSONObject) ?: continue
             if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
-            val version = tag.removePrefix("nanami-anime-v")
+            val version = tag.removePrefix("nanami-anime-r").removePrefix("nanami-anime-v")
             val assets = release.optJSONArray("assets") ?: continue
             val names = (0 until assets.length()).mapNotNull { assets.optJSONObject(it)?.optString("name") }.toSet()
-            if ("update.json" !in names || "nanami-anime-$version.apk" !in names) continue
-            return@withContext readMetadata(tag, version)
+            val expectedApk = if (tag.startsWith("nanami-anime-r")) "nanami-anime-r$version.apk" else "nanami-anime-$version.apk"
+            val apkName = when {
+                expectedApk in names -> expectedApk
+                "nanami-anime-$version.apk" in names -> "nanami-anime-$version.apk"
+                else -> null
+            } ?: continue
+            if ("update.json" !in names) continue
+            return@withContext readMetadata(tag, version, apkName)
         }
         null
     }
 
-    private suspend fun readMetadata(tag: String, version: String): NanamiRelease {
+    private suspend fun readMetadata(tag: String, version: String, apkFileName: String = "nanami-anime-$version.apk"): NanamiRelease {
         val data = JSONObject(checkNotNull(fetchText(assetUrl(tag, "update.json"))))
         val code = data.getLong("versionCode")
         val hash = data.getString("sha256").lowercase()
@@ -137,12 +147,20 @@ internal object NanamiUpdater {
                 }
             }
         }
-        return NanamiRelease(tag, version, code, hash, bytes, headline = headline, notes = notes)
+        return NanamiRelease(tag, version, code, hash, bytes, apkFileName = apkFileName, headline = headline, notes = notes)
     }
 
     private fun versionOrder(tag: String): Long {
-        val (major, minor, patch) = stableTag.matchEntire(tag)!!.destructured
-        return major.toLong() * 100_000_000L + minor.toLong() * 10_000L + patch.toLong()
+        val match = stableTag.matchEntire(tag) ?: return 0L
+        val unified = match.groupValues[1].toLongOrNull()
+        if (unified != null) {
+            // Unified Release N always sorts above legacy major.minor.patch releases
+            return 1_000_000_000_000L + unified
+        }
+        val major = match.groupValues[2].toLong()
+        val minor = match.groupValues[3].toLong()
+        val patch = match.groupValues[4].toLong()
+        return major * 100_000_000L + minor * 10_000L + patch
     }
 
     private suspend fun fetchText(url: String, acceptNotFound: Boolean = false): String? {

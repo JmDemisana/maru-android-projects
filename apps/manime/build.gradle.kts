@@ -8,10 +8,14 @@ plugins {
 android {
     namespace = "io.maru.manime"
 
+    val unifiedReleaseNumber = runCatching {
+        rootProject.file("NANAMI_RELEASE").readText().trim().toIntOrNull()
+    }.getOrNull() ?: 20
+
     defaultConfig {
         applicationId = "io.maru.nanamianime"
-        versionCode = System.getenv("NANAMI_ANIME_VERSION_CODE")?.toIntOrNull() ?: 2
-        versionName = System.getenv("NANAMI_ANIME_VERSION_NAME") ?: "2.2.3"
+        versionCode = System.getenv("NANAMI_ANIME_VERSION_CODE")?.toIntOrNull() ?: (unifiedReleaseNumber * 1000 + 999)
+        versionName = System.getenv("NANAMI_ANIME_VERSION_NAME") ?: unifiedReleaseNumber.toString()
     }
 
     val keystorePropsFile = rootProject.file("apps/manime/keystore.properties")

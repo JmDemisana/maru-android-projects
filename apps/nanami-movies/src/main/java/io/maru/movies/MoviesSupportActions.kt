@@ -139,7 +139,7 @@ internal fun MoviesSupportActions(context: Context) {
                                     availableAllowSameCode = false
                                     availableIsRotatorPrompt = false
                                     availableUpdate = next
-                                    updateStatus = "Update available: ${next.name}"
+                                    updateStatus = "Update available: ${formatMoviesVersionLabel(next.name)}"
                                 }
                             }
                         } catch (e: CancellationException) {
@@ -204,12 +204,12 @@ internal fun MoviesSupportActions(context: Context) {
                         when {
                             release == null -> updateStatus = "No Rotator build has been published yet."
                             release.code < currentCode ->
-                                updateStatus = "Installed build (#$currentCode) is already newer than latest Rotator (${release.name}, #${release.code})."
+                                updateStatus = "Installed build (#$currentCode) is already newer than latest ${formatMoviesVersionLabel(release.name)} (#${release.code})."
                             else -> {
                                 availableAllowSameCode = true
                                 availableIsRotatorPrompt = true
                                 availableUpdate = release
-                                updateStatus = "Rotator ${release.name} is ready to install."
+                                updateStatus = "${formatMoviesVersionLabel(release.name)} is ready to install."
                             }
                         }
                     } catch (e: CancellationException) {

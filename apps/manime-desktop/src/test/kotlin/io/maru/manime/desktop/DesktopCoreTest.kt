@@ -4,6 +4,7 @@ import android.content.Context
 import io.maru.manime.AniListUser
 import io.maru.manime.MAnimePrefs
 import io.maru.manime.RemoteNoticeManager
+import io.maru.manime.formatNanamiVersionLabel
 import io.maru.manime.desktop.engine.DesktopUpdater
 import io.maru.manime.desktop.engine.LibMpvPlayer
 import io.maru.manime.desktop.ui.formatClockSec
@@ -54,6 +55,14 @@ class DesktopCoreTest {
     fun remoteNoticeAndSemverWorkIdenticallyToAndroid() {
         assertTrue(DesktopUpdater.compareSemver("2.3.1", "2.3.0") > 0)
         assertTrue(DesktopUpdater.compareSemver("2.3.0", "2.3.0-rotator.9") > 0)
+        assertTrue(DesktopUpdater.compareSemver("20", "2.2.3") > 0)
+        assertTrue(DesktopUpdater.compareSemver("21-rotator.01", "20") > 0)
+        assertTrue(DesktopUpdater.compareSemver("21-rotator.02", "21-rotator.01") > 0)
+        assertTrue(DesktopUpdater.compareSemver("21", "21-rotator.02") > 0)
+        assertTrue(DesktopUpdater.compareSemver("22", "20") > 0)
+        assertEquals("Release 20", formatNanamiVersionLabel("20"))
+        assertEquals("Rotator 21-01", formatNanamiVersionLabel("21-rotator.01"))
+        assertEquals("Rotator 21-12", formatNanamiVersionLabel("21-rotator.12"))
         val payload = """
             {
               "notices": [

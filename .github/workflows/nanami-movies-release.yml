@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Stable release tag (e.g. nanami-movies-v1.0.0)"
+        description: "Stable release tag (e.g. nanami-movies-r20)"
         required: true
       rotator_run:
         description: "Successful Rotator run ID to promote (leave blank for an existing stable tag)"
         required: false
   push:
     tags:
+      - "nanami-movies-r*"
       - "nanami-movies-v*"
       - "!*rotator*"
 
@@ -42,8 +43,19 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${REQUESTED_TAG:-$GITHUB_REF_NAME}"
-          if ! [[ "$TAG" =~ ^nanami-movies-v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]]; then
-            echo "::error::Expected a stable tag in the form nanami-movies-vX.Y.Z"
+          if [[ "$TAG" =~ ^nanami-movies-r([0-9]{1,6})$ ]]; then
+            REL_NUM="${BASH_REMATCH[1]}"
+            VERSION_NAME="$REL_NUM"
+            DISPLAY_LABEL="Release $REL_NUM"
+            ASSET_BASE="nanami-movies-r$REL_NUM"
+            VERSION_CODE=$((10#$REL_NUM * 1000 + 999))
+          elif [[ "$TAG" =~ ^nanami-movies-v([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$ ]]; then
+            VERSION_NAME="${BASH_REMATCH[1]}"
+            DISPLAY_LABEL="$VERSION_NAME"
+            ASSET_BASE="nanami-movies-$VERSION_NAME"
+            VERSION_CODE=$((1001 + 2 * $(git rev-list --count HEAD)))
+          else
+            echo "::error::Expected a stable tag in the form nanami-movies-rN (e.g. nanami-movies-r20)"
             exit 1
           fi
 
@@ -74,12 +86,12 @@ jobs:
             echo "create_tag=true" >> "$GITHUB_OUTPUT"
           fi
           echo "sha=$SOURCE" >> "$GITHUB_OUTPUT"
-          VERSION_NAME="${TAG#nanami-movies-v}"
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "DISPLAY_LABEL=$DISPLAY_LABEL" >> "$GITHUB_ENV"
+          echo "ASSET_BASE=$ASSET_BASE" >> "$GITHUB_ENV"
           echo "NANAMI_MOVIES_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          VERSION_CODE=$((1001 + 2 * $(git rev-list --count HEAD)))
           echo "NANAMI_MOVIES_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "Building Nanami Movies $VERSION_NAME from $SOURCE (code $VERSION_CODE)"
+          echo "Building Nanami Movies $DISPLAY_LABEL (versionName=$VERSION_NAME, code=$VERSION_CODE) from $SOURCE"
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5
@@ -135,17 +147,19 @@ jobs:
       - name: Stage release assets
         run: |
           mkdir -p out
-          cp "$BUILT_APK" "out/nanami-movies-${NANAMI_MOVIES_VERSION_NAME}.apk"
-          (cd out && sha256sum "nanami-movies-${NANAMI_MOVIES_VERSION_NAME}.apk" > SHA256SUMS.txt)
+          cp "$BUILT_APK" "out/${ASSET_BASE}.apk"
+          (cd out && sha256sum "${ASSET_BASE}.apk" > SHA256SUMS.txt)
           python3 - <<'PY'
           import json
           import os
           from pathlib import Path
 
           version = os.environ["NANAMI_MOVIES_VERSION_NAME"]
-          apk = Path(f"out/nanami-movies-{version}.apk")
+          asset_base = os.environ["ASSET_BASE"]
+          apk = Path(f"out/{asset_base}.apk")
           metadata = {
               "versionName": version,
+              "displayLabel": os.environ["DISPLAY_LABEL"],
               "versionCode": int(os.environ["NANAMI_MOVIES_VERSION_CODE"]),
               "sha256": Path("out/SHA256SUMS.txt").read_text().split()[0],
               "apkSize": apk.stat().st_size,
@@ -156,7 +170,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nanami-movies-${{ env.NANAMI_MOVIES_VERSION_NAME }}
+          name: ${{ env.ASSET_BASE }}
           path: out/*
 
       - name: Create the version tag for a promoted Rotator
@@ -168,13 +182,13 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ steps.source.outputs.sha }}
-          name: Nanami Movies ${{ env.NANAMI_MOVIES_VERSION_NAME }}
+          name: Nanami Movies ${{ env.DISPLAY_LABEL }}
           draft: false
           prerelease: false
           make_latest: "false"
           fail_on_unmatched_files: true
           files: |
-            out/nanami-movies-${{ env.NANAMI_MOVIES_VERSION_NAME }}.apk
+            out/${{ env.ASSET_BASE }}.apk
             out/SHA256SUMS.txt
             out/update.json
           body_path: apps/nanami-movies/README.md
@@ -185,12 +199,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          LATEST_TAG=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
-            awk '/^nanami-movies-v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -n 1)
+          TAGS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          LATEST_R=$(printf '%s\n' "$TAGS" | awk '/^nanami-movies-r[0-9]+$/' | sort -V | tail -n 1 || true)
+          LATEST_V=$(printf '%s\n' "$TAGS" | awk '/^nanami-movies-v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -n 1 || true)
+          LATEST_TAG="${LATEST_R:-$LATEST_V}"
           if [ "$LATEST_TAG" = "$RELEASE_TAG" ]; then
             mkdir -p latest
-            APK="out/nanami-movies-${NANAMI_MOVIES_VERSION_NAME}.apk"
+            APK="out/${ASSET_BASE}.apk"
             cp "$APK" latest/nanami-movies-latest.apk
             cp out/update.json latest/update.json
             (cd latest && sha256sum nanami-movies-latest.apk > SHA256SUMS.txt)
@@ -203,7 +219,7 @@ jobs:
         with:
           tag_name: nanami-movies-latest
           target_commitish: ${{ steps.source.outputs.sha }}
-          name: Nanami Movies Latest Stable (${{ env.NANAMI_MOVIES_VERSION_NAME }})
+          name: Nanami Movies Latest Stable (${{ env.DISPLAY_LABEL }})
           draft: false
           prerelease: false
           make_latest: "false"
@@ -213,7 +229,7 @@ jobs:
             latest/SHA256SUMS.txt
             latest/update.json
           body: |
-            Current stable release: **${{ env.NANAMI_MOVIES_VERSION_NAME }}**.
+            Current stable release: **${{ env.DISPLAY_LABEL }}**.
             [Release notes](https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }})
 
       - name: Point stable download tag at the published commit

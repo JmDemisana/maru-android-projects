@@ -6,28 +6,27 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val mobileAnimeVersionFallback = runCatching {
-    val text = rootProject.file("apps/manime/build.gradle.kts").readText()
-    Regex("""versionName\s*=\s*.*?"([0-9]+\.[0-9]+\.[0-9]+)"""").find(text)?.groupValues?.get(1)
-}.getOrNull() ?: "2.2.3"
+val unifiedReleaseNumber = runCatching {
+    rootProject.file("NANAMI_RELEASE").readText().trim().toIntOrNull()
+}.getOrNull() ?: 20
 
 val appVersionName = providers.environmentVariable("NANAMI_ANIME_DESKTOP_VERSION")
-    .orElse(mobileAnimeVersionFallback)
+    .orElse(unifiedReleaseNumber.toString())
     .get()
 
 val appVersionCode = providers.environmentVariable("NANAMI_ANIME_DESKTOP_VERSION_CODE")
-    .orElse("2230")
+    .orElse((unifiedReleaseNumber * 1000 + 999).toString())
     .get()
-    .toLongOrNull() ?: 2230L
+    .toLongOrNull() ?: (unifiedReleaseNumber * 1000L + 999L)
 
 val desktopPackageVersion = appVersionName
     .substringBefore('-')
     .split('.')
     .take(3)
     .let { parts ->
-        val major = parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(1) ?: 2
-        val minor = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 2
-        val patch = parts.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: 3
+        val major = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(1, 255) ?: unifiedReleaseNumber.coerceIn(1, 255)
+        val minor = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val patch = parts.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         "$major.$minor.$patch"
     }
 

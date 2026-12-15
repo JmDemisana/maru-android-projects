@@ -49,15 +49,25 @@ jobs:
       - name: Resolve Desktop Rotator version
         shell: pwsh
         run: |
-          $mobileGradle = Get-Content "apps/manime/build.gradle.kts" -Raw
-          $m = [regex]::Match($mobileGradle, 'versionName\s*=\s*.*?"([0-9]+\.[0-9]+\.[0-9]+)"')
-          $baseVer = if ($m.Success) { $m.Groups[1].Value } else { "2.2.3" }
-          $rotatorVer = "$baseVer-rotator.$env:GITHUB_RUN_NUMBER"
-          $verCode = 2000 + [int]$env:GITHUB_RUN_NUMBER
+          $curRel = if (Test-Path "NANAMI_RELEASE") { [int](Get-Content "NANAMI_RELEASE" -Raw).Trim() } else { 20 }
+          $nextRel = $curRel + 1
+          $seq = 1
+          try {
+            $prevJson = Invoke-RestMethod -Uri "https://github.com/$env:GITHUB_REPOSITORY/releases/download/nanami-anime-desktop-rotator/update.json" -TimeoutSec 10
+            $prevVer = [string]$prevJson.version
+            if ($prevVer -match "^$nextRel-rotator\.([0-9]+)$") {
+              $seq = [int]$Matches[1] + 1
+            }
+          } catch {}
+          $seqPad = "{0:D2}" -f $seq
+          $rotatorVer = "$nextRel-rotator.$seqPad"
+          $rotatorLabel = "Rotator $nextRel-$seqPad"
+          $verCode = ($nextRel * 1000) + $seq
           "NANAMI_ANIME_DESKTOP_VERSION=$rotatorVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "NANAMI_ANIME_DESKTOP_VERSION_CODE=$verCode" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "NA_BASE_VERSION=$baseVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Output "Building Nanami Anime Desktop (KMP) Rotator $rotatorVer (code $verCode)"
+          "ROTATOR_LABEL=$rotatorLabel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NEXT_RELEASE_NUM=$nextRel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Building Nanami Anime Desktop $rotatorLabel (version=$rotatorVer, code=$verCode)"
 
       - name: Download libmpv-2.dll (Windows x64)
         env:
@@ -105,15 +115,16 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path out | Out-Null
           $outExe = (Resolve-Path "out").Path + "\NanamiAnime-rotator-x64-setup.exe"
-          & $makensis "/DAPP_VERSION=$env:NANAMI_ANIME_DESKTOP_VERSION" "/DDIST_DIR=$distDir" "/DOUT_FILE=$outExe" "apps\manime-desktop\installer\nanami-anime.nsi"
+          & $makensis "/DAPP_VERSION=$env:ROTATOR_LABEL" "/DDIST_DIR=$distDir" "/DOUT_FILE=$outExe" "apps\manime-desktop\installer\nanami-anime.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $exeHash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$exeHash  NanamiAnime-rotator-x64-setup.exe" | Set-Content -Path "out\SHA256SUMS.txt" -Encoding utf8
           $meta = [ordered]@{
             version = $env:NANAMI_ANIME_DESKTOP_VERSION
-            baseVersion = $env:NA_BASE_VERSION
-            runNumber = [int]$env:GITHUB_RUN_NUMBER
+            displayLabel = $env:ROTATOR_LABEL
+            targetRelease = [int]$env:NEXT_RELEASE_NUM
+            versionCode = [int]$env:NANAMI_ANIME_DESKTOP_VERSION_CODE
             commit = $env:GITHUB_SHA
             sha256 = $exeHash
             exeSize = (Get-Item $outExe).Length
@@ -133,7 +144,7 @@ jobs:
         with:
           tag_name: nanami-anime-desktop-rotator
           target_commitish: ${{ github.sha }}
-          name: Nanami Anime Desktop Rotator (${{ env.NANAMI_ANIME_DESKTOP_VERSION }})
+          name: Nanami Anime Desktop Rotator (${{ env.ROTATOR_LABEL }})
           draft: false
           prerelease: true
           make_latest: "false"
@@ -143,7 +154,7 @@ jobs:
             out/SHA256SUMS.txt
             out/update.json
           body: |
-            Rolling Kotlin Multiplatform Desktop build for **Nanami Anime** (`${{ env.NANAMI_ANIME_DESKTOP_VERSION }}`).
+            Rolling Kotlin Multiplatform Desktop build for **Nanami Anime** (**${{ env.ROTATOR_LABEL }}**, `${{ env.NANAMI_ANIME_DESKTOP_VERSION }}`).
 
             [GitHub Actions run ${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) built and tested commit `${{ github.sha }}`.
 

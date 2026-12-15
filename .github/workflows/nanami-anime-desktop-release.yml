@@ -4,10 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Stable release tag (e.g. nanami-anime-desktop-v2.2.3)"
+        description: "Stable release tag (e.g. nanami-anime-desktop-r20)"
         required: true
   push:
     tags:
+      - "nanami-anime-desktop-r*"
       - "nanami-anime-desktop-v*"
       - "!*rotator*"
 
@@ -34,18 +35,29 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { "$env:GITHUB_REF_NAME" }
-          if ($tag -notmatch '^nanami-anime-desktop-v([0-9]+\.[0-9]+\.[0-9]+)$') {
-            throw "Expected stable tag in form nanami-anime-desktop-vX.Y.Z, got '$tag'"
+          if ($tag -match '^nanami-anime-desktop-r([0-9]{1,6})$') {
+            $relNum = [int]$Matches[1]
+            $ver = "$relNum"
+            $display = "Release $relNum"
+            $exeBase = "NanamiAnime-r$relNum-x64-setup.exe"
+            $verCode = ($relNum * 1000) + 999
+          } elseif ($tag -match '^nanami-anime-desktop-v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            $ver = $Matches[1]
+            $display = $ver
+            $exeBase = "NanamiAnime-$ver-x64-setup.exe"
+            $parts = $ver.Split('.')
+            $verCode = ([int]$parts[0] * 10000) + ([int]$parts[1] * 100) + [int]$parts[2]
+          } else {
+            throw "Expected stable tag nanami-anime-desktop-rN (e.g. nanami-anime-desktop-r20), got '$tag'"
           }
-          $ver = $Matches[1]
-          $parts = $ver.Split('.')
-          $verCode = ([int]$parts[0] * 10000) + ([int]$parts[1] * 100) + [int]$parts[2]
           $sha = (git rev-parse HEAD).Trim()
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RELEASE_SHA=$sha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DISPLAY_LABEL=$display" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VER_EXE_NAME=$exeBase" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "NANAMI_ANIME_DESKTOP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "NANAMI_ANIME_DESKTOP_VERSION_CODE=$verCode" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Output "Building Nanami Anime Desktop Stable $ver (code $verCode) from $sha"
+          Write-Output "Building Nanami Anime Desktop $display (version=$ver, code=$verCode) from $sha"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -100,9 +112,9 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path out, latest | Out-Null
           $ver = $env:NANAMI_ANIME_DESKTOP_VERSION
-          $verExeName = "NanamiAnime-$ver-x64-setup.exe"
+          $verExeName = $env:VER_EXE_NAME
           $outExe = (Resolve-Path "out").Path + "\$verExeName"
-          & $makensis "/DAPP_VERSION=$ver" "/DDIST_DIR=$distDir" "/DOUT_FILE=$outExe" "apps\manime-desktop\installer\nanami-anime.nsi"
+          & $makensis "/DAPP_VERSION=$env:DISPLAY_LABEL" "/DDIST_DIR=$distDir" "/DOUT_FILE=$outExe" "apps\manime-desktop\installer\nanami-anime.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $exeHash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -110,6 +122,7 @@ jobs:
           "$exeHash  $verExeName" | Set-Content -Path "out\SHA256SUMS.txt" -Encoding utf8
           $meta = [ordered]@{
             version = $ver
+            displayLabel = $env:DISPLAY_LABEL
             versionCode = [int]$env:NANAMI_ANIME_DESKTOP_VERSION_CODE
             commit = $env:RELEASE_SHA
             sha256 = $exeHash
@@ -125,7 +138,7 @@ jobs:
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nanami-anime-desktop-${{ env.NANAMI_ANIME_DESKTOP_VERSION }}
+          name: ${{ env.RELEASE_TAG }}
           path: out/*
           if-no-files-found: error
 
@@ -134,29 +147,29 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ env.RELEASE_SHA }}
-          name: Nanami Anime Desktop ${{ env.NANAMI_ANIME_DESKTOP_VERSION }}
+          name: Nanami Anime Desktop ${{ env.DISPLAY_LABEL }}
           draft: false
           prerelease: false
           make_latest: "false"
           fail_on_unmatched_files: true
           files: |
-            out/NanamiAnime-${{ env.NANAMI_ANIME_DESKTOP_VERSION }}-x64-setup.exe
+            out/${{ env.VER_EXE_NAME }}
             out/SHA256SUMS.txt
             out/update.json
           body: |
-            Official Kotlin Multiplatform Windows release of **Nanami Anime Desktop ${{ env.NANAMI_ANIME_DESKTOP_VERSION }}**.
+            Official Kotlin Multiplatform Windows release of **Nanami Anime Desktop ${{ env.DISPLAY_LABEL }}**.
 
             - 1:1 UI, library, AniList sync, and offline download parity with Nanami Anime on Android
             - Bundled `libmpv` video engine, full playback & subtitle settings, and Clip Studio MP4 export
             - Borderless fullscreen, draggable/resizable PiP, gamepad & 6-button remote support, and native Windows volume HUD
-            - Direct download: `NanamiAnime-${{ env.NANAMI_ANIME_DESKTOP_VERSION }}-x64-setup.exe`
+            - Direct download: `${{ env.VER_EXE_NAME }}`
 
       - name: Update latest stable release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: nanami-anime-desktop-latest
           target_commitish: ${{ env.RELEASE_SHA }}
-          name: Nanami Anime Desktop Latest Stable (${{ env.NANAMI_ANIME_DESKTOP_VERSION }})
+          name: Nanami Anime Desktop Latest Stable (${{ env.DISPLAY_LABEL }})
           draft: false
           prerelease: false
           make_latest: "false"
@@ -166,9 +179,9 @@ jobs:
             latest/SHA256SUMS.txt
             latest/update.json
           body: |
-            Current stable release of **Nanami Anime Desktop**: **${{ env.NANAMI_ANIME_DESKTOP_VERSION }}**.
+            Current stable release of **Nanami Anime Desktop**: **${{ env.DISPLAY_LABEL }}**.
 
-            [Versioned release notes](https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }})
+            [Release notes](https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }})
 
       - name: Point latest stable tag at published commit
         shell: bash

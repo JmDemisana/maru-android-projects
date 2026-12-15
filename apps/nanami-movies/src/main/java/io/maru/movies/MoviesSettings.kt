@@ -761,7 +761,7 @@ internal fun MoviesSettings(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Nanami Movies ${BuildConfig.VERSION_NAME}",
+                            text = "Nanami Movies • ${formatMoviesVersionLabel(BuildConfig.VERSION_NAME)}",
                             fontSize = 13.sp,
                             color = NetflixTextStrong,
                             fontWeight = FontWeight.Bold,

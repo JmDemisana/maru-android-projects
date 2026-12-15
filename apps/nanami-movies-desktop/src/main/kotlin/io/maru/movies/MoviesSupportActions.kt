@@ -58,12 +58,12 @@ internal fun MoviesSupportActions(context: Context) {
                 onClick = {
                     if (installing) return@Button
                     installing = true
-                    statusText = "Downloading v${rel.name}..."
+                    statusText = "Downloading ${formatMoviesVersionLabel(rel.name)}..."
                     scope.launch {
                         runCatching {
                             MoviesUpdater.download(context, rel) { p -> progress = p }
                         }.onSuccess {
-                            statusText = "Launching installer for v${rel.name}..."
+                            statusText = "Launching installer for ${formatMoviesVersionLabel(rel.name)}..."
                             System.exit(0)
                         }.onFailure { err ->
                             installing = false
@@ -78,7 +78,7 @@ internal fun MoviesSupportActions(context: Context) {
             ) {
                 Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Install v${rel.name}", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                Text("Install ${formatMoviesVersionLabel(rel.name)}", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
             }
         } else {
             Button(
@@ -90,8 +90,8 @@ internal fun MoviesSupportActions(context: Context) {
                         val found = runCatching { MoviesUpdater.checkStableUpdate() }.getOrNull()
                         checking = false
                         pendingRelease = found
-                        statusText = if (found != null) "Update ready: v${found.name}"
-                        else "You're up to date (v${MoviesDesktopBuildInfo.VERSION_NAME})"
+                        statusText = if (found != null) "Update ready: ${formatMoviesVersionLabel(found.name)}"
+                        else "You're up to date (${formatMoviesVersionLabel(MoviesDesktopBuildInfo.VERSION_NAME)})"
                     }
                 },
                 enabled = !checking,
@@ -126,8 +126,8 @@ internal fun MoviesSupportActions(context: Context) {
                         val found = runCatching { MoviesUpdater.checkRotatorUpdate() }.getOrNull()
                         checking = false
                         pendingRelease = found
-                        statusText = if (found != null) "Rotator build ready: v${found.name}"
-                        else "Already on latest Rotator (v${MoviesDesktopBuildInfo.VERSION_NAME})"
+                        statusText = if (found != null) "Rotator build ready: ${formatMoviesVersionLabel(found.name)}"
+                        else "Already on latest Rotator (${formatMoviesVersionLabel(MoviesDesktopBuildInfo.VERSION_NAME)})"
                     }
                 },
                 enabled = !checking && !installing,

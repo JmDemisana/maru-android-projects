@@ -170,7 +170,7 @@ internal fun NanamiSupportActions() {
                                     availableAllowSameCode = false
                                     availableIsRotatorPrompt = false
                                     availableUpdate = release
-                                    "Nanami Anime ${release.version} is available."
+                                    "Nanami Anime ${formatNanamiVersionLabel(release.version)} is available."
                                 }
                             }
                         } catch (e: CancellationException) {
@@ -210,13 +210,13 @@ internal fun NanamiSupportActions() {
                                 updateText = "No Rotator build has been published yet."
                             }
                             release.code < currentCode -> {
-                                updateText = "Installed build (#$currentCode) is already newer than latest Rotator (${release.version}, #${release.code})."
+                                updateText = "Installed build (#$currentCode) is already newer than latest ${formatNanamiVersionLabel(release.version)} (#${release.code})."
                             }
                             else -> {
                                 availableAllowSameCode = true
                                 availableIsRotatorPrompt = true
                                 availableUpdate = release
-                                updateText = "Rotator ${release.version} is ready to install."
+                                updateText = "${formatNanamiVersionLabel(release.version)} is ready to install."
                             }
                         }
                     } catch (e: CancellationException) {

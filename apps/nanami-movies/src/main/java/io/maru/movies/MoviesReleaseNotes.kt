@@ -19,22 +19,33 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
+internal fun formatMoviesVersionLabel(rawVersion: String): String {
+    val v = rawVersion.trim()
+    if (v.isEmpty()) return ""
+    Regex("""^(\d+)-rotator\.(\d+)$""", RegexOption.IGNORE_CASE).matchEntire(v)?.let { m ->
+        val rel = m.groupValues[1]
+        val rot = m.groupValues[2].toIntOrNull()?.let { "%02d".format(it) } ?: m.groupValues[2]
+        return "Rotator $rel-$rot"
+    }
+    if (Regex("""^\d+$""").matches(v)) {
+        return "Release $v"
+    }
+    return if (v.startsWith("v", ignoreCase = true) || v.startsWith("Release ", ignoreCase = true) || v.startsWith("Rotator ", ignoreCase = true)) v else "v$v"
+}
+
 /**
  * Offline-first curated highlights displayed once when a user opens a newly installed update,
  * and always re-readable from Account -> About -> What's New.
  */
 internal object MoviesReleaseNotes {
-    const val HEADLINE = "Smoother player & gestures, earbuds controls, resilient downloads & docked Clip Studio"
+    const val HEADLINE = "Unified multiplatform Release 20: brand-new KMP Desktop app, TV & Tablet polish, and cleaner widescreen details"
 
     val HIGHLIGHTS: List<String> = listOf(
-        "Fixed black status bar icons and edge-to-edge cutout styling so system bar icons stay crisp white across Light and Dark themes, Android 15/16, and fullscreen exits.",
-        "Bluetooth earbuds & headset Play/Pause, Next, and Previous buttons now work reliably in foreground, miniplayer, PiP, and lockscreen.",
-        "New +85s quick-skip button pinned in portrait and inside fullscreen media controls (hides cleanly when controls hide), plus silky flingable miniplayer gestures.",
-        "Modern playback gestures: long-press for 2x speed, fullscreen horizontal drag-to-scrub, pinch-to-zoom Fit/Crop, and accumulating double-tap seeks.",
-        "Upgraded docked Clip Studio right over the live player in both Portrait & Fullscreen, saving clean MP4 clips into Movies/Nanami Movies.",
-        "Offline downloads now pause cleanly on disconnects and automatically resume with progress intact when you reconnect, with a full Active & Queued manager in Downloads.",
-        "Slow buffering detection now recommends downloading the movie or episode instead with one tap, and flips to Play Offline Copy when ready.",
-        "Major performance & reliability upgrades: eliminated permanent 120Hz poster shimmer drain, fixed offline Search freeze, Details offline tabs, and external subtitle crash recovery.",
+        "Unified Release numbering across Nanami Movies and Nanami Anime on Android and Desktop (Release N for stable, Rotator N-01 for testing builds).",
+        "Brand-new Kotlin Multiplatform Windows Desktop app sharing 1:1 Android UI, SIMKL sync, offline downloads, Clip Studio, borderless fullscreen, draggable PiP, and native Windows volume HUD.",
+        "Upgraded widescreen Home & Detail layout for Desktop, Tablet, and Android TV with crisp left-pane hero backdrop, shelf arrows, and full-height Episodes, More Like This, and Cast tabs.",
+        "Full 6-button Android TV remote navigation, non-clipping focus highlights, icon-only 4K Android TV launcher cards, unified QR + Browser SIMKL sign-in, and zero PiP buttons on TV.",
+        "Bluetooth earbuds & headset controls, resilient auto-resuming downloads, slow-buffer Download Instead recommendations, and docked Clip Studio.",
     )
 }
 
@@ -88,7 +99,7 @@ internal fun MoviesWhatsNewDialog(
                         )
                         if (versionName.isNotBlank()) {
                             Text(
-                                text = "Nanami Movies v$versionName",
+                                text = "Nanami Movies • ${formatMoviesVersionLabel(versionName)}",
                                 color = NetflixRed,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,

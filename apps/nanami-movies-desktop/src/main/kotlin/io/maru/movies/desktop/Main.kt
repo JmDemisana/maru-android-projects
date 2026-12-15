@@ -184,6 +184,7 @@ fun main() {
         }
 
         val navBackInvoker = remember { mutableStateOf<() -> Boolean>({ false }) }
+        val lastEscHandledMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
         val tabSelectInvoker = remember { mutableStateOf<(MoviesDesktopTab) -> Unit>({}) }
         val tabCycleInvoker = remember { mutableStateOf<(Int) -> Unit>({}) }
         val refreshInvoker = remember { mutableStateOf<() -> Unit>({}) }
@@ -314,12 +315,22 @@ fun main() {
                             }
                         }
                     }
+                } else if (ev is AwtKeyEvent && ev.id == AwtKeyEvent.KEY_PRESSED && ev.keyCode == AwtKeyEvent.VK_ESCAPE) {
+                    if (awtWindowRef.value?.isActive == true) {
+                        javax.swing.SwingUtilities.invokeLater {
+                            val now = System.currentTimeMillis()
+                            if (now - lastEscHandledMs.get() > 120L) {
+                                lastEscHandledMs.set(now)
+                                appScope.launch { navBackInvoker.value.invoke() }
+                            }
+                        }
+                    }
                 }
             }
             runCatching {
                 Toolkit.getDefaultToolkit().addAWTEventListener(
                     mouseListener,
-                    AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK
+                    AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK or AWTEvent.KEY_EVENT_MASK
                 )
             }
             DesktopGamepadInput.start { action ->
@@ -427,7 +438,11 @@ fun main() {
                 undecorated = true,
                 resizable = false,
                 onPreviewKeyEvent = { keyEvent ->
-                    handleMoviesGlobalKeyEvent(
+                    if (keyEvent.type == KeyEventType.KeyDown && (keyEvent.key == Key.Escape || keyEvent.key == Key.Back)) {
+                        lastEscHandledMs.set(System.currentTimeMillis())
+                        navBackInvoker.value.invoke()
+                        true
+                    } else handleMoviesGlobalKeyEvent(
                         event = keyEvent,
                         controller = playbackController,
                         rootHasFocus = rootHasFocus,
@@ -523,11 +538,18 @@ fun main() {
                 Window(
                     onCloseRequest = { playbackController.togglePip() },
                     state = pipState,
-                    title = "Nanami Movies — PiP",
+                    title = "Nanami Movies • PiP",
                     icon = brandIcon?.let { BitmapPainter(it) },
                     alwaysOnTop = true,
                     undecorated = true,
-                    resizable = false
+                    resizable = false,
+                    onPreviewKeyEvent = { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown && (keyEvent.key == Key.Escape || keyEvent.key == Key.Back)) {
+                            lastEscHandledMs.set(System.currentTimeMillis())
+                            playbackController.togglePip()
+                            true
+                        } else false
+                    }
                 ) {
                     MaterialTheme(colorScheme = NanamiMoviesColorScheme) {
                         MoviesPipPlayerContent(
@@ -794,6 +816,16 @@ private fun NanamiMoviesDesktopApp(
                 return true
             }
             playbackController.minimize()
+            return true
+        }
+        if (showWhatsNewDialog) {
+            showWhatsNewDialog = false
+            return true
+        }
+        val notice = activeRemoteNotice
+        if (notice != null && notice.dismissible) {
+            activeRemoteNotice = null
+            if (notice.showOnce) MoviesPreferences.markNoticeDismissed(context, notice.id)
             return true
         }
         if (showQrAuthDialog) {
@@ -1305,7 +1337,7 @@ private fun NanamiMoviesDesktopApp(
                         noticeUpdating = false
                         noticeUpdateStatus = "No newer installer found yet."
                     } else {
-                        noticeUpdateStatus = "Downloading v${rel.name}..."
+                        noticeUpdateStatus = "Downloading ${formatMoviesVersionLabel(rel.name)}..."
                         runCatching { MoviesUpdater.download(context, rel) }
                             .onSuccess { onExitApp() }
                             .onFailure {

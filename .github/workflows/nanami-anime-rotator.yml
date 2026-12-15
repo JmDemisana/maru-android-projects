@@ -47,24 +47,31 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(command -v sdkmanager || find "$SDK" -name sdkmanager -type f | head -n 1)"
-          echo "Using SDK at $SDK"
-          echo "Using sdkmanager at $SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.1.0" > /dev/null
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       - name: Resolve rotator version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          BASE_VERSION=$(git tag --merged HEAD --list 'nanami-anime-v*' --sort=-version:refname |
-            awk '/^nanami-anime-v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { sub(/^nanami-anime-v/, ""); print; found=1 }')
-          IFS=. read -r major minor patch <<< "${BASE_VERSION:-2.1.1}"
-          VERSION_NAME="$major.$minor.$((10#$patch + 1))-rotator.$GITHUB_RUN_NUMBER"
+          CUR_REL=$(tr -d '[:space:]' < NANAMI_RELEASE 2>/dev/null || echo "20")
+          NEXT_REL=$((10#$CUR_REL + 1))
+          PREV_VER=$(curl -sSL --fail "https://github.com/$GITHUB_REPOSITORY/releases/download/nanami-anime-rotator/update.json" 2>/dev/null | jq -r '.versionName // ""' || true)
+          SEQ=1
+          if [[ "$PREV_VER" =~ ^${NEXT_REL}-rotator\.([0-9]+)$ ]]; then
+            SEQ=$((10#${BASH_REMATCH[1]} + 1))
+          fi
+          SEQ_PAD=$(printf '%02d' "$SEQ")
+          VERSION_NAME="${NEXT_REL}-rotator.${SEQ_PAD}"
+          ROTATOR_LABEL="Rotator ${NEXT_REL}-${SEQ_PAD}"
+          VERSION_CODE=$((NEXT_REL * 1000 + SEQ))
           echo "NANAMI_ANIME_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          VERSION_CODE=$((1000 + 2 * $(git rev-list --count HEAD)))
           echo "NANAMI_ANIME_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "Building Nanami Anime Rotator $VERSION_NAME (code $VERSION_CODE)"
+          echo "ROTATOR_LABEL=$ROTATOR_LABEL" >> "$GITHUB_ENV"
+          echo "Building Nanami Anime $ROTATOR_LABEL (versionName=$VERSION_NAME, code=$VERSION_CODE)"
 
       - name: Prepare signing key
         env:
@@ -111,6 +118,7 @@ jobs:
           apk = Path("out/nanami-anime-rotator.apk")
           metadata = {
               "versionName": os.environ["NANAMI_ANIME_VERSION_NAME"],
+              "displayLabel": os.environ["ROTATOR_LABEL"],
               "versionCode": int(os.environ["NANAMI_ANIME_VERSION_CODE"]),
               "sha256": Path("out/SHA256SUMS.txt").read_text().split()[0],
               "apkSize": apk.stat().st_size,
@@ -130,7 +138,7 @@ jobs:
         with:
           tag_name: nanami-anime-rotator
           target_commitish: ${{ github.sha }}
-          name: Nanami Anime Rotator (${{ env.NANAMI_ANIME_VERSION_NAME }})
+          name: Nanami Anime Rotator (${{ env.ROTATOR_LABEL }})
           draft: false
           prerelease: true
           make_latest: "false"
@@ -140,10 +148,9 @@ jobs:
             out/SHA256SUMS.txt
             out/update.json
           body: |
-            Rolling development build for **Nanami Anime** (`${{ env.NANAMI_ANIME_VERSION_NAME }}`).
+            Rolling development build for **Nanami Anime** (**${{ env.ROTATOR_LABEL }}**, `${{ env.NANAMI_ANIME_VERSION_NAME }}`).
 
             [GitHub Actions run ${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) built and tested commit `${{ github.sha }}`.
-            Once verified on a device, use that run ID in **Nanami Anime Completer** to publish a stable version.
 
             [Latest stable build](https://github.com/${{ github.repository }}/releases/tag/nanami-anime-latest)
 

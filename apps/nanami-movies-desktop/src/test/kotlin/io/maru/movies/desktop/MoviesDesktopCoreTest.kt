@@ -8,6 +8,7 @@ import io.maru.movies.MoviesRemoteNoticeManager
 import io.maru.movies.desktop.engine.MoviesDesktopUpdater
 import io.maru.movies.desktop.ui.formatMoviesClockSec
 import io.maru.movies.downloadKey
+import io.maru.movies.formatMoviesVersionLabel
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -44,6 +45,11 @@ class MoviesDesktopCoreTest {
         assertTrue(MoviesDesktopUpdater.compareSemver("1.2.0", "1.1.0") > 0)
         assertTrue(MoviesDesktopUpdater.compareSemver("1.1.0", "1.1.0-rotator.4") > 0)
         assertTrue(MoviesDesktopUpdater.compareSemver("1.1.0-rotator.5", "1.1.0-rotator.4") > 0)
+        assertTrue(MoviesDesktopUpdater.compareSemver("20", "1.1.0") > 0)
+        assertTrue(MoviesDesktopUpdater.compareSemver("21-rotator.01", "20") > 0)
+        assertTrue(MoviesDesktopUpdater.compareSemver("21", "21-rotator.01") > 0)
+        assertEquals("Release 20", formatMoviesVersionLabel("20"))
+        assertEquals("Rotator 21-01", formatMoviesVersionLabel("21-rotator.01"))
 
         val payload = """
             {

@@ -14,7 +14,6 @@ on:
       - "apps/manime/src/main/java/io/maru/manime/torrent/StreamSafety.kt"
       - "apps/manime/src/main/java/io/maru/manime/tv/AdaptiveDevice.kt"
       - "apps/manime/src/main/java/io/maru/manime/auth/NanamiTvQrAuth.kt"
-      - "apps/manime/src/main/java/io/maru/manime/disguise/AppDisguiseManager.kt"
       - "apps/manime/src/main/java/io/maru/manime/cast/NanamiCastKeepaliveService.kt"
       - "apps/manime/src/main/java/io/maru/manime/cast/NanamiCastSubtitleHelper.kt"
       - "apps/manime/src/main/java/io/maru/manime/cast/NanamiDownloadedCastController.kt"
@@ -70,21 +69,25 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       - name: Resolve Rotator version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          STABLE_VERSION=$(git tag --merged HEAD --list 'nanami-movies-v*' --sort=-version:refname |
-            awk '/^nanami-movies-v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { sub(/^nanami-movies-v/, ""); print; found=1 }')
-          if [ -n "$STABLE_VERSION" ]; then
-            IFS=. read -r major minor patch <<< "$STABLE_VERSION"
-            NEXT_VERSION="$major.$minor.$((10#$patch + 1))"
-          else
-            NEXT_VERSION="0.2.0"
+          CUR_REL=$(tr -d '[:space:]' < NANAMI_RELEASE 2>/dev/null || echo "20")
+          NEXT_REL=$((10#$CUR_REL + 1))
+          PREV_VER=$(curl -sSL --fail "https://github.com/$GITHUB_REPOSITORY/releases/download/nanami-movies-rotator/update.json" 2>/dev/null | jq -r '.versionName // ""' || true)
+          SEQ=1
+          if [[ "$PREV_VER" =~ ^${NEXT_REL}-rotator\.([0-9]+)$ ]]; then
+            SEQ=$((10#${BASH_REMATCH[1]} + 1))
           fi
-          VERSION_NAME="$NEXT_VERSION-rotator.$GITHUB_RUN_NUMBER"
-          VERSION_CODE=$((1000 + 2 * $(git rev-list --count HEAD)))
+          SEQ_PAD=$(printf '%02d' "$SEQ")
+          VERSION_NAME="${NEXT_REL}-rotator.${SEQ_PAD}"
+          ROTATOR_LABEL="Rotator ${NEXT_REL}-${SEQ_PAD}"
+          VERSION_CODE=$((NEXT_REL * 1000 + SEQ))
           echo "NANAMI_MOVIES_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "NANAMI_MOVIES_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "Building Nanami Movies Rotator $VERSION_NAME (code $VERSION_CODE)"
+          echo "ROTATOR_LABEL=$ROTATOR_LABEL" >> "$GITHUB_ENV"
+          echo "Building Nanami Movies $ROTATOR_LABEL (versionName=$VERSION_NAME, code=$VERSION_CODE)"
 
       - name: Prepare signing key
         env:
@@ -128,6 +131,7 @@ jobs:
           digest = Path('out/SHA256SUMS.txt').read_text().split()[0]
           Path('out/update.json').write_text(json.dumps({
               'versionName': os.environ['NANAMI_MOVIES_VERSION_NAME'],
+              'displayLabel': os.environ['ROTATOR_LABEL'],
               'versionCode': int(os.environ['NANAMI_MOVIES_VERSION_CODE']),
               'sha256': digest,
               'apkSize': apk.stat().st_size,
@@ -146,7 +150,7 @@ jobs:
         with:
           tag_name: nanami-movies-rotator
           target_commitish: ${{ github.sha }}
-          name: Nanami Movies Rotator (${{ env.NANAMI_MOVIES_VERSION_NAME }})
+          name: Nanami Movies Rotator (${{ env.ROTATOR_LABEL }})
           draft: false
           prerelease: true
           make_latest: "false"
@@ -156,9 +160,11 @@ jobs:
             out/SHA256SUMS.txt
             out/update.json
           body: |
-            Rolling development build for **Nanami Movies** (`${{ env.NANAMI_MOVIES_VERSION_NAME }}`).
+            Rolling development build for **Nanami Movies** (**${{ env.ROTATOR_LABEL }}**, `${{ env.NANAMI_MOVIES_VERSION_NAME }}`).
 
             [GitHub Actions run ${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) built and tested commit `${{ github.sha }}`.
+
+            [Latest stable build](https://github.com/${{ github.repository }}/releases/tag/nanami-movies-latest)
 
       - name: Point the rolling tag at the published commit
         run: git push origin "+HEAD:refs/tags/nanami-movies-rotator"

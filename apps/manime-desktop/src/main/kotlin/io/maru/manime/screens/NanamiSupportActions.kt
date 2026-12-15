@@ -59,12 +59,12 @@ internal fun NanamiSupportActions() {
                 onClick = {
                     if (installing) return@Button
                     installing = true
-                    statusText = "Downloading v${rel.version}..."
+                    statusText = "Downloading ${formatNanamiVersionLabel(rel.version)}..."
                     scope.launch {
                         runCatching {
                             NanamiUpdater.download(context, rel) { p -> progress = p }
                         }.onSuccess {
-                            statusText = "Launching installer for v${rel.version}..."
+                            statusText = "Launching installer for ${formatNanamiVersionLabel(rel.version)}..."
                             System.exit(0)
                         }.onFailure { err ->
                             installing = false
@@ -79,7 +79,7 @@ internal fun NanamiSupportActions() {
             ) {
                 Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Install v${rel.version}", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                Text("Install ${formatNanamiVersionLabel(rel.version)}", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
             }
         } else {
             Button(
@@ -91,8 +91,8 @@ internal fun NanamiSupportActions() {
                         val found = runCatching { NanamiUpdater.checkStableUpdate() }.getOrNull()
                         checking = false
                         pendingRelease = found
-                        statusText = if (found != null) "Update ready: v${found.version}"
-                        else "You're up to date (v${DesktopBuildInfo.VERSION_NAME})"
+                        statusText = if (found != null) "Update ready: ${formatNanamiVersionLabel(found.version)}"
+                        else "You're up to date (${formatNanamiVersionLabel(DesktopBuildInfo.VERSION_NAME)})"
                     }
                 },
                 enabled = !checking,
@@ -128,8 +128,8 @@ internal fun NanamiSupportActions() {
                         val found = runCatching { NanamiUpdater.checkRotatorUpdate() }.getOrNull()
                         checking = false
                         pendingRelease = found
-                        statusText = if (found != null) "Rotator build ready: v${found.version}"
-                        else "Already on latest Rotator (v${DesktopBuildInfo.VERSION_NAME})"
+                        statusText = if (found != null) "Rotator build ready: ${formatNanamiVersionLabel(found.version)}"
+                        else "Already on latest Rotator (${formatNanamiVersionLabel(DesktopBuildInfo.VERSION_NAME)})"
                     }
                 },
                 enabled = !checking && !installing
