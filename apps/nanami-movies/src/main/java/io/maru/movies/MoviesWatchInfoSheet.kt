@@ -196,11 +196,11 @@ internal fun MoviesWatchInfoSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(top = if (isLoadingOrError) 8.dp else 2.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 AnimatedVisibility(
-                    visible = !isLoadingOrError || ui.duration > 0L,
+                    visible = !isLoadingOrError,
                     enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(140)) + shrinkVertically(tween(140)),
                 ) {
@@ -266,7 +266,7 @@ internal fun MoviesWatchInfoSheet(
                             onClick = onTogglePlayback,
                             primary = true,
                             compact = true,
-                            isBuffering = rebuffering || isLoadingOrError,
+                            isBuffering = rebuffering && !isLoadingOrError,
                         )
                         MovieTransportButton(
                             icon = Icons.Default.Forward10,

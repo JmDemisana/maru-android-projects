@@ -1362,7 +1362,7 @@ internal fun MoviePlayerTimeline(
                         val thumbX = horizontalInsetPx + usable * activeFraction
                         val bubbleHalfPx = if (bubbleWidthPx > 0) bubbleWidthPx / 2f else with(density) { 36.dp.toPx() }
                         val clampedX = thumbX.coerceIn(bubbleHalfPx, (barWidthPx - bubbleHalfPx).coerceAtLeast(bubbleHalfPx))
-                        val yOffsetPx = if (compact) with(density) { (-4).dp.roundToPx() } else with(density) { (-26).dp.roundToPx() }
+                        val yOffsetPx = with(density) { (-30).dp.roundToPx() }
                         IntOffset((clampedX - bubbleHalfPx).roundToInt(), yOffsetPx)
                     },
             ) {
@@ -1376,7 +1376,9 @@ internal fun MoviePlayerTimeline(
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -1384,8 +1386,7 @@ internal fun MoviePlayerTimeline(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = if (compact) 16.dp else 0.dp)
-                    .height(34.dp)
+                    .height(38.dp)
                     .onSizeChanged { barWidthPx = it.width }
                     .pointerInput(isSeekable) {
                         if (!isSeekable) return@pointerInput
