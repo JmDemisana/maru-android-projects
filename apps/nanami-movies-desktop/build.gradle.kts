@@ -75,7 +75,6 @@ val syncSharedMoviesCore by tasks.registering(Sync::class) {
             "compat/AndroidTextFormatCompat.kt",
             "compat/AndroidViewCompat.kt",
             "compat/AndroidWidgetCompat.kt",
-            "compat/AndroidXActivityCompat.kt",
             "compat/AndroidXCoreCompat.kt",
             "compat/ComposePlatformCompat.kt",
             "io/maru/manime/tv/AdaptiveDevice.kt",

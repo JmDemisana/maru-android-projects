@@ -60,7 +60,7 @@ private object WindowsMasterVolume {
 
     private fun <T> withEndpointVolume(block: (ComVTableObject) -> T): T? {
         val hrInit = runCatching { Ole32.INSTANCE.CoInitializeEx(Pointer.NULL, Ole32.COINIT_MULTITHREADED) }.getOrNull()
-        val shouldUninit = hrInit != null && (hrInit.intValue() == 0 || hrInit.intValue() == 1)
+        val shouldUninit = hrInit != null && (hrInit.toInt() == 0 || hrInit.toInt() == 1)
         var enumerator: ComVTableObject? = null
         var device: ComVTableObject? = null
         var endpoint: ComVTableObject? = null
@@ -73,7 +73,7 @@ private object WindowsMasterVolume {
                 IID_IMM_DEVICE_ENUMERATOR,
                 enumRef
             )
-            if (hrEnum.intValue() < 0 || enumRef.value == null) return null
+            if (hrEnum.toInt() < 0 || enumRef.value == null) return null
             enumerator = ComVTableObject(enumRef.value)
 
             val devRef = PointerByReference()

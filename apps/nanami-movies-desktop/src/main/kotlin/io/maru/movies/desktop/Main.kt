@@ -1087,7 +1087,7 @@ private fun NanamiMoviesDesktopApp(
                                                 else openDetail(item)
                                             },
                                             playOffline = { item, ep, file -> if (!isExpandedWatch) playbackController.startPlayback(item, ep, file) },
-                                            onCastOffline = null,
+                                            onCastOffline = {},
                                             activeCastKey = null
                                         )
 

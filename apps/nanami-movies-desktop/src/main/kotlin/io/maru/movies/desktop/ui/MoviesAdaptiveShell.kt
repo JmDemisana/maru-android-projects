@@ -638,15 +638,6 @@ internal fun MoviesTopBar(
                                 }
                             )
                         }
-                        if (activeTab != MoviesDesktopTab.ACCOUNT) {
-                            DropdownMenuItem(
-                                text = { Text("Account & Settings", color = Color.White, fontSize = 13.sp) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onManageAccount()
-                                }
-                            )
-                        }
                     }
                 }
             }

@@ -650,15 +650,6 @@ fun NanamiTopBar(
                                 }
                             )
                         }
-                        if (activeTab != MainTab.ACCOUNT) {
-                            DropdownMenuItem(
-                                text = { Text("Account & Settings", color = Color.White, fontSize = 13.sp) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onManageAccount()
-                                }
-                            )
-                        }
                     }
                 }
             }

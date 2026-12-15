@@ -607,9 +607,10 @@ class DesktopPlaybackController(
     }
 
     fun expand() = _session.update { it?.copy(isMinimized = false, isPip = false) }
-    fun toggleVideoFullscreen() = _session.update {
-        val nextFs = !it.isVideoFullscreen
-        it?.copy(
+    fun toggleVideoFullscreen() = _session.update { cur ->
+        val current = cur ?: return@update null
+        val nextFs = !current.isVideoFullscreen
+        current.copy(
             isVideoFullscreen = nextFs,
             fullscreenControlsVisible = true,
             fullscreenControlsTick = System.currentTimeMillis(),

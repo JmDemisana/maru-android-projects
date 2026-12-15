@@ -1,11 +1,13 @@
 package io.maru.movies
 
 import android.content.Context
+import android.net.Uri
 import android.util.AtomicFile
 import android.util.Log
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.maru.manime.cast.NanamiCastSubtitleHelper
+import io.maru.manime.extensions.StremioStreamResult
 import io.maru.manime.torrent.PieceDemand
 import io.maru.manime.torrent.bytesInCurrentPiece
 import io.maru.manime.torrent.copyVerifiedRange
@@ -44,6 +46,27 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
+
+private val desktopTorrentHash = Regex("[A-Fa-f0-9]{40}")
+private val desktopPeerDiscoveryTrackers = listOf(
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.torrent.eu.org:451/announce"
+)
+
+internal fun StremioStreamResult.magnetUri(): String? {
+    val hash = infoHash?.takeIf(desktopTorrentHash::matches) ?: return null
+    val providerTrackers = sources.filter {
+        it.startsWith("udp://") || it.startsWith("https://") || it.startsWith("http://")
+    }
+    return buildString {
+        append("magnet:?xt=urn:btih:")
+        append(hash.lowercase())
+        (providerTrackers + desktopPeerDiscoveryTrackers).distinct()
+            .forEach { tracker -> append("&tr=").append(Uri.encode(tracker)) }
+    }
+}
 
 internal enum class MovieDownloadState {
     QUEUED,

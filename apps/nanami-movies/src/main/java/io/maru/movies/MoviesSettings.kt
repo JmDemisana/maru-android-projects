@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectableGroup
@@ -193,7 +194,7 @@ internal fun MoviesSettings(
         state = listState,
         modifier = modifier
             .fillMaxSize()
-            .nanamiDragScroll(listState),
+            .nanamiDragScroll(listState, Orientation.Vertical),
         horizontalAlignment = Alignment.CenterHorizontally,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         verticalArrangement = Arrangement.spacedBy(14.dp),
