@@ -64,11 +64,30 @@ internal object HstreamResolver {
         9308 to Series("oni-chichi-s2", "Oni Chichi 2", 2)
     )
     private val discoveredSlugByAniListId = ConcurrentHashMap<Int, String>()
+    private val resolvedSubtitlesCache = ConcurrentHashMap<Pair<Int, Int>, List<ExternalSubtitleItem>>()
 
     fun supports(anilistId: Int, episode: Int, candidateTitles: List<String> = emptyList()): Boolean {
         if (episode <= 0) return false
         verifiedByAniListId[anilistId]?.let { return episode in 1..it.episodes }
         return discoveredSlugByAniListId.containsKey(anilistId) || candidateTitles.any { it.isNotBlank() }
+    }
+
+    suspend fun resolveSubtitles(
+        anilistId: Int,
+        episode: Int,
+        candidateTitles: List<String> = emptyList()
+    ): List<ExternalSubtitleItem> {
+        if (episode <= 0) return emptyList()
+        resolvedSubtitlesCache[anilistId to episode]?.let { return it }
+        val streams = resolve(anilistId, episode, candidateTitles)
+        resolvedSubtitlesCache[anilistId to episode]?.let { return it }
+        val extracted = streams.firstOrNull { it.subtitles.isNotEmpty() }?.subtitles.orEmpty()
+            .mapIndexed { idx, sub -> subtitleTrackToExternal(sub, idx) }
+            .distinctBy { it.url }
+        if (extracted.isNotEmpty()) {
+            resolvedSubtitlesCache[anilistId to episode] = extracted
+        }
+        return extracted
     }
 
     suspend fun resolve(
@@ -82,13 +101,13 @@ internal object HstreamResolver {
         val pinned = verifiedByAniListId[anilistId]
         if (pinned != null) {
             if (episode !in 1..pinned.episodes) return@withContext emptyList()
-            return@withContext resolveEpisodeSlug(pinned.slug, episode, listOf(pinned.title), lookupHealth)
+            return@withContext resolveEpisodeSlug(anilistId, pinned.slug, episode, listOf(pinned.title), lookupHealth)
         }
 
         if (candidateTitles.none { it.isNotBlank() }) return@withContext emptyList()
 
         discoveredSlugByAniListId[anilistId]?.let { cachedSlug ->
-            val fromCached = resolveEpisodeSlug(cachedSlug, episode, candidateTitles, lookupHealth)
+            val fromCached = resolveEpisodeSlug(anilistId, cachedSlug, episode, candidateTitles, lookupHealth)
             if (fromCached.isNotEmpty()) return@withContext fromCached
             discoveredSlugByAniListId.remove(anilistId, cachedSlug)
         }
@@ -110,7 +129,7 @@ internal object HstreamResolver {
 
             for (slug in rankedSlugs.take(3)) {
                 if (!attemptedSlugs.add(slug)) continue
-                val streams = resolveEpisodeSlug(slug, episode, candidateTitles, lookupHealth)
+                val streams = resolveEpisodeSlug(anilistId, slug, episode, candidateTitles, lookupHealth)
                 if (streams.isNotEmpty()) {
                     discoveredSlugByAniListId[anilistId] = slug
                     return@withContext streams
@@ -126,7 +145,7 @@ internal object HstreamResolver {
             .take(4)
         for (slug in directCandidates) {
             attemptedSlugs.add(slug)
-            val streams = resolveEpisodeSlug(slug, episode, candidateTitles, lookupHealth)
+            val streams = resolveEpisodeSlug(anilistId, slug, episode, candidateTitles, lookupHealth)
             if (streams.isNotEmpty()) {
                 discoveredSlugByAniListId[anilistId] = slug
                 return@withContext streams
@@ -216,7 +235,91 @@ internal object HstreamResolver {
         return h in knownMediaHosts || trustedCdnHostRegex.matches(h)
     }
 
+    internal fun parseExtraSubtitles(extraArray: JSONArray?, baseUrl: HttpUrl): List<SubtitleTrack> {
+        if (extraArray == null || extraArray.length() == 0) return emptyList()
+        val out = mutableListOf<SubtitleTrack>()
+        for (i in 0 until extraArray.length()) {
+            val rawItem = extraArray.opt(i) ?: continue
+            var rawPath = ""
+            var langHint = ""
+            when (rawItem) {
+                is String -> rawPath = rawItem.trim()
+                is JSONObject -> {
+                    rawPath = rawItem.optString("url").ifBlank { rawItem.optString("file") }.trim()
+                    langHint = rawItem.optString("lang").ifBlank { rawItem.optString("label") }.trim()
+                }
+            }
+            if (rawPath.isBlank()) continue
+            val resolvedUrl = if (rawPath.startsWith("https://", ignoreCase = true)) {
+                val parsed = rawPath.toHttpUrlOrNull() ?: continue
+                val origin = parsed.newBuilder().encodedPath("/").query(null).fragment(null).build()
+                if (!isTrustedMediaHost(origin)) continue
+                parsed
+            } else {
+                val cleanPath = validatedAssetPath(rawPath) ?: continue
+                baseUrl.newBuilder().addPathSegments(cleanPath).build()
+            }
+            val lowerPath = resolvedUrl.encodedPath.lowercase(Locale.ROOT)
+            if (!lowerPath.endsWith(".ass") && !lowerPath.endsWith(".ssa") &&
+                !lowerPath.endsWith(".vtt") && !lowerPath.endsWith(".srt")
+            ) continue
+            val stem = resolvedUrl.pathSegments.lastOrNull()?.substringBeforeLast('.')?.lowercase(Locale.ROOT).orEmpty()
+            val langCode = normalizeHstreamLang(langHint.ifBlank { stem })
+            out += SubtitleTrack(url = resolvedUrl.toString(), language = langCode, isDefault = false)
+        }
+        return out.distinctBy { it.url }
+    }
+
+    private fun normalizeHstreamLang(raw: String): String {
+        val lower = raw.lowercase(Locale.ROOT).trim()
+        return when {
+            lower.startsWith("en") -> "en"
+            lower.startsWith("es") || lower.startsWith("spa") -> "es"
+            lower.startsWith("pt") || lower.startsWith("por") -> "pt"
+            lower.startsWith("fr") || lower.startsWith("fre") || lower.startsWith("fra") -> "fr"
+            lower.startsWith("de") || lower.startsWith("ger") || lower.startsWith("deu") -> "de"
+            lower.startsWith("it") || lower.startsWith("ita") -> "it"
+            lower.startsWith("id") || lower.startsWith("ind") -> "id"
+            lower.startsWith("ar") || lower.startsWith("ara") -> "ar"
+            lower.startsWith("ru") || lower.startsWith("rus") -> "ru"
+            lower.startsWith("ja") || lower.startsWith("jp") -> "ja"
+            lower.length in 2..3 && lower.all { it.isLetter() } -> lower
+            else -> "en"
+        }
+    }
+
+    private fun subtitleTrackToExternal(sub: SubtitleTrack, index: Int): ExternalSubtitleItem {
+        val cleanPath = sub.url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        val fmt = when {
+            cleanPath.endsWith(".ass") || cleanPath.endsWith(".ssa") -> "ASS"
+            cleanPath.endsWith(".vtt") -> "VTT"
+            else -> "SRT"
+        }
+        val lang = normalizeHstreamLang(sub.language)
+        val readable = when (lang) {
+            "en" -> "English (Hstream)"
+            "es" -> "Español (Hstream)"
+            "pt" -> "Português (Hstream)"
+            "fr" -> "Français (Hstream)"
+            "de" -> "Deutsch (Hstream)"
+            "it" -> "Italiano (Hstream)"
+            "id" -> "Indonesia (Hstream)"
+            "ar" -> "العربية (Hstream)"
+            "ru" -> "Русский (Hstream)"
+            "ja" -> "Japanese (Hstream)"
+            else -> "${lang.uppercase(Locale.ROOT)} (Hstream)"
+        }
+        return ExternalSubtitleItem(
+            id = "hstream_${lang}_$index",
+            url = sub.url,
+            langCode = lang,
+            langName = readable,
+            format = fmt
+        )
+    }
+
     private suspend fun resolveEpisodeSlug(
+        anilistId: Int,
         seriesSlug: String,
         episode: Int,
         candidateTitles: List<String>,
@@ -283,18 +386,31 @@ internal object HstreamResolver {
             // Probe subtitle availability once on the primary mirror so missing ASS files do not cause 404 errors
             val primaryBase = orderedDomains.first().newBuilder().addPathSegments(path).build()
             val hasAss = session.headOk(primaryBase.newBuilder().addPathSegment("eng.ass").build())
-            val hasVtt = !hasAss && session.headOk(primaryBase.newBuilder().addPathSegment("eng.vtt").build())
+            val hasVtt = session.headOk(primaryBase.newBuilder().addPathSegment("eng.vtt").build())
             val has1080Dash = session.headOk(primaryBase.newBuilder().addPathSegments("1080/manifest.mpd").build())
             val hasDirectMp4 = session.headOk(primaryBase.newBuilder().addPathSegment("x264.720p.mp4").build())
+            val extraSubsPrimary = parseExtraSubtitles(payload.optJSONArray("extra_subtitles"), primaryBase)
+
+            // Cache standalone Hstream subtitles so ANY source (including raw Sukebei torrents) can use them!
+            val sharedSubs = buildList {
+                if (hasAss) add(SubtitleTrack(primaryBase.newBuilder().addPathSegment("eng.ass").build().toString(), "en", isDefault = true))
+                if (hasVtt) add(SubtitleTrack(primaryBase.newBuilder().addPathSegment("eng.vtt").build().toString(), "en", isDefault = !hasAss))
+                addAll(extraSubsPrimary)
+            }.distinctBy { it.url }
+            if (sharedSubs.isNotEmpty() && anilistId > 0) {
+                resolvedSubtitlesCache[anilistId to episode] = sharedSubs.mapIndexed { idx, s -> subtitleTrackToExternal(s, idx) }
+            }
 
             val links = mutableListOf<StreamLink>()
             orderedDomains.forEachIndexed { domainIndex, host ->
                 val base = host.newBuilder().addPathSegments(path).build()
                 val mirrorPenalty = domainIndex * 8
+                val extraSubsForMirror = parseExtraSubtitles(payload.optJSONArray("extra_subtitles"), base)
                 val subs = buildList {
                     if (hasAss) add(SubtitleTrack(base.newBuilder().addPathSegment("eng.ass").build().toString(), "en", isDefault = true))
                     else if (hasVtt) add(SubtitleTrack(base.newBuilder().addPathSegment("eng.vtt").build().toString(), "en", isDefault = true))
-                }
+                    addAll(extraSubsForMirror)
+                }.distinctBy { it.url }
                 if (has1080Dash) {
                     links += StreamLink(
                         url = base.newBuilder().addPathSegments("1080/manifest.mpd").build().toString(),

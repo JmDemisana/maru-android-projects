@@ -6,6 +6,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -287,5 +289,61 @@ class StreamResolutionTest {
         val (cThird, okThird) = io.maru.manime.screens.nextHentaiConfirmTapState(cSecond, 9_800L, 10_400L)
         assertEquals(0, cThird)
         assertTrue(okThird)
+    }
+
+    @Test fun adultExtraSourcesAndSubtitlesParseSafely() {
+        // HentaiCity click-tracker canonicalization & episode parsing
+        assertEquals(
+            "https://www.hentaicity.com/video/euphoria-1-example-abc123.html",
+            HentaiCityResolver.normalizeEpisodeUrl("/click/2-1/video/euphoria-1-example-abc123.html")?.toString()
+        )
+        assertNull(HentaiCityResolver.normalizeEpisodeUrl("https://evil.example.com/video/euphoria-1.html"))
+        assertEquals("Euphoria" to 1, HentaiCityResolver.parseTitleAndEpisode("Euphoria 1 - Example description"))
+        assertEquals("Demon Father Harem" to 3, HentaiCityResolver.parseTitleAndEpisode("Demon Father Harem 3 - Example"))
+        assertEquals("Demon Father Harem" to null, HentaiCityResolver.parseTitleAndEpisode("Demon Father Harem - Example"))
+
+        // HentaiGasm episode parsing, RAW filtering & MP4 space encoding
+        val subbed = HentaiGasmResolver.parseTitleAndEpisode("Oni Chichi Harem 4 Subbed")
+        assertEquals("Oni Chichi Harem", subbed.seriesTitle)
+        assertEquals(4, subbed.episode)
+        assertFalse(subbed.isRaw)
+        val raw = HentaiGasmResolver.parseTitleAndEpisode("Euphoria 2 Raw")
+        assertTrue(raw.isRaw)
+        assertEquals(
+            "https://hgasm3.com/Euphoria%206%20Subbed.mp4",
+            HentaiGasmResolver.sanitizeDirectMp4Url("https://hgasm3.com/Euphoria 6 Subbed.mp4")
+        )
+        assertNull(HentaiGasmResolver.sanitizeDirectMp4Url("http://hgasm3.com/insecure.mp4"))
+
+        // Hstream extra_subtitles safe parsing
+        val base = "https://imoto-str.ane-h.xyz/2021/Euphoria/E01".toHttpUrl()
+        val extra = JSONArray("""["spa.ass", "../evil.ass", "https://evil.example/a.vtt", "fre.vtt"]""")
+        val parsedSubs = HstreamResolver.parseExtraSubtitles(extra, base)
+        assertEquals(2, parsedSubs.size)
+        assertEquals("https://imoto-str.ane-h.xyz/2021/Euphoria/E01/spa.ass", parsedSubs[0].url)
+        assertEquals("es", parsedSubs[0].language)
+        assertEquals("https://imoto-str.ane-h.xyz/2021/Euphoria/E01/fre.vtt", parsedSubs[1].url)
+        assertEquals("fr", parsedSubs[1].language)
+
+        // Sukebei English-sub boost vs non-English/RAW demotion
+        val engScore = FallbackStreamResolvers.scoreFallbackRelease(
+            releaseTitle = "[HH] Euphoria - 01 [720p][ENG sub]",
+            audio = "SUB",
+            quality = "720p",
+            seeders = 10,
+            isEcchi = true,
+            preferredAudio = "SUB",
+            preferredQuality = "1080p"
+        )
+        val rawScore = FallbackStreamResolvers.scoreFallbackRelease(
+            releaseTitle = "[Ero-AMF] Euphoria - 01 [720p][Sub Español]",
+            audio = "SUB",
+            quality = "720p",
+            seeders = 10,
+            isEcchi = true,
+            preferredAudio = "SUB",
+            preferredQuality = "1080p"
+        )
+        assertTrue("English-subbed release must rank far above non-English/RAW release", engScore > rawScore + 300)
     }
 }

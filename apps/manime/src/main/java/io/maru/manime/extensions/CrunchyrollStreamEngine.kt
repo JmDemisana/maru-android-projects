@@ -105,6 +105,7 @@ object CrunchyrollStreamEngine {
 
     private val OPENSUBTITLES_ADDONS = listOf(
         "https://opensubtitles-v3.strem.io",
+        "https://opensubtitles.stremio.homes",
         "https://opensubtitles.strem.io"
     )
 
@@ -624,87 +625,109 @@ object CrunchyrollStreamEngine {
     }
 
     /**
-     * Fetches external subtitles from OpenSubtitles Stremio v3 Addon for the given anime & episode.
+     * Fetches external subtitles from OpenSubtitles Stremio v3 / v3+ Addons, plus standalone Hstream
+     * `.ass`/`.vtt` tracks for adult titles (so even raw Sukebei torrents get clean English subtitles).
      */
     suspend fun fetchOpenSubtitles(
         anilistId: Int,
         animeTitle: String,
         episodeNum: Int,
         isMovie: Boolean = false,
-        failOnError: Boolean = false
+        failOnError: Boolean = false,
+        candidateTitles: List<String> = emptyList(),
+        isAdult: Boolean = false
     ): List<ExternalSubtitleItem> = withContext(Dispatchers.IO) {
-        val mappings = getAnimeMappings(anilistId, animeTitle, includeEpisodeMetadata = false)
-        val lookups = streamLookups(mappings, episodeNum, isMovie).sortedBy { it.id.startsWith("kitsu:") }
-        if (lookups.isEmpty() && failOnError) error("No subtitle lookup ID")
-        if (lookups.isEmpty()) return@withContext emptyList()
+        val adultAliases = (candidateTitles + animeTitle).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val adultSubsJob = if (isAdult && episodeNum > 0) {
+            async { AdultStreamFallback.resolveSubtitles(anilistId, episodeNum, adultAliases) }
+        } else null
 
+        val mappings = getAnimeMappings(
+            anilistId = anilistId,
+            fallbackTitle = animeTitle,
+            includeEpisodeMetadata = false,
+            candidateTitles = adultAliases,
+            isAdult = isAdult
+        )
+        val lookups = streamLookups(mappings, episodeNum, isMovie).sortedBy { it.id.startsWith("kitsu:") }
         val results = mutableListOf<ExternalSubtitleItem>()
         var receivedSubtitleList = false
-        for (addon in OPENSUBTITLES_ADDONS) {
-            for ((type, id) in lookups) {
-                try {
-                    val req = Request.Builder()
-                        .url("$addon/subtitles/$type/$id.json")
-                        .header("User-Agent", StremioAddonClient.BROWSER_UA)
-                        .build()
-                    val body = httpClient.newCall(req).readResponse { response ->
-                        if (response.isSuccessful) response.body?.string() else null
-                    } ?: continue
-                    val subsArr = JSONObject(body).optJSONArray("subtitles") ?: continue
-                    receivedSubtitleList = true
 
-                    for (i in 0 until subsArr.length()) {
-                        val s = subsArr.optJSONObject(i) ?: continue
-                        val subUrl = s.optString("url", "").trim()
-                        if (subUrl.isEmpty() || s.isNull("url")) continue
-                        val lang = s.optString("lang", "eng").lowercase()
-                        val id = s.optString("id", "os_$i")
-                        val fileName = s.optString("subtitleFileName", "").lowercase()
-                        val urlPath = subUrl.substringBefore('?').substringBefore('#').lowercase()
-                        val fmt = when {
-                            fileName.endsWith(".ass") || fileName.endsWith(".ssa") ||
-                                urlPath.endsWith(".ass") || urlPath.endsWith(".ssa") -> "ASS"
-                            fileName.endsWith(".vtt") || urlPath.endsWith(".vtt") -> "VTT"
-                            else -> "SRT"
-                        }
+        if (lookups.isNotEmpty()) {
+            for (addon in OPENSUBTITLES_ADDONS) {
+                for ((type, id) in lookups) {
+                    try {
+                        val req = Request.Builder()
+                            .url("$addon/subtitles/$type/$id.json")
+                            .header("User-Agent", StremioAddonClient.BROWSER_UA)
+                            .build()
+                        val body = httpClient.newCall(req).readResponse { response ->
+                            if (response.isSuccessful) response.body?.string() else null
+                        } ?: continue
+                        val subsArr = JSONObject(body).optJSONArray("subtitles") ?: continue
+                        receivedSubtitleList = true
 
-                        val readableLang = when (lang) {
-                            "eng", "en" -> "English (OpenSubtitles)"
-                            "spa", "es" -> "Español (OpenSubtitles)"
-                            "por", "pt", "pob" -> "Português (OpenSubtitles)"
-                            "fre", "fra", "fr" -> "Français (OpenSubtitles)"
-                            "ger", "deu", "de" -> "Deutsch (OpenSubtitles)"
-                            "ita", "it" -> "Italiano (OpenSubtitles)"
-                            "ara", "ar" -> "العربية (OpenSubtitles)"
-                            "ind", "id" -> "Indonesia (OpenSubtitles)"
-                            "jpn", "ja" -> "Japanese CC (OpenSubtitles)"
-                            else -> "${lang.uppercase()} (OpenSubtitles)"
-                        }
+                        for (i in 0 until subsArr.length()) {
+                            val s = subsArr.optJSONObject(i) ?: continue
+                            val subUrl = s.optString("url", "").trim()
+                            if (subUrl.isEmpty() || s.isNull("url")) continue
+                            val lang = s.optString("lang", "eng").lowercase()
+                            val subId = s.optString("id", "os_$i")
+                            val fileName = s.optString("subtitleFileName", "").lowercase()
+                            val urlPath = subUrl.substringBefore('?').substringBefore('#').lowercase()
+                            val fmt = when {
+                                fileName.endsWith(".ass") || fileName.endsWith(".ssa") ||
+                                    urlPath.endsWith(".ass") || urlPath.endsWith(".ssa") -> "ASS"
+                                fileName.endsWith(".vtt") || urlPath.endsWith(".vtt") -> "VTT"
+                                else -> "SRT"
+                            }
 
-                        results.add(
-                            ExternalSubtitleItem(
-                                id = id,
-                                url = subUrl,
-                                langCode = lang,
-                                langName = readableLang,
-                                format = fmt
+                            val readableLang = when (lang) {
+                                "eng", "en" -> "English (OpenSubtitles)"
+                                "spa", "es" -> "Español (OpenSubtitles)"
+                                "por", "pt", "pob" -> "Português (OpenSubtitles)"
+                                "fre", "fra", "fr" -> "Français (OpenSubtitles)"
+                                "ger", "deu", "de" -> "Deutsch (OpenSubtitles)"
+                                "ita", "it" -> "Italiano (OpenSubtitles)"
+                                "ara", "ar" -> "العربية (OpenSubtitles)"
+                                "ind", "id" -> "Indonesia (OpenSubtitles)"
+                                "jpn", "ja" -> "Japanese CC (OpenSubtitles)"
+                                else -> "${lang.uppercase()} (OpenSubtitles)"
+                            }
+
+                            results.add(
+                                ExternalSubtitleItem(
+                                    id = subId,
+                                    url = subUrl,
+                                    langCode = lang,
+                                    langName = readableLang,
+                                    format = fmt
+                                )
                             )
-                        )
-                    }
-                    if (results.isNotEmpty()) break
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {}
+                        }
+                        if (results.isNotEmpty()) break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
+                }
+                if (results.isNotEmpty()) break
             }
-            if (results.isNotEmpty()) break
         }
 
+        val adultSubs = adultSubsJob?.await().orEmpty()
+        if (adultSubs.isNotEmpty()) {
+            receivedSubtitleList = true
+            results.addAll(0, adultSubs)
+        }
+
+        if (failOnError && lookups.isEmpty() && results.isEmpty()) error("No subtitle lookup ID")
         if (failOnError && !receivedSubtitleList) error("No subtitle service returned a result")
-        // Prioritize English first, then other languages
+        // Prioritize English first, then Hstream native adult subs, then styled ASS
         results
             .distinctBy { it.url }
             .sortedWith(
                 compareByDescending<ExternalSubtitleItem> { it.langCode == "eng" || it.langCode == "en" }
+                    .thenByDescending { it.id.startsWith("hstream_") }
                     .thenByDescending { it.format == "ASS" }
                     .thenBy { it.langName }
             )

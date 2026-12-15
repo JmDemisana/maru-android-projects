@@ -306,6 +306,7 @@ private fun EpisodePlayerScreen(
     var playbackAttempt by remember { mutableIntStateOf(0) }
     var playbackTracks by remember { mutableStateOf(Tracks.EMPTY) }
     var autoAppliedAudioAttempt by remember { mutableIntStateOf(-1) }
+    var autoAppliedAdultSubAttempt by remember { mutableIntStateOf(-1) }
     var sourceHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var sourceSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var currentLoadedUri by remember { mutableStateOf<Uri?>(null) }
@@ -547,7 +548,7 @@ private fun EpisodePlayerScreen(
             subConfigs += MediaItem.SubtitleConfiguration.Builder(Uri.parse(externalSub.url))
                 .setMimeType(subMime)
                 .setLanguage(externalSub.langCode)
-                .setLabel("${externalSub.langName} (OpenSubtitles)")
+                .setLabel(externalSub.langName)
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
         }
@@ -680,7 +681,9 @@ private fun EpisodePlayerScreen(
                     anilistId = media.mediaId,
                     animeTitle = media.title,
                     episodeNum = episodeNum,
-                    isMovie = media.format == "MOVIE"
+                    isMovie = media.format == "MOVIE",
+                    candidateTitles = media.candidateTitlesForStream,
+                    isAdult = isExplicitAdultAnime(media.isAdult, media.genres)
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -783,6 +786,19 @@ private fun EpisodePlayerScreen(
     var triedAdultFallback by remember(media.mediaId, episodeNum) { mutableStateOf(false) }
     val canTryAdultFallback = isExplicitAdult && !triedAdultFallback &&
         AdultStreamFallback.supports(media.mediaId, episodeNum, media.candidateTitlesForStream)
+
+    // Auto-attach standalone English subtitles (e.g., Hstream .ass/.vtt) when playing an unsubbed adult torrent/offline file
+    LaunchedEffect(isExplicitAdult, hasRenderedFrame, playbackTracks, openSubtitlesList, selectedStream, isOfflinePlayback) {
+        if (!isExplicitAdult || !hasRenderedFrame || selectedOpenSub != null || subtitlesEnabled == false) return@LaunchedEffect
+        if (autoAppliedAdultSubAttempt == playbackAttempt) return@LaunchedEffect
+        if (sourceSubtitles.isNotEmpty()) return@LaunchedEffect
+        if (!isOfflinePlayback && selectedStream?.isTorrent != true) return@LaunchedEffect
+        val hasEmbeddedText = playbackTracks.groups.any { it.type == C.TRACK_TYPE_TEXT }
+        if (hasEmbeddedText) return@LaunchedEffect
+        val englishExt = openSubtitlesList.firstOrNull { it.langCode == "en" || it.langCode == "eng" } ?: return@LaunchedEffect
+        autoAppliedAdultSubAttempt = playbackAttempt
+        useOpenSubtitle(englishExt)
+    }
 
     fun emptySearchMessage(incomplete: Boolean): String = when {
         !LocalLibraryStore.isNetworkAvailable(context) -> "You're offline. Reconnect to search for sources."
@@ -1104,7 +1120,7 @@ private fun EpisodePlayerScreen(
 
             val sub = selectedOpenSub
             if (selectExternalTrackOnLoad && sub != null) {
-                val label = "${sub.langName} (OpenSubtitles)"
+                val label = sub.langName
                 for (group in tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }) {
                     val trackIndex = (0 until group.length).firstOrNull { group.getTrackFormat(it).label == label }
                     if (trackIndex != null) {
@@ -3275,8 +3291,8 @@ private fun EpisodePlayerScreen(
                                     subGroups.forEach { group ->
                                         for (i in 0 until group.length) {
                                             val format = group.getTrackFormat(i)
-                                            // Avoid duplicating the active OpenSubtitles track (already rendered cleanly below)
-                                            if (selectedOpenSub != null && format.label == "${selectedOpenSub?.langName} (OpenSubtitles)") {
+                                            // Avoid duplicating the active external subtitle track (already rendered cleanly below)
+                                            if (selectedOpenSub != null && format.label == selectedOpenSub?.langName) {
                                                 continue
                                             }
                                             val isSelected = !subsCurrentlyOff && group.isTrackSelected(i)
@@ -3290,7 +3306,7 @@ private fun EpisodePlayerScreen(
                                                 onClick = {
                                                     subtitlesEnabled = true
                                                     selectExternalTrackOnLoad = false
-                                                    if (format.label != "${selectedOpenSub?.langName} (OpenSubtitles)") selectedOpenSub = null
+                                                    if (format.label != selectedOpenSub?.langName) selectedOpenSub = null
                                                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                                         .buildUpon()
                                                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)

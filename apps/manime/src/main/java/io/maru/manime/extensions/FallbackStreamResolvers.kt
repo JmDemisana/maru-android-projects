@@ -654,7 +654,14 @@ internal object FallbackStreamResolvers {
         return "$prefix • $audioName • $quality$uncTag"
     }
 
-    private fun scoreFallbackRelease(
+    private val englishSubReleaseRegex = Regex(
+        """(?i)(?:\beng(?:lish)?[\s._-]*sub(?:bed|s)?\b|\[eng\]|\(eng\)|\[subbed\]|\bsoftsub\b|\bmulti[\s._-]*sub(?:s)?\b|\[hh\]|\bhentaihaven\b|\bsourcream\b|\beng\s+rus\b)"""
+    )
+    private val nonEnglishOrRawRegex = Regex(
+        """(?i)(?:\[raw\]|\(raw\)|\braw\b|\bsub[\s._-]*esp(?:añol|anol)?\b|\bsubtitulado\b|\bespa[nñ]ol\b|\bvalencia\b|\bspanish\b|\brus[\s._-]*sub\b|\bvostfr\b|\bfrench[\s._-]*sub\b|\bpt[\s._-]*br\b|\bdublado\b|\bchinese[\s._-]*sub\b|\[(?:cht|chs|big5|gb)\]|\bkorean[\s._-]*sub\b)"""
+    )
+
+    internal fun scoreFallbackRelease(
         releaseTitle: String,
         audio: String,
         quality: String,
@@ -675,6 +682,12 @@ internal object FallbackStreamResolvers {
         }
         if (isEcchi && (lower.contains("uncen") || lower.contains("at-x") || lower.contains("bd") || lower.contains("bluray"))) {
             score += 220
+        }
+        val hasEnglishSubTag = englishSubReleaseRegex.containsMatchIn(releaseTitle)
+        if (hasEnglishSubTag) {
+            score += 140
+        } else if (isEcchi && nonEnglishOrRawRegex.containsMatchIn(releaseTitle)) {
+            score -= 260
         }
         if (preferredAudio.equals("DUB", true) && (audio == "DUB" || audio == "DUAL_AUDIO")) {
             score += 240
