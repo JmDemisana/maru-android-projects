@@ -807,13 +807,17 @@ private fun NanamiMoviesDesktopApp(
 
     fun openDetail(title: MovieTitle) {
         if (hideMature && title.isMature) return
-        if (watchSession != null && !watchSession!!.isMinimized) playbackController.minimize()
+        if (watchSession != null && !watchSession!!.isMinimized) {
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+        }
         if ((routeStack.lastOrNull() as? MoviesDesktopRoute.Detail)?.title?.ref == title.ref) return
         routeStack = routeStack + MoviesDesktopRoute.Detail(title, depth = routeStack.size, navId = nextNavId++)
     }
 
     fun selectTab(tab: MoviesDesktopTab) {
-        if (watchSession != null && !watchSession!!.isMinimized) playbackController.minimize()
+        if (watchSession != null && !watchSession!!.isMinimized) {
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+        }
         routeStack = listOf(MoviesDesktopRoute.Tab(tab))
     }
 
@@ -850,7 +854,11 @@ private fun NanamiMoviesDesktopApp(
                 playbackController.toggleVideoFullscreen()
                 return true
             }
-            playbackController.minimize()
+            if (NanamiTheaterModeState.isTheaterMode.value) {
+                playbackController.close()
+            } else {
+                playbackController.minimize()
+            }
             return true
         }
         if (showWhatsNew) {
@@ -999,10 +1007,15 @@ private fun NanamiMoviesDesktopApp(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    LaunchedEffect(isTheaterMode, watchSession?.isMinimized) {
+        if (isTheaterMode && watchSession?.isMinimized == true) {
+            playbackController.close()
+        }
+    }
     val mpvState by playbackController.mpvState.collectAsState()
     val isExpandedWatch = watchSession != null && !watchSession!!.isMinimized && !watchSession!!.isPip
     val isVideoFs = isExpandedWatch && watchSession!!.isVideoFullscreen
-    val showMiniplayer = watchSession != null && watchSession!!.isMinimized
+    val showMiniplayer = !isTheaterMode && watchSession != null && watchSession!!.isMinimized && !watchSession!!.isPip
     val isSubScreen = currentRoute !is MoviesDesktopRoute.Tab
     val miniPad = if (showMiniplayer) 88.dp else 0.dp
     var fullscreenControlsShown by remember { mutableStateOf(true) }
@@ -1059,15 +1072,12 @@ private fun NanamiMoviesDesktopApp(
                                     }
                                 } else null
                                 if (theater) {
-                                    val nowPlayingLabel = watchSession?.takeIf { it.isMinimized }?.let { ws ->
-                                        ws.currentEpisode?.let { ep -> "${ws.title.title} • S${ep.season}:E${ep.episode}" } ?: ws.title.title
-                                    }
                                     MoviesTheaterTopBar(
                                         activeTab = activeTab,
                                         isSubScreen = isSubScreen,
                                         onSelectTab = ::selectTab,
                                         activeDownloadCount = activeDownloadCount,
-                                        nowPlayingLabel = nowPlayingLabel,
+                                        nowPlayingLabel = null,
                                         nowPlayingPaused = mpvState.paused,
                                         onExpandNowPlaying = { playbackController.expand() },
                                         activeAccount = activeSimklAccount,

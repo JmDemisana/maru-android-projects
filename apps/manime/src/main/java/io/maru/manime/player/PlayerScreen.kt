@@ -128,6 +128,7 @@ import io.maru.manime.torrent.selectDownloadCandidates
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1656,6 +1657,9 @@ private fun EpisodePlayerScreen(
         }
     }
 
+    val isTheaterMode = rememberIsTheaterMode()
+    val noMiniplayer = isTv || isTheaterMode
+
     BackHandler(enabled = !isMinimized && !isInPipMode) {
         when {
             showSnippetEditor -> dismissSnippetEditor()
@@ -1665,9 +1669,9 @@ private fun EpisodePlayerScreen(
                 showControls = true
                 controlsInteraction++
             }
-            isTv && showControls -> showControls = false
-            !isTv && isFullscreen -> onRequestFullscreen(false)
-            !isTv -> onMinimizedChange(true)
+            noMiniplayer && showControls -> showControls = false
+            !noMiniplayer && isFullscreen -> onRequestFullscreen(false)
+            !noMiniplayer -> onMinimizedChange(true)
             else -> onBack()
         }
     }
@@ -1882,14 +1886,14 @@ private fun EpisodePlayerScreen(
     NanamiWatchLayout(
         isTv = isTv,
         isInPip = isInPipMode,
-        isMinimized = isMinimized,
+        isMinimized = if (noMiniplayer) false else isMinimized,
         onMinimizedChange = { mini ->
             if (mini) showControls = false
-            onMinimizedChange(mini)
+            if (noMiniplayer && mini) onBack() else onMinimizedChange(mini)
         },
         isFullscreen = isFullscreen,
         onRequestFullscreen = onRequestFullscreen,
-        canDragMinimize = !isScreenLocked && !showFullSettingsPage && !showSnippetEditor && !isScrubbing && !isSpeedHold2x,
+        canDragMinimize = !noMiniplayer && !isScreenLocked && !showFullSettingsPage && !showSnippetEditor && !isScrubbing && !isSpeedHold2x,
         bottomNavClearance = bottomNavClearance,
         accentColor = CrunchyOrange,
         backgroundColor = CrunchyBgBlack,
@@ -2229,8 +2233,8 @@ private fun EpisodePlayerScreen(
                 }
 
                 val headerBackAction: () -> Unit = when {
-                    isCompactPortrait -> { { onMinimizedChange(true) } }
-                    !isTv && isFullscreen -> { { onRequestFullscreen(false) } }
+                    isCompactPortrait && !noMiniplayer -> { { onMinimizedChange(true) } }
+                    !noMiniplayer && isFullscreen -> { { onRequestFullscreen(false) } }
                     else -> onBack
                 }
 
@@ -2817,7 +2821,7 @@ private fun EpisodePlayerScreen(
                     onSwitchEpisode(nextEp)
                 },
                 onOpenSettings = { openPlaybackSettings(videoSourcesFirst = !hasRenderedFrame || resolveError != null) },
-                onMinimize = { onMinimizedChange(true) },
+                onMinimize = { if (noMiniplayer) onBack() else onMinimizedChange(true) },
                 onClipClick = if (!isTv && isSeekable && currentLoadedUri != null && totalDuration.longValue > SNIPPET_MIN_DURATION_MS) {
                     {
                         exoPlayer.pause()
@@ -2844,7 +2848,7 @@ private fun EpisodePlayerScreen(
                 onEnterFullscreen = { onRequestFullscreen(true) },
                 onOpenSeriesDetail = onOpenSeriesDetail?.let { openDetail ->
                     {
-                        onMinimizedChange(true)
+                        if (noMiniplayer) onBack() else onMinimizedChange(true)
                         openDetail(media)
                     }
                 },

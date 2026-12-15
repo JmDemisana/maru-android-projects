@@ -26,6 +26,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -35,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -51,12 +53,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -1468,18 +1474,17 @@ fun AnimeDetailScreen(
                 }
 
                 // RIGHT COLUMN (Starts right at the top! Full viewport height for Episodes / Cast / Related)
+                val wideTabRequesters = remember(wideTabs.size) { List(wideTabs.size) { FocusRequester() } }
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .statusBarsPadding()
                         .padding(start = 10.dp, end = 24.dp, top = 12.dp)
-                        .focusGroup()
                 ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusGroup()
                                 .selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1513,13 +1518,15 @@ fun AnimeDetailScreen(
                                     verticalArrangement = Arrangement.Bottom,
                                     modifier = Modifier
                                         .heightIn(min = 46.dp)
-                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
-                                        .selectable(
-                                            selected = isSelected,
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .focusRequester(wideTabRequesters[idx])
+                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                        .clickable(
                                             enabled = isTabEnabled,
                                             role = Role.Tab,
                                             onClick = { selectedWideTab = idx }
                                         )
+                                        .semantics { selected = isSelected }
                                         .padding(horizontal = 14.dp)
                                 ) {
                                     Text(
@@ -1600,7 +1607,7 @@ fun AnimeDetailScreen(
                                             }
                                         }
                                     } else {
-                                        items(visibleEpisodes, key = { "wide_ep_${it.episodeNumber}" }) { streamEp ->
+                                        itemsIndexed(visibleEpisodes, key = { _, it -> "wide_ep_${it.episodeNumber}" }) { epIndex, streamEp ->
                                             val episodeNum = streamEp.episodeNumber
                                             val isWatched = episodeNum <= currentMedia.progress
                                             val displayTitle = streamEp.title.ifBlank { "Episode $episodeNum" }
@@ -1656,7 +1663,12 @@ fun AnimeDetailScreen(
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .clip(RoundedCornerShape(6.dp))
-                                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.012f)
+                                                            .then(
+                                                                if (epIndex == 0 && episodeChunks.size <= 1) {
+                                                                    Modifier.focusProperties { up = wideTabRequesters[safeWideTab] }
+                                                                } else Modifier
+                                                            )
+                                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.0f)
                                                             .clickable { launchEpisode(streamEp) }
                                                             .padding(horizontal = 8.dp, vertical = 8.dp),
                                                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1926,13 +1938,23 @@ fun AnimeDetailScreen(
                                         }
                                     } else {
                                         val pairs = castList.chunked(2)
-                                        items(pairs, key = { row -> "wide_cast_${row.first().characterId}" }) { rowPair ->
+                                        itemsIndexed(pairs, key = { _, row -> "wide_cast_${row.first().characterId}" }) { pairIdx, rowPair ->
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                                             ) {
                                                 rowPair.forEach { cast ->
-                                                    GlassCard(modifier = Modifier.weight(1f)) {
+                                                    GlassCard(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .then(
+                                                                if (pairIdx == 0) {
+                                                                    Modifier.focusProperties { up = wideTabRequesters[safeWideTab] }
+                                                                } else Modifier
+                                                            )
+                                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.0f)
+                                                            .focusable()
+                                                    ) {
                                                         Column(
                                                             modifier = Modifier.padding(12.dp),
                                                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2706,15 +2728,17 @@ fun AnimeDetailScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(4.dp))
                                     .then(if (disabledDescription != null) {
                                         Modifier.semantics { stateDescription = disabledDescription }
                                     } else Modifier)
-                                    .selectable(
-                                        selected = isSelected,
+                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                    .clickable(
                                         enabled = isTabEnabled,
                                         role = Role.Tab,
                                         onClick = { selectedTabIndex = idx }
                                     )
+                                    .semantics { selected = isSelected }
                                     .padding(top = 6.dp)
                             ) {
                                 Text(
@@ -3329,7 +3353,11 @@ fun AnimeDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.0f)
+                                    .focusable()
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(

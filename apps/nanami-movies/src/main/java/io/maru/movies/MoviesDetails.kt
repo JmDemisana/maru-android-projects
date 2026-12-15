@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -40,6 +41,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -49,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -911,13 +917,13 @@ internal fun MovieDetails(
                 }
             }
 
+            val wideTabRequesters = remember { DetailsTab.entries.associateWith { FocusRequester() } }
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .statusBarsPadding()
-                    .padding(start = 10.dp, end = 24.dp, top = 12.dp)
-                    .focusGroup(),
+                    .padding(start = 10.dp, end = 24.dp, top = 12.dp),
             ) {
                     if ((verified != null || hasOfflineMetadata) && !blocked) {
                         val visibleTabs = DetailsTab.entries.filter {
@@ -930,30 +936,32 @@ internal fun MovieDetails(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusGroup()
                                 .selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
                             visibleTabs.forEach { tab ->
-                                val selected = activeTab == tab
+                                val isSelected = activeTab == tab
                                 val barColor by animateColorAsState(
-                                    targetValue = if (selected) NetflixRed else Color.Transparent,
+                                    targetValue = if (isSelected) NetflixRed else Color.Transparent,
                                     animationSpec = tween(200),
                                     label = "wide_detail_tab_bar",
                                 )
                                 Column(
                                     modifier = Modifier
                                         .width(IntrinsicSize.Max)
-                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp)
-                                        .selectable(selected = selected, role = Role.Tab) { detailsTab = tab },
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .focusRequester(wideTabRequesters.getValue(tab))
+                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                        .clickable(role = Role.Tab) { detailsTab = tab }
+                                        .semantics { selected = isSelected },
                                 ) {
                                     Text(
                                         text = if (tab == DetailsTab.EPISODES && episodeGroups.isNotEmpty()) {
                                             if (hasCombinedSets) "Sets (${episodeGroups.size})" else "Episodes (${episodeGroups.size})"
                                         } else tab.label,
                                         fontSize = 13.5.sp,
-                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        color = if (selected) Color.White else NetflixTextMuted,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (isSelected) Color.White else NetflixTextMuted,
                                         modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
                                     )
                                     Box(
@@ -1011,7 +1019,15 @@ internal fun MovieDetails(
                                 } else {
                                     slotResumeFor(anchor) ?: progressFor(anchor)
                                 }
-                                Box(modifier = Modifier.animateItem()) {
+                                Box(
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .then(
+                                            if (idx == 0 && seasons.size <= 1 && (verified != null || hasOfflineMetadata)) {
+                                                Modifier.focusProperties { up = wideTabRequesters.getValue(activeTab) }
+                                            } else Modifier
+                                        ),
+                                ) {
                                     MovieEpisodeCard(
                                         title = title,
                                         group = group,
@@ -1093,7 +1109,11 @@ internal fun MovieDetails(
                                         modifier = Modifier.padding(16.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        DetailCredits("Cast", title.cast)
+                                        DetailCredits(
+                                            label = "Cast",
+                                            names = title.cast,
+                                            modifier = Modifier.focusProperties { up = wideTabRequesters.getValue(DetailsTab.CAST) },
+                                        )
                                         DetailCredits(if (title.directors.size == 1) "Director" else "Directors", title.directors)
                                         DetailCredits("Writers", title.writers)
                                         DetailCredits("Genres", title.genres)
@@ -1256,17 +1276,19 @@ internal fun MovieDetails(
                         horizontalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         visibleTabs.forEach { tab ->
-                            val selected = activeTab == tab
+                            val isSelected = activeTab == tab
                             val barColor by animateColorAsState(
-                                targetValue = if (selected) NetflixRed else Color.Transparent,
+                                targetValue = if (isSelected) NetflixRed else Color.Transparent,
                                 animationSpec = tween(200),
                                 label = "detail_tab_bar",
                             )
                             Column(
                                 modifier = Modifier
                                     .width(IntrinsicSize.Max)
-                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp)
-                                    .selectable(selected = selected, role = Role.Tab) { detailsTab = tab },
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                    .clickable(role = Role.Tab) { detailsTab = tab }
+                                    .semantics { selected = isSelected },
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -1279,8 +1301,8 @@ internal fun MovieDetails(
                                         if (hasCombinedSets) "Sets (${episodeGroups.size})" else "Episodes (${episodeGroups.size})"
                                     } else tab.label,
                                     fontSize = 13.5.sp,
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (selected) Color.White else NetflixTextMuted,
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (isSelected) Color.White else NetflixTextMuted,
                                     modifier = Modifier.padding(vertical = 11.dp),
                                 )
                             }
@@ -1454,9 +1476,21 @@ private fun NetflixActionIcon(
 }
 
 @Composable
-private fun DetailCredits(label: String, names: List<String>) {
+private fun DetailCredits(
+    label: String,
+    names: List<String>,
+    modifier: Modifier = Modifier,
+) {
     if (names.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(4.dp))
+            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+            .focusable()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         Text(label, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = NetflixRed)
         Text(names.joinToString(", "), fontSize = 13.5.sp, color = Color.White, lineHeight = 19.sp)
     }
@@ -1501,12 +1535,12 @@ private fun MovieEpisodeCard(
     NetflixCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PagePadding)
-            .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.015f),
+            .padding(horizontal = PagePadding),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.0f)
                 .combinedClickable(
                     enabled = canPlay || canMark,
                     onClick = { if (canPlay) onPlay() },

@@ -818,6 +818,12 @@ private fun MoviesApp(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    LaunchedEffect(isTheaterMode, isPlayerMinimized) {
+        if (isTheaterMode && isPlayerMinimized) {
+            playback = null
+            isPlayerMinimized = false
+        }
+    }
     SideEffect {
         MainActivity.theaterBypassForPlayer = playback != null && !isPlayerMinimized
         MainActivity.theaterBypassForTextInput = currentRoute is MoviesRoute.Tab && selectedTab == MoviesNavTab.SEARCH
@@ -980,34 +986,6 @@ private fun MoviesApp(
                                                         .background(NetflixRed),
                                                 )
                                             }
-                                        }
-                                    }
-
-                                    val miniPlaying = playback?.takeIf { isPlayerMinimized }
-                                    if (miniPlaying != null) {
-                                        val miniLabel = miniPlaying.episode?.let { ep ->
-                                            "${miniPlaying.title.title} • S${ep.season}:E${ep.episode}"
-                                        } ?: miniPlaying.title.title
-                                        Row(
-                                            modifier = Modifier
-                                                .widthIn(max = 220.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
-                                                .background(Color(0xFF171820))
-                                                .clickable { isPlayerMinimized = false }
-                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(Icons.Default.PlayArrow, contentDescription = "Open Now Playing", tint = NetflixRed, modifier = Modifier.size(16.dp))
-                                            Text(
-                                                text = miniLabel,
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
                                         }
                                     }
                                 }
@@ -1286,7 +1264,7 @@ private fun MoviesApp(
                     }
                 },
             ) { paddingValues ->
-            val miniplayerScrollPadding = if (!isTv && playback != null && isPlayerMinimized) 88.dp else 0.dp
+            val miniplayerScrollPadding = if (!isTheaterMode && !isTv && playback != null && isPlayerMinimized) 88.dp else 0.dp
             CompositionLocalProvider(LocalNanamiMiniplayerBottomPadding provides miniplayerScrollPadding) {
             Box(
                 modifier = Modifier
@@ -1570,11 +1548,23 @@ private fun MoviesApp(
                 catalog = catalog,
                 saved = request.title.ref in saved || request.title.ref in remote,
                 onToggleSaved = { toggleSaved(request.title) },
-                isMinimized = isPlayerMinimized,
-                onMinimizedChange = { isPlayerMinimized = it },
+                isMinimized = if (isTheaterMode) false else isPlayerMinimized,
+                onMinimizedChange = { mini ->
+                    if (isTheaterMode && mini) {
+                        playback = null
+                        isPlayerMinimized = false
+                    } else {
+                        isPlayerMinimized = mini
+                    }
+                },
                 bottomNavClearance = miniBottomClearance,
                 onOpenTitleDetail = { targetTitle ->
-                    isPlayerMinimized = true
+                    if (isTheaterMode) {
+                        playback = null
+                        isPlayerMinimized = false
+                    } else {
+                        isPlayerMinimized = true
+                    }
                     openDetail(targetTitle, allowWhileExpanded = true)
                 },
                 onTitleHydrated = { hydrated ->

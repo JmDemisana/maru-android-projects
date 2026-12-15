@@ -90,6 +90,7 @@ import io.maru.manime.player.setSnippetEndTo
 import io.maru.manime.player.setSnippetStartTo
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -815,17 +816,20 @@ private fun MoviePlaybackSession(
         }
     }
 
+    val isTheaterMode = rememberIsTheaterMode()
+    val noMiniplayer = isTv || isTheaterMode
+
     BackHandler(!isMinimized && !inPip) {
         when {
             showClipStudio -> closeClipStudio()
             showSettingsSheet -> showSettingsSheet = false
-            isTv && controls -> controls = false
+            noMiniplayer && controls -> controls = false
             locked -> {
                 locked = false
                 resetControls()
             }
-            !isTv && isFullscreen -> onRequestFullscreen(false)
-            !isTv -> onMinimizedChange(true)
+            !noMiniplayer && isFullscreen -> onRequestFullscreen(false)
+            !noMiniplayer -> onMinimizedChange(true)
             else -> {
                 captureProgress()
                 player.pause()
@@ -1456,14 +1460,20 @@ private fun MoviePlaybackSession(
     NanamiWatchLayout(
         isTv = isTv,
         isInPip = inPip,
-        isMinimized = isMinimized,
+        isMinimized = if (noMiniplayer) false else isMinimized,
         onMinimizedChange = { mini ->
             if (mini) controls = false
-            onMinimizedChange(mini)
+            if (noMiniplayer && mini) {
+                captureProgress()
+                player.pause()
+                onBack()
+            } else {
+                onMinimizedChange(mini)
+            }
         },
         isFullscreen = isFullscreen,
         onRequestFullscreen = onRequestFullscreen,
-        canDragMinimize = !locked && !showSettingsSheet && !showClipStudio && !isScrubbing,
+        canDragMinimize = !noMiniplayer && !locked && !showSettingsSheet && !showClipStudio && !isScrubbing,
         bottomNavClearance = bottomNavClearance,
         accentColor = NetflixRed,
         backgroundColor = NetflixBlack,
@@ -1585,8 +1595,8 @@ private fun MoviePlaybackSession(
                 )
 
                 val chromeBackAction: () -> Unit = when {
-                    isCompactPortrait -> { { onMinimizedChange(true) } }
-                    !isTv && isFullscreen -> { { onRequestFullscreen(false) } }
+                    isCompactPortrait && !noMiniplayer -> { { onMinimizedChange(true) } }
+                    !noMiniplayer && isFullscreen -> { { onRequestFullscreen(false) } }
                     else -> {
                         {
                             captureProgress()
@@ -1723,7 +1733,15 @@ private fun MoviePlaybackSession(
                     showVideoSourcesFirst = true
                     showSettingsSheet = true
                 },
-                onMinimize = { onMinimizedChange(true) },
+                onMinimize = {
+                    if (noMiniplayer) {
+                        captureProgress()
+                        player.pause()
+                        onBack()
+                    } else {
+                        onMinimizedChange(true)
+                    }
+                },
                 onEnterPip = if (ui.ready && hasRenderedFrame) enterPipNow else null,
                 onEnterFullscreen = { onRequestFullscreen(true) },
                 onOpenTitleDetail = onOpenTitleDetail?.let { openDetail ->

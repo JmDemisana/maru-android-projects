@@ -178,6 +178,8 @@ fun SettingsScreen(
                             Text(
                                 text = if (isLoggedIn) {
                                     "Syncing watchlist & watched episodes at ${trackWatchedPercent}%"
+                                } else if (isTv) {
+                                    "Watchlists & progress work locally without signing in."
                                 } else {
                                     "Watchlists, progress & downloads work locally without signing in."
                                 },
@@ -672,7 +674,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Offline downloads are disabled on Android TV. Old streaming caches are cleared before playback to stay within the cache budget on low-storage TV devices.",
+                            text = "Streaming cache is automatically managed to stay within storage limits on Android TV.",
                             fontSize = 12.sp,
                             color = MaruTextMuted,
                             lineHeight = 17.sp
@@ -805,10 +807,11 @@ fun SettingsScreen(
             text = {
                 val handle = anilistUsername.ifBlank { user?.name.orEmpty() }
                 Text(
-                    text = if (handle.isNotBlank()) {
-                        "Sign out and remove @$handle from saved accounts? Your local downloads stay untouched."
-                    } else {
-                        "Sign out and remove the active AniList account? Your local downloads stay untouched."
+                    text = when {
+                        handle.isNotBlank() && isTv -> "Sign out and remove @$handle from saved accounts?"
+                        handle.isNotBlank() -> "Sign out and remove @$handle from saved accounts? Your local downloads stay untouched."
+                        isTv -> "Sign out and remove the active AniList account?"
+                        else -> "Sign out and remove the active AniList account? Your local downloads stay untouched."
                     },
                     color = MaruTextMuted
                 )

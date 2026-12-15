@@ -758,17 +758,23 @@ private fun NanamiRealAndroidDesktopApp(
     val activeDownloadCount = remember(offlineEpisodes) { offlineEpisodes.count { !it.isCompleted } }
 
     fun openAnime(media: AnimeMedia) {
-        if (watchSession != null && !watchSession!!.isMinimized) playbackController.minimize()
+        if (watchSession != null && !watchSession!!.isMinimized) {
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+        }
         routeStack = routeStack + DesktopScreenRoute.Anime(media, depth = routeStack.size, navId = nextNavId++)
     }
 
     fun openUser(username: String) {
-        if (watchSession != null && !watchSession!!.isMinimized) playbackController.minimize()
+        if (watchSession != null && !watchSession!!.isMinimized) {
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+        }
         routeStack = routeStack + DesktopScreenRoute.User(username, depth = routeStack.size, navId = nextNavId++)
     }
 
     fun selectTab(tab: MainTab) {
-        if (watchSession != null && !watchSession!!.isMinimized) playbackController.minimize()
+        if (watchSession != null && !watchSession!!.isMinimized) {
+            if (NanamiTheaterModeState.isTheaterMode.value) playbackController.close() else playbackController.minimize()
+        }
         routeStack = listOf(DesktopScreenRoute.Tab(tab))
     }
 
@@ -806,7 +812,11 @@ private fun NanamiRealAndroidDesktopApp(
                 playbackController.toggleVideoFullscreen()
                 return true
             }
-            playbackController.minimize()
+            if (NanamiTheaterModeState.isTheaterMode.value) {
+                playbackController.close()
+            } else {
+                playbackController.minimize()
+            }
             return true
         }
         if (showWhatsNew) {
@@ -981,10 +991,15 @@ private fun NanamiRealAndroidDesktopApp(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    LaunchedEffect(isTheaterMode, watchSession?.isMinimized) {
+        if (isTheaterMode && watchSession?.isMinimized == true) {
+            playbackController.close()
+        }
+    }
     val mpvState by playbackController.mpvState.collectAsState()
     val isExpandedWatch = watchSession != null && !watchSession!!.isMinimized && !watchSession!!.isPip
     val isVideoFs = isExpandedWatch && watchSession!!.isVideoFullscreen
-    val showMiniplayer = watchSession != null && watchSession!!.isMinimized
+    val showMiniplayer = !isTheaterMode && watchSession != null && watchSession!!.isMinimized && !watchSession!!.isPip
     val isSubScreen = currentRoute !is DesktopScreenRoute.Tab
     val miniPad = if (showMiniplayer) 88.dp else 0.dp
     var fullscreenControlsShown by remember { mutableStateOf(true) }
@@ -1039,15 +1054,12 @@ private fun NanamiRealAndroidDesktopApp(
                                 label = "anime_desktop_topbar_mode"
                             ) { theater ->
                                 if (theater) {
-                                    val nowPlayingLabel = watchSession?.takeIf { it.isMinimized }?.let { ws ->
-                                        "${ws.playback.media.title} • E${ws.currentEpisode.episodeNumber}"
-                                    }
                                     NanamiTheaterTopBar(
                                         activeTab = activeTab,
                                         isSubScreen = isSubScreen,
                                         onSelectTab = ::selectTab,
                                         activeDownloadCount = activeDownloadCount,
-                                        nowPlayingLabel = nowPlayingLabel,
+                                        nowPlayingLabel = null,
                                         nowPlayingPaused = mpvState.paused,
                                         onExpandNowPlaying = { playbackController.expand() },
                                         activeUsername = session.username,

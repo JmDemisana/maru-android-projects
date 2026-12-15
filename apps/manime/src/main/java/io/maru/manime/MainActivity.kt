@@ -800,6 +800,12 @@ fun AppNavigation(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    LaunchedEffect(isTheaterMode, isPlayerMinimized) {
+        if (isTheaterMode && isPlayerMinimized) {
+            activePlayback = null
+            isPlayerMinimized = false
+        }
+    }
     SideEffect {
         MainActivity.theaterBypassForPlayer = activePlayback != null && !isPlayerMinimized
         MainActivity.theaterBypassForTextInput = currentRoute is ScreenRoute.Tab &&
@@ -962,32 +968,6 @@ fun AppNavigation(
                                                     .background(CrunchyOrange)
                                             )
                                         }
-                                    }
-                                }
-
-                                // Live focusable Now Playing flat badge whenever a video is minimized
-                                val miniPlaying = activePlayback?.takeIf { isPlayerMinimized }
-                                if (miniPlaying != null) {
-                                    Row(
-                                        modifier = Modifier
-                                            .widthIn(max = 220.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
-                                            .background(Color(0xFF171820))
-                                            .clickable { isPlayerMinimized = false }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = "Open Now Playing", tint = CrunchyOrange, modifier = Modifier.size(16.dp))
-                                        Text(
-                                            text = "${miniPlaying.media.title} • E${miniPlaying.episodeNum}",
-                                            color = Color.White,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
                                     }
                                 }
                             }
@@ -1261,7 +1241,7 @@ fun AppNavigation(
                 }
             }
         ) { paddingValues ->
-            val miniplayerScrollPadding = if (formFactor != NanamiDeviceFormFactor.TV && activePlayback != null && isPlayerMinimized) 88.dp else 0.dp
+            val miniplayerScrollPadding = if (!isTheaterMode && formFactor != NanamiDeviceFormFactor.TV && activePlayback != null && isPlayerMinimized) 88.dp else 0.dp
             CompositionLocalProvider(LocalNanamiMiniplayerBottomPadding provides miniplayerScrollPadding) {
             Box(
                 modifier = Modifier
@@ -1647,11 +1627,23 @@ fun AppNavigation(
                 hasEnglishDub = playing.hasEnglishDub,
                 prefs = prefs,
                 episodes = playing.episodes,
-                isMinimized = isPlayerMinimized,
-                onMinimizedChange = { isPlayerMinimized = it },
+                isMinimized = if (isTheaterMode) false else isPlayerMinimized,
+                onMinimizedChange = { mini ->
+                    if (isTheaterMode && mini) {
+                        activePlayback = null
+                        isPlayerMinimized = false
+                    } else {
+                        isPlayerMinimized = mini
+                    }
+                },
                 bottomNavClearance = miniBottomClearance,
                 onOpenSeriesDetail = { targetMedia ->
-                    isPlayerMinimized = true
+                    if (isTheaterMode) {
+                        activePlayback = null
+                        isPlayerMinimized = false
+                    } else {
+                        isPlayerMinimized = true
+                    }
                     openAnime(targetMedia)
                 },
                 onEpisodeWatched = { watchedNum ->

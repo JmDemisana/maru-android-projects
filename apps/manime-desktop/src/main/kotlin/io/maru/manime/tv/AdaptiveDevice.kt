@@ -404,7 +404,7 @@ internal fun Modifier.nanamiFocusHighlight(
     val navMode by DesktopNavFocusState.isNavMode.collectAsState()
     val isTheater by NanamiTheaterModeState.isTheaterMode.collectAsState()
     val showRing = focused && (navMode || isTheater)
-    val effectiveScale = if (isTheater && focusedScale > 1.001f) maxOf(focusedScale, 1.028f) else focusedScale
+    val effectiveScale = if (isTheater && focusedScale > 1.001f) maxOf(focusedScale, 1.032f) else focusedScale
     val scale by animateFloatAsState(
         targetValue = if (showRing) effectiveScale else 1f,
         animationSpec = spring(
@@ -415,33 +415,62 @@ internal fun Modifier.nanamiFocusHighlight(
     )
     val ringAlpha by animateFloatAsState(
         targetValue = if (showRing) 1f else 0f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = 100),
         label = "desk_focus_alpha"
     )
     this
         .onFocusChanged { focused = it.isFocused }
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
         .drawWithContent {
             drawContent()
             if (ringAlpha > 0.01f) {
-                val stroke = strokeWidth.toPx()
-                val ringInset = stroke / 2f
+                val outerStroke = if (isTheater) maxOf(strokeWidth.toPx(), 2.8.dp.toPx()) else maxOf(strokeWidth.toPx(), 2.2.dp.toPx())
+                val innerStroke = if (isTheater) 1.6.dp.toPx() else 1.2.dp.toPx()
                 val maxR = minOf(size.width, size.height) / 2f
                 val r = cornerRadius.toPx().coerceAtMost(maxR)
-                val ringR = (r - ringInset).coerceAtLeast(0f)
+
+                // Flat light-up surface wash so dark rows, tabs, and icons stand out instantly
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.96f * ringAlpha),
-                    topLeft = Offset(ringInset, ringInset),
-                    size = Size(
-                        width = (size.width - stroke).coerceAtLeast(0f),
-                        height = (size.height - stroke).coerceAtLeast(0f)
-                    ),
-                    cornerRadius = CornerRadius(ringR, ringR),
-                    style = Stroke(width = stroke),
+                    color = Color.White.copy(alpha = (if (isTheater) 0.13f else 0.08f) * ringAlpha),
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = CornerRadius(r, r),
                 )
+
+                // Crisp flat pure white outer frame (always unscaled inside bounds, never clipped)
+                val outerInset = outerStroke / 2f
+                val outerR = (r - outerInset).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.98f * ringAlpha),
+                    topLeft = Offset(outerInset, outerInset),
+                    size = Size(
+                        width = (size.width - outerStroke).coerceAtLeast(0f),
+                        height = (size.height - outerStroke).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = CornerRadius(outerR, outerR),
+                    style = Stroke(width = outerStroke),
+                )
+
+                // Crisp flat inner accent keyline (black separator when accent is white)
+                val innerColor = if (accentColor == Color.White) Color.Black else accentColor
+                val innerOffset = outerStroke + (innerStroke / 2f)
+                val innerW = size.width - (outerStroke * 2f) - innerStroke
+                val innerH = size.height - (outerStroke * 2f) - innerStroke
+                if (innerW > 2f && innerH > 2f) {
+                    val innerR = (r - innerOffset).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = innerColor.copy(alpha = 0.98f * ringAlpha),
+                        topLeft = Offset(innerOffset, innerOffset),
+                        size = Size(width = innerW, height = innerH),
+                        cornerRadius = CornerRadius(innerR, innerR),
+                        style = Stroke(width = innerStroke),
+                    )
+                }
             }
+        }
+        .graphicsLayer {
+            val allowZoom = focusedScale > 1.001f && size.width <= 320.dp.toPx()
+            val applied = if (allowZoom) scale else 1f
+            scaleX = applied
+            scaleY = applied
         }
 }

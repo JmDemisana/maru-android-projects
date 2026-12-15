@@ -63,6 +63,7 @@ import io.maru.manime.desktop.DesktopPlaybackController
 import io.maru.manime.desktop.WatchSessionState
 import io.maru.manime.desktop.engine.MpvPlaybackState
 import io.maru.manime.desktop.engine.RenderedVideoFrame
+import io.maru.manime.tv.rememberIsTheaterMode
 import io.maru.manime.extensions.playbackIdentity
 import io.maru.manime.extensions.sourceFamilyLabel
 import io.maru.manime.player.SnippetClipOverlay
@@ -728,6 +729,7 @@ private fun PlayerControlDeck(
             }
         }
 
+        val isTheaterMode = rememberIsTheaterMode()
         // TRANSPORT ROW (Zero redundant internal volume slider; 100% 6-button remote navigable!)
         Row(
             modifier = Modifier.fillMaxWidth().focusGroup(),
@@ -735,7 +737,9 @@ private fun PlayerControlDeck(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DeckIconButton(Icons.Filled.KeyboardArrowDown, "Minimize to Miniplayer (Esc)") { controller.minimize() }
+                if (!isTheaterMode) {
+                    DeckIconButton(Icons.Filled.KeyboardArrowDown, "Minimize to Miniplayer (Esc)") { controller.minimize() }
+                }
                 if (hasPrevEp) {
                     DeckIconButton(Icons.Filled.SkipPrevious, "Previous Episode (Shift+P)") { controller.playPreviousEpisode() }
                 }

@@ -247,6 +247,8 @@ internal fun MoviesSettings(
                             Text(
                                 text = if (isLoggedIn) {
                                     syncMessage ?: "Syncing My List & watched progress at $threshold%"
+                                } else if (isTv) {
+                                    "My List & watch history work locally without signing in."
                                 } else {
                                     "My List, watch history & downloads work locally without signing in."
                                 },
@@ -701,7 +703,7 @@ internal fun MoviesSettings(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Offline downloads are disabled on Android TV. Old streaming caches are cleared before playback to stay within the cache budget on low-storage TV devices.",
+                            text = "Streaming cache is automatically managed to stay within storage limits on Android TV.",
                             fontSize = 12.sp,
                             color = NetflixTextMuted,
                             lineHeight = 17.sp,

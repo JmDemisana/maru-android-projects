@@ -63,6 +63,7 @@ import io.maru.manime.desktop.engine.MpvPlaybackState
 import io.maru.manime.desktop.engine.RenderedVideoFrame
 import io.maru.manime.tv.DesktopNavFocusState
 import io.maru.manime.tv.nanamiDragScroll
+import io.maru.manime.tv.rememberIsTheaterMode
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.movies.*
 import io.maru.movies.desktop.MovieWatchSessionState
@@ -666,13 +667,16 @@ private fun MoviesPlayerControlDeck(
         }
 
         // Transport Row (Zero internal volume slider; 100% 6-button remote navigable!)
+        val isTheaterMode = rememberIsTheaterMode()
         Row(
             modifier = Modifier.fillMaxWidth().focusGroup(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MoviesDeckIconButton(Icons.Filled.KeyboardArrowDown, "Minimize to Miniplayer") { controller.minimize() }
+                if (!isTheaterMode) {
+                    MoviesDeckIconButton(Icons.Filled.KeyboardArrowDown, "Minimize to Miniplayer") { controller.minimize() }
+                }
                 if (hasPrevEp) {
                     MoviesDeckIconButton(Icons.Filled.SkipPrevious, "Previous Episode") { controller.playPreviousEpisode() }
                 }

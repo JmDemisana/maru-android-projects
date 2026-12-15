@@ -35,6 +35,7 @@ import io.maru.manime.*
 import io.maru.manime.extensions.AniSkipInterval
 import io.maru.manime.extensions.CrunchyEpisodeMeta
 import io.maru.manime.torrent.OfflineVault
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -220,13 +221,14 @@ internal fun AnimeWatchInfoSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val isTheaterMode = rememberIsTheaterMode()
                     IconButton(
                         onClick = onMinimize,
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Minimize to miniplayer",
+                            imageVector = if (isTheaterMode) Icons.Default.Close else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (isTheaterMode) "Close player" else "Minimize to miniplayer",
                             tint = Color(0xFFD0D3DC),
                             modifier = Modifier.size(24.dp)
                         )
