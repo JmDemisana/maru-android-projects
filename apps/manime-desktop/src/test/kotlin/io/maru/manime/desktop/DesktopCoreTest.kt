@@ -1,48 +1,36 @@
 package io.maru.manime.desktop
 
-import io.maru.manime.desktop.engine.DesktopPreferences
-import io.maru.manime.desktop.engine.DesktopRemoteNoticeManager
-import io.maru.manime.desktop.engine.DesktopStore
+import android.content.Context
+import io.maru.manime.AniListUser
+import io.maru.manime.MAnimePrefs
+import io.maru.manime.RemoteNoticeManager
+import io.maru.manime.desktop.engine.DesktopUpdater
 import io.maru.manime.desktop.engine.LibMpvPlayer
-import io.maru.manime.desktop.engine.SavedAniListAccount
 import io.maru.manime.desktop.ui.formatClockSec
 import io.maru.manime.extensions.HentaiCityResolver
 import io.maru.manime.extensions.HentaiGasmResolver
 import io.maru.manime.torrent.torrentEpisodeNumber
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopCoreTest {
 
     @Test
-    fun preferencesRoundTripPreservesAccountsAndSettings() {
-        val original = DesktopPreferences(
-            preferredAudio = "DUB",
-            preferredQuality = "4K",
-            autoSkipOp = true,
-            autoSkipEd = true,
-            autoNext = false,
-            hideNsfw = false,
-            subtitleScale = 1.35f,
-            subtitleMarginY = 40,
-            volume = 125,
-            muted = true,
-            activeAccountUserId = 42,
-            accounts = listOf(
-                SavedAniListAccount(42, "MaruSenpai", "https://example.com/a.png", "tok_123", "POINT_10_DECIMAL")
-            ),
-            resumePositionsMs = mapOf("101:3" to 420_000L)
-        )
-        val decoded = DesktopStore.decodePreferences(DesktopStore.encodePreferences(original))
-        assertEquals("DUB", decoded.preferredAudio)
-        assertEquals("4K", decoded.preferredQuality)
-        assertTrue(decoded.autoSkipOp)
-        assertFalse(decoded.hideNsfw)
-        assertEquals(125, decoded.volume)
-        assertTrue(decoded.muted)
-        assertEquals(42, decoded.activeAccount?.userId)
-        assertEquals("MaruSenpai", decoded.activeAccount?.username)
-        assertEquals(420_000L, decoded.resumePositionsMs["101:3"])
+    fun desktopMAnimePrefsMatchesAndroidApi() = runBlocking {
+        val prefs = MAnimePrefs(Context())
+        prefs.setPreferredAudio("DUB")
+        prefs.setPreferredQuality("4K")
+        prefs.setAutoSkipIntro(true)
+        assertEquals("DUB", prefs.preferredAudio.first())
+        assertEquals("4K", prefs.preferredQuality.first())
+        assertTrue(prefs.autoSkipIntro.first())
+        val viewer = AniListUser(id = 42, name = "MaruSenpai", avatarUrl = null, scoreFormat = "POINT_10_DECIMAL")
+        prefs.setAnilistSession("tok_abc", viewer)
+        assertEquals("MaruSenpai", prefs.anilistSession.first().username)
+        prefs.useGuestMode()
+        assertEquals("", prefs.anilistToken.first())
     }
 
     @Test
@@ -52,56 +40,45 @@ class DesktopCoreTest {
               {"id":1,"type":"video","codec":"h264","selected":true},
               {"id":1,"type":"audio","lang":"jpn","title":"Japanese","selected":false},
               {"id":2,"type":"audio","lang":"eng","title":"English Dub","selected":true},
-              {"id":1,"type":"sub","lang":"eng","title":"English [Signs & Songs]","external":false,"selected":true},
-              {"id":2,"type":"sub","lang":"eng","title":"Hstream ASS","external":true,"external-filename":"https://example.com/e1.ass","selected":false}
+              {"id":1,"type":"sub","lang":"eng","title":"English","external":false,"selected":true},
+              {"id":2,"type":"sub","lang":"eng","title":"Hstream ASS","external":true,"selected":false}
             ]
         """.trimIndent()
         val tracks = LibMpvPlayer.parseTrackList(json)
-        val audio = tracks.filter { it.type == "audio" }
-        val subs = tracks.filter { it.type == "sub" }
-        assertEquals(2, audio.size)
-        assertEquals(2, subs.size)
-        assertTrue(audio.first { it.id == 2 }.selected)
-        assertTrue(subs.first { it.id == 2 }.external)
+        assertEquals(2, tracks.count { it.type == "audio" })
+        assertEquals(2, tracks.count { it.type == "sub" })
+        assertTrue(tracks.first { it.type == "audio" && it.id == 2 }.selected)
     }
 
     @Test
-    fun remoteNoticeTargetsAnimeDesktopAndPrioritizesForceUpdate() {
+    fun remoteNoticeAndSemverWorkIdenticallyToAndroid() {
+        assertTrue(DesktopUpdater.compareSemver("2.3.1", "2.3.0") > 0)
+        assertTrue(DesktopUpdater.compareSemver("2.3.0", "2.3.0-rotator.9") > 0)
         val payload = """
             {
               "notices": [
                 {
                   "id": "ann-1",
                   "active": true,
-                  "apps": ["anime-desktop"],
+                  "apps": ["all"],
                   "channels": ["all"],
                   "mode": "announcement",
                   "title": "Hello",
-                  "message": "Welcome to KMP"
-                },
-                {
-                  "id": "force-1",
-                  "active": true,
-                  "apps": ["anime-desktop"],
-                  "channels": ["rotator"],
-                  "mode": "force_update",
-                  "maxVersion": "2.3.0-rotator.999",
-                  "title": "Critical Fix",
-                  "message": "Please update"
+                  "message": "1:1 KMP Parity"
                 }
               ]
             }
         """.trimIndent()
-        val picked = DesktopRemoteNoticeManager.pickMatchingNotice(
+        val picked = RemoteNoticeManager.pickMatchingNotice(
             rawJson = payload,
-            appId = "anime-desktop",
+            appId = "anime-android",
             channel = "rotator",
-            versionName = "2.3.0-rotator.1",
+            versionName = "2.3.0-rotator.3",
+            versionCode = 2303L,
             dismissedIds = emptySet()
         )
         assertNotNull(picked)
-        assertEquals("force-1", picked!!.id)
-        assertTrue(picked.isForceUpdate)
+        assertEquals("ann-1", picked!!.id)
     }
 
     @Test

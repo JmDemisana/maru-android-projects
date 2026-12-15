@@ -7,12 +7,7 @@ on:
       - main
     paths:
       - "apps/manime-desktop/**"
-      - "apps/manime/src/main/java/io/maru/manime/AniListClient.kt"
-      - "apps/manime/src/main/java/io/maru/manime/HttpRequests.kt"
-      - "apps/manime/src/main/java/io/maru/manime/PlaybackPolicy.kt"
-      - "apps/manime/src/main/java/io/maru/manime/ReleaseNotes.kt"
-      - "apps/manime/src/main/java/io/maru/manime/extensions/**"
-      - "apps/manime/src/main/java/io/maru/manime/torrent/StreamSafety.kt"
+      - "apps/manime/src/main/java/io/maru/manime/**"
       - "settings.gradle.kts"
       - "build.gradle.kts"
       - ".github/workflows/nanami-anime-desktop-rotator.yml"
@@ -56,9 +51,11 @@ jobs:
         run: |
           $baseVer = "2.3.0"
           $rotatorVer = "$baseVer-rotator.$env:GITHUB_RUN_NUMBER"
+          $verCode = 2000 + [int]$env:GITHUB_RUN_NUMBER
           "NANAMI_ANIME_DESKTOP_VERSION=$rotatorVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NANAMI_ANIME_DESKTOP_VERSION_CODE=$verCode" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "NA_BASE_VERSION=$baseVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Output "Building Nanami Anime Desktop (KMP) Rotator $rotatorVer"
+          Write-Output "Building Nanami Anime Desktop (KMP) Rotator $rotatorVer (code $verCode)"
 
       - name: Download libmpv-2.dll (Windows x64)
         env:

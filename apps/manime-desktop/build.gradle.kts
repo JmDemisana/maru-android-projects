@@ -10,6 +10,11 @@ val appVersionName = providers.environmentVariable("NANAMI_ANIME_DESKTOP_VERSION
     .orElse("2.3.0")
     .get()
 
+val appVersionCode = providers.environmentVariable("NANAMI_ANIME_DESKTOP_VERSION_CODE")
+    .orElse("2300")
+    .get()
+    .toLongOrNull() ?: 2300L
+
 val desktopPackageVersion = appVersionName
     .substringBefore('-')
     .split('.')
@@ -21,15 +26,20 @@ val desktopPackageVersion = appVersionName
         "$major.$minor.$patch"
     }
 
-// Single source of truth: compile the exact same pure-JVM Anime core & resolvers as Android (:apps:manime).
+// True 1:1 Single Source of Truth: compile Android's ACTUAL Compose UI screens,
+// theme, local library, offline vault, resolvers, and player chrome directly on Desktop!
 val sharedAnimeCoreDir = layout.buildDirectory.dir("generated/sharedAnimeCore")
 val syncSharedAnimeCore by tasks.registering(Sync::class) {
     from(rootProject.layout.projectDirectory.dir("apps/manime/src/main/java")) {
         include(
             "io/maru/manime/AniListClient.kt",
             "io/maru/manime/HttpRequests.kt",
+            "io/maru/manime/KnownDubRegistry.kt",
+            "io/maru/manime/LocalLibraryStore.kt",
+            "io/maru/manime/MaruTheme.kt",
             "io/maru/manime/PlaybackPolicy.kt",
             "io/maru/manime/ReleaseNotes.kt",
+            "io/maru/manime/RemoteNoticeManager.kt",
             "io/maru/manime/extensions/AdultStreamFallback.kt",
             "io/maru/manime/extensions/AniScheduleRepository.kt",
             "io/maru/manime/extensions/CrunchyrollStreamEngine.kt",
@@ -39,7 +49,20 @@ val syncSharedAnimeCore by tasks.registering(Sync::class) {
             "io/maru/manime/extensions/PlaybackSourcePreference.kt",
             "io/maru/manime/extensions/SourceTitleSearch.kt",
             "io/maru/manime/extensions/StremioAddonClient.kt",
-            "io/maru/manime/torrent/StreamSafety.kt"
+            "io/maru/manime/torrent/OfflineVault.kt",
+            "io/maru/manime/torrent/StreamSafety.kt",
+            "io/maru/manime/screens/AniListMarkdown.kt",
+            "io/maru/manime/screens/AniListSocialScreen.kt",
+            "io/maru/manime/screens/AnimeDetailScreen.kt",
+            "io/maru/manime/screens/DashboardScreen.kt",
+            "io/maru/manime/screens/ProfileScreen.kt",
+            "io/maru/manime/screens/SearchScreen.kt",
+            "io/maru/manime/screens/SettingsScreen.kt",
+            "io/maru/manime/screens/UserProfileScreen.kt",
+            "io/maru/manime/player/AnimeWatchInfoSheet.kt",
+            "io/maru/manime/player/PlayerChrome.kt",
+            "io/maru/manime/player/QualityPickerSheet.kt",
+            "io/maru/manime/player/SnippetClipOverlay.kt"
         )
     }
     into(sharedAnimeCoreDir)
@@ -49,8 +72,10 @@ val generatedBuildInfoDir = layout.buildDirectory.dir("generated/desktopBuildInf
 val generateBuildInfo by tasks.registering {
     val outputDir = generatedBuildInfoDir
     val versionStr = appVersionName
+    val codeVal = appVersionCode
     val channelStr = if (versionStr.contains("rotator", ignoreCase = true)) "rotator" else "stable"
     inputs.property("version", versionStr)
+    inputs.property("code", codeVal)
     inputs.property("channel", channelStr)
     outputs.dir(outputDir)
     doLast {
@@ -62,6 +87,7 @@ val generateBuildInfo by tasks.registering {
 
             internal object DesktopBuildInfo {
                 const val VERSION_NAME: String = "$versionStr"
+                const val VERSION_CODE: Long = ${codeVal}L
                 const val CHANNEL: String = "$channelStr"
                 const val REPO_SLUG: String = "JmDemisana/maru-multiplatform-projects"
             }
@@ -91,7 +117,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
 
-    // Coil 3 (100% compatible with Kotlin 2.2.10)
+    // Coil 3 (backing the Android Coil 2 compat layer seamlessly)
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
 

@@ -1,6 +1,5 @@
 package io.maru.manime.desktop.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -24,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -40,21 +40,21 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
-import io.maru.manime.desktop.NanamiDesktopController
+import io.maru.manime.desktop.DesktopPlaybackController
 import io.maru.manime.desktop.WatchSessionState
-import io.maru.manime.desktop.engine.*
-import io.maru.manime.extensions.CrunchyEpisodeMeta
+import io.maru.manime.desktop.engine.MpvPlaybackState
+import io.maru.manime.desktop.engine.RenderedVideoFrame
+import io.maru.manime.player.QualityPickerSheet
+import io.maru.manime.player.SnippetClipOverlay
+import io.maru.manime.player.normalizeSnippetRange
+import io.maru.manime.torrent.OfflineEpisodeEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
-/**
- * Live libmpv Compose Canvas: renders double-buffered Skia frames directly inside Compose with
- * exact Fit/Crop aspect scaling and zero Win32 HWND z-order/airspace bugs.
- */
 @Composable
 fun MpvVideoSurface(
     frame: RenderedVideoFrame?,
@@ -72,7 +72,6 @@ fun MpvVideoSurface(
             }
     ) {
         if (frame != null) {
-            // Reference frameNumber directly inside Canvas draw scope so every double-buffered swap repaints!
             val seq = frame.frameNumber
             Canvas(modifier = Modifier.fillMaxSize()) {
                 if (seq < 0L) return@Canvas
@@ -99,39 +98,44 @@ fun MpvVideoSurface(
 }
 
 /**
- * Exact 1:1 Tauri Widescreen Theater Watch View rendered natively in Compose Multiplatform.
- * Works identically on Desktop (with optional Phone-Simulated Fullscreen Rail) and Tablets/TV!
+ * Widescreen Theater Watch View pairing our zero-HWND libmpv Skia surface with Android's
+ * real SnippetClipOverlay, QualityPickerSheet, CrunchyAdvisoryRow, and OLED theme.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TheaterWatchView(
-    controller: NanamiDesktopController,
+    controller: DesktopPlaybackController,
     session: WatchSessionState,
     brandIcon: ImageBitmap?,
     showDesktopPhoneDock: Boolean,
+    onOpenSeriesDetail: (AnimeMedia) -> Unit,
+    onBackClick: () -> Unit,
     onSystemVolumeUp: () -> Unit,
     onSystemVolumeDown: () -> Unit
 ) {
     val mpvState by controller.mpvState.collectAsState()
     val frame by controller.videoFrame.collectAsState()
     val streamStatus by controller.streamStatus.collectAsState()
-    val prefs by controller.prefs.collectAsState()
-    val downloads by controller.downloads.collectAsState()
+    val offlineEpisodes by controller.offlineEpisodes.collectAsState()
+    val drawerOpen by controller.prefs.desktopDrawerOpen.collectAsState(initial = true)
+    val preferredAudio by controller.prefs.preferredAudio.collectAsState(initial = "SUB")
+    val scope = rememberCoroutineScope()
 
-    val currentDownload = remember(downloads, session.media.mediaId, session.currentEpisode.episodeNumber) {
-        downloads.firstOrNull { it.mediaId == session.media.mediaId && it.episodeNumber == session.currentEpisode.episodeNumber }
+    val media = session.playback.media
+    val currentDownload = remember(offlineEpisodes, media.mediaId, session.currentEpisode.episodeNumber) {
+        offlineEpisodes.firstOrNull { it.mediaId == media.mediaId && it.episodeNumber == session.currentEpisode.episodeNumber }
     }
-    val completedByEp = remember(downloads, session.media.mediaId) {
-        downloads.filter { it.mediaId == session.media.mediaId && it.isCompleted }.mapTo(mutableSetOf()) { it.episodeNumber }
+    val completedByEp = remember(offlineEpisodes, media.mediaId) {
+        offlineEpisodes.filter { it.mediaId == media.mediaId && it.isCompleted }.mapTo(mutableSetOf()) { it.episodeNumber }
     }
 
     var fullscreenControlsVisible by remember { mutableStateOf(true) }
     var lastFullscreenPointerAt by remember { mutableStateOf(System.currentTimeMillis()) }
     var showRemainingTime by remember { mutableStateOf(false) }
+    var showSourcePickerDialog by remember { mutableStateOf(false) }
 
-    // Auto-hide fullscreen controls after 3 seconds of mouse inactivity
-    LaunchedEffect(session.isFullscreen, lastFullscreenPointerAt, mpvState.paused, session.settingsSheetOpen) {
-        if (!session.isFullscreen) {
+    LaunchedEffect(session.isVideoFullscreen, lastFullscreenPointerAt, mpvState.paused, session.settingsSheetOpen) {
+        if (!session.isVideoFullscreen) {
             fullscreenControlsVisible = true
             return@LaunchedEffect
         }
@@ -142,7 +146,8 @@ fun TheaterWatchView(
         }
     }
 
-    val isLoadingStage = !mpvState.loaded && (session.resolvingStreams || streamStatus.isBuffering || (mpvState.buffering && session.resolveError == null && mpvState.error == null))
+    val isLoadingStage = !mpvState.loaded &&
+        (session.resolvingStreams || streamStatus.isBuffering || (mpvState.buffering && session.resolveError == null && mpvState.error == null))
     val activeError = session.resolveError ?: mpvState.error
     val activeSkip = remember(session.skipIntervals, mpvState.positionSec) {
         session.skipIntervals.firstOrNull {
@@ -157,13 +162,12 @@ fun TheaterWatchView(
     val hasNextEp = currentEpIdx >= 0 && currentEpIdx < session.episodes.lastIndex
 
     Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // MAIN VIDEO + CONTROL DECK COLUMN
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
                 .onPointerEvent(PointerEventType.Move) {
-                    if (session.isFullscreen) {
+                    if (session.isVideoFullscreen) {
                         lastFullscreenPointerAt = System.currentTimeMillis()
                         fullscreenControlsVisible = true
                     }
@@ -176,24 +180,27 @@ fun TheaterWatchView(
                         .weight(1f)
                         .fillMaxWidth()
                         .background(Color.Black)
-                        .pointerInput(session.isFullscreen) {
+                        .pointerInput(session.isVideoFullscreen) {
                             detectTapGestures(
                                 onTap = {
-                                    if (session.isFullscreen) {
+                                    if (session.isVideoFullscreen) {
                                         lastFullscreenPointerAt = System.currentTimeMillis()
                                         fullscreenControlsVisible = !fullscreenControlsVisible
                                     } else if (mpvState.loaded) {
                                         controller.mpv.togglePlayPause()
                                     }
                                 },
-                                onDoubleTap = { controller.toggleFullscreen() }
+                                onDoubleTap = { controller.toggleVideoFullscreen() }
                             )
                         }
                         .onPointerEvent(PointerEventType.Scroll) { ev ->
                             val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                             if (dy != 0f) {
                                 val nextVol = (mpvState.volume + if (dy < 0f) 5 else -5).coerceIn(0, 150)
-                                DesktopStore.update { it.copy(volume = nextVol, muted = false) }
+                                scope.launch {
+                                    controller.prefs.setDesktopMuted(false)
+                                    controller.prefs.setDesktopVolume(nextVol)
+                                }
                                 controller.mpv.setMuted(false)
                                 controller.mpv.setVolume(nextVol)
                             }
@@ -206,14 +213,14 @@ fun TheaterWatchView(
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Opening Content Advisory Strip (auto-fades after 6s)
+                    // Opening Content Advisory Strip
                     androidx.compose.animation.AnimatedVisibility(
                         visible = session.showAdvisory && session.advisory != null && mpvState.loaded,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(start = if (session.isFullscreen && showDesktopPhoneDock) 94.dp else 20.dp, top = 20.dp)
+                            .padding(start = if (session.isVideoFullscreen && showDesktopPhoneDock) 94.dp else 20.dp, top = 20.dp)
                     ) {
                         session.advisory?.let { adv ->
                             Surface(
@@ -226,21 +233,20 @@ fun TheaterWatchView(
                         }
                     }
 
-                    // Active AniSkip Skip Opening / Ending floating pill
+                    // Active AniSkip Skip OP / ED Pill
                     androidx.compose.animation.AnimatedVisibility(
                         visible = activeSkip != null && mpvState.loaded && !session.clipStudioOpen,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 22.dp, bottom = if (session.isFullscreen && fullscreenControlsVisible) 110.dp else 22.dp)
+                            .padding(end = 22.dp, bottom = if (session.isVideoFullscreen && fullscreenControlsVisible) 110.dp else 22.dp)
                     ) {
                         activeSkip?.let { skip ->
                             Button(
                                 onClick = { controller.mpv.seekAbsolute(skip.endTimeSeconds) },
                                 shape = RoundedCornerShape(999.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
-                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 8.dp)
+                                colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
                             ) {
                                 Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(5.dp))
@@ -253,10 +259,10 @@ fun TheaterWatchView(
                         }
                     }
 
-                    // Initial Loading / Prebuffer OR Error Overlay (ZERO duplicate speed labels!)
+                    // Initial Loading / Prebuffer OR Error Overlay (Zero duplicate speed!)
                     if (isLoadingStage || activeError != null) {
                         Box(
-                            modifier = Modifier.fillMaxSize().background(Color(0xC8050608)),
+                            modifier = Modifier.fillMaxSize().background(Color(0xC8000000)),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -269,15 +275,11 @@ fun TheaterWatchView(
                                     Text(activeError, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Button(
-                                            onClick = {
-                                                controller.startEpisodePlayback(
-                                                    session.media, session.episodes, session.currentEpisode, session.mappings, session.dubSchedule
-                                                )
-                                            },
+                                            onClick = { controller.startPlayback(session.playback) },
                                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
                                         ) { Text("Retry", fontWeight = FontWeight.ExtraBold) }
                                         OutlinedButton(
-                                            onClick = { controller.toggleSettingsSheet() },
+                                            onClick = { showSourcePickerDialog = true },
                                             border = BorderStroke(1.dp, CrunchyBorder)
                                         ) { Text("Choose Source", color = Color.White, fontWeight = FontWeight.Bold) }
                                     }
@@ -289,7 +291,6 @@ fun TheaterWatchView(
                                         else -> "Preparing video..."
                                     }
                                     Text(primaryMsg, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-
                                     val speedStr = if (streamStatus.downloadSpeedKbps > 1024) {
                                         String.format(Locale.US, "%.1f MB/s", streamStatus.downloadSpeedKbps / 1024.0)
                                     } else if (streamStatus.downloadSpeedKbps > 0) "${streamStatus.downloadSpeedKbps} KB/s" else null
@@ -300,7 +301,6 @@ fun TheaterWatchView(
                                     if (subLine.isNotBlank()) {
                                         Text(subLine, color = MaruTextMuted, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                     }
-
                                     if (streamStatus.isBuffering && streamStatus.progressPercent in 1..99) {
                                         LinearProgressIndicator(
                                             progress = { streamStatus.progressPercent / 100f },
@@ -314,22 +314,21 @@ fun TheaterWatchView(
                         }
                     }
 
-                    // FULLSCREEN OVERLAYS: Translucent Phone Dock + Floating Controls OR Single Thin 2.5dp Bar!
-                    if (session.isFullscreen) {
+                    // VIDEO FULLSCREEN OVERLAYS: Translucent Phone Dock + Floating Controls OR Single Thin 2.5dp Bar!
+                    if (session.isVideoFullscreen) {
                         if (showDesktopPhoneDock) {
                             FullscreenPhoneDockOverlay(
                                 visible = fullscreenControlsVisible,
                                 brandIcon = brandIcon,
                                 onVolumeUp = onSystemVolumeUp,
                                 onVolumeDown = onSystemVolumeDown,
-                                onBack = { controller.navigateBack() },
+                                onBack = onBackClick,
                                 onPip = { controller.togglePip() },
-                                onExitFullscreen = { controller.toggleFullscreen() },
+                                onExitFullscreen = { controller.toggleVideoFullscreen() },
                                 modifier = Modifier.align(Alignment.CenterStart)
                             )
                         }
 
-                        // Single thin 2.5dp progress bar ONLY when fullscreen controls are hidden (zero double bars!)
                         if (!fullscreenControlsVisible && !session.clipStudioOpen && mpvState.durationSec > 0.0) {
                             val frac = (mpvState.positionSec / mpvState.durationSec).toFloat().coerceIn(0f, 1f)
                             val bufFrac = (mpvState.bufferedSec / mpvState.durationSec).toFloat().coerceIn(frac, 1f)
@@ -345,7 +344,6 @@ fun TheaterWatchView(
                             }
                         }
 
-                        // Floating Control Deck in Fullscreen
                         androidx.compose.animation.AnimatedVisibility(
                             visible = fullscreenControlsVisible && !session.clipStudioOpen,
                             enter = fadeIn(),
@@ -360,24 +358,52 @@ fun TheaterWatchView(
                                 session = session,
                                 mpvState = mpvState,
                                 currentDownload = currentDownload,
+                                drawerOpen = drawerOpen,
                                 hasPrevEp = hasPrevEp,
                                 hasNextEp = hasNextEp,
                                 showRemainingTime = showRemainingTime,
                                 onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
+                                onOpenSourcePicker = { showSourcePickerDialog = true },
                                 isFullscreenOverlay = true
                             )
                         }
                     }
                 }
 
-                // WINDOWED MODE: Docked Control Deck OR Docked Clip Studio directly beneath live video!
-                if (!session.isFullscreen) {
+                // THEATER MODE: Real Android SnippetClipOverlay OR Control Deck beneath video
+                if (!session.isVideoFullscreen) {
                     if (session.clipStudioOpen) {
-                        DockedClipStudio(
-                            controller = controller,
-                            session = session,
-                            mpvState = mpvState,
-                            onClose = { controller.toggleClipStudio() }
+                        val durMs = (mpvState.durationSec * 1000.0).roundToLong().coerceAtLeast(10_000L)
+                        val posMs = (mpvState.positionSec * 1000.0).roundToLong().coerceIn(0L, durMs)
+                        SnippetClipOverlay(
+                            durationMs = durMs,
+                            currentPositionMs = posMs,
+                            range = session.clipRange,
+                            isPreviewPlaying = !mpvState.paused,
+                            controlsCollapsed = session.clipControlsCollapsed,
+                            burnSubtitles = session.clipBurnSubtitles,
+                            hasExternalSubtitles = mpvState.subTracks.any { it.external },
+                            hasEmbeddedSubtitles = mpvState.subTracks.any { !it.external },
+                            hasCapturedEmbeddedCues = true,
+                            exportState = session.clipExportState,
+                            skipIntervals = session.skipIntervals,
+                            onRangeChange = { r, seek -> controller.updateClipRange(r, seek) },
+                            onSetStartAtCurrent = {
+                                val next = normalizeSnippetRange(posMs, session.clipRange.endMs, durMs)
+                                controller.updateClipRange(next, next.startMs)
+                            },
+                            onSetEndAtCurrent = {
+                                val next = normalizeSnippetRange(session.clipRange.startMs, posMs, durMs)
+                                controller.updateClipRange(next, next.endMs)
+                            },
+                            onToggleCollapse = { controller.toggleClipControlsCollapsed() },
+                            onPanelHeightChange = {},
+                            onToggleBurnSubtitles = { controller.toggleClipBurnSubtitles() },
+                            onTogglePreview = { controller.mpv.togglePlayPause() },
+                            onExportClick = { controller.startClipExport() },
+                            onCancelExport = { controller.cancelClipExport() },
+                            onResetExport = { controller.resetClipExport() },
+                            onDismiss = { controller.closeClipStudio() }
                         )
                     } else {
                         PlayerControlDeck(
@@ -385,10 +411,12 @@ fun TheaterWatchView(
                             session = session,
                             mpvState = mpvState,
                             currentDownload = currentDownload,
+                            drawerOpen = drawerOpen,
                             hasPrevEp = hasPrevEp,
                             hasNextEp = hasNextEp,
                             showRemainingTime = showRemainingTime,
                             onToggleRemainingTime = { showRemainingTime = !showRemainingTime },
+                            onOpenSourcePicker = { showSourcePickerDialog = true },
                             isFullscreenOverlay = false
                         )
                     }
@@ -411,32 +439,50 @@ fun TheaterWatchView(
             }
         }
 
-        // COLLAPSIBLE 360dp RIGHT WATCH DRAWER (Exact Tauri Widescreen Theater Layout!)
-        if (!session.isFullscreen && prefs.drawerOpen) {
+        // COLLAPSIBLE 360dp RIGHT WATCH DRAWER
+        if (!session.isVideoFullscreen && drawerOpen) {
             WatchEpisodeDrawer(
                 controller = controller,
                 session = session,
                 completedByEp = completedByEp,
-                prefersDub = prefs.preferredAudio == "DUB"
+                prefersDub = preferredAudio.equals("DUB", ignoreCase = true),
+                onOpenSeriesDetail = onOpenSeriesDetail
             )
         }
+    }
+
+    // Real Android QualityPickerSheet when user picks "Choose Source"
+    if (showSourcePickerDialog) {
+        QualityPickerSheet(
+            streams = session.streams,
+            animeTitle = media.title,
+            isSearching = session.resolvingStreams,
+            onSearchCloudstream = {},
+            onSelectStream = { stream ->
+                showSourcePickerDialog = false
+                controller.selectStream(stream, rememberSeries = false)
+            },
+            onDismiss = { showSourcePickerDialog = false }
+        )
     }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PlayerControlDeck(
-    controller: NanamiDesktopController,
+    controller: DesktopPlaybackController,
     session: WatchSessionState,
     mpvState: MpvPlaybackState,
-    currentDownload: DesktopOfflineEpisode?,
+    currentDownload: OfflineEpisodeEntry?,
+    drawerOpen: Boolean,
     hasPrevEp: Boolean,
     hasNextEp: Boolean,
     showRemainingTime: Boolean,
     onToggleRemainingTime: () -> Unit,
+    onOpenSourcePicker: () -> Unit,
     isFullscreenOverlay: Boolean
 ) {
-    val prefs by controller.prefs.collectAsState()
+    val scope = rememberCoroutineScope()
     val duration = mpvState.durationSec.coerceAtLeast(0.0)
     val position = mpvState.positionSec.coerceIn(0.0, duration.coerceAtLeast(0.0))
     val buffered = mpvState.bufferedSec.coerceIn(position, duration.coerceAtLeast(position))
@@ -447,7 +493,7 @@ private fun PlayerControlDeck(
     val deckBg = if (isFullscreenOverlay) {
         Brush.verticalGradient(listOf(Color.Transparent, Color(0xD80A0C12), Color(0xF50A0C12)))
     } else {
-        Brush.verticalGradient(listOf(Color(0xF50F1118), Color(0xFF0F1118)))
+        Brush.verticalGradient(listOf(CrunchySurface, CrunchySurface))
     }
 
     Column(
@@ -459,7 +505,7 @@ private fun PlayerControlDeck(
     ) {
         if (isFullscreenOverlay) {
             Text(
-                text = "${session.media.title} • Episode ${session.currentEpisode.episodeNumber}: ${session.currentEpisode.title}",
+                text = "${session.playback.media.title} • Episode ${session.currentEpisode.episodeNumber}: ${session.currentEpisode.title}",
                 color = Color.White,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
@@ -492,7 +538,6 @@ private fun PlayerControlDeck(
             val progFrac = if (duration > 0.0) (position / duration).toFloat().coerceIn(0f, 1f) else 0f
             val bufFrac = if (duration > 0.0) (buffered / duration).toFloat().coerceIn(progFrac, 1f) else 0f
 
-            // Track background + buffered + AniSkip gold OP/ED segments + orange progress
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -501,10 +546,7 @@ private fun PlayerControlDeck(
             ) {
                 drawRect(color = Color.White.copy(alpha = 0.18f))
                 if (bufFrac > 0f) {
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.34f),
-                        size = size.copy(width = size.width * bufFrac)
-                    )
+                    drawRect(color = Color.White.copy(alpha = 0.34f), size = size.copy(width = size.width * bufFrac))
                 }
                 if (duration > 0.0) {
                     session.skipIntervals.forEach { seg ->
@@ -513,30 +555,28 @@ private fun PlayerControlDeck(
                         if (endX > startX) {
                             drawRect(
                                 color = CrunchyGold.copy(alpha = 0.85f),
-                                topLeft = androidx.compose.ui.geometry.Offset(startX, 0f),
+                                topLeft = Offset(startX, 0f),
                                 size = size.copy(width = endX - startX)
                             )
                         }
                     }
                 }
                 if (progFrac > 0f) {
-                    drawRect(
-                        color = CrunchyOrange,
-                        size = size.copy(width = size.width * progFrac)
-                    )
+                    drawRect(color = CrunchyOrange, size = size.copy(width = size.width * progFrac))
                 }
             }
 
-            // Hover timestamp preview chip
             val hf = hoverFraction
             if (hf != null && duration > 0.0) {
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xE8171A23),
+                    color = Color(0xE816181D),
                     border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .offset { IntOffset(((barWidthPx * hf) - 26f).roundToInt().coerceIn(0, (barWidthPx - 54f).roundToInt().coerceAtLeast(0)), -26) }
+                        .offset {
+                            IntOffset(((barWidthPx * hf) - 26f).roundToInt().coerceIn(0, (barWidthPx - 54f).roundToInt().coerceAtLeast(0)), -26)
+                        }
                 ) {
                     Text(
                         text = formatClockSec(duration * hf),
@@ -549,42 +589,28 @@ private fun PlayerControlDeck(
             }
         }
 
-        // TRANSPORT ROW (Exact Tauri + Android parity!)
+        // TRANSPORT ROW
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left transport cluster
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DeckIconButton(Icons.Filled.KeyboardArrowDown, "Minimize to Miniplayer (Esc)") {
-                    controller.minimizePlayer()
-                }
+                DeckIconButton(Icons.Filled.KeyboardArrowDown, "Minimize to Miniplayer (Esc)") { controller.minimize() }
                 if (hasPrevEp) {
-                    DeckIconButton(Icons.Filled.SkipPrevious, "Previous Episode (Shift+P)") {
-                        controller.playPreviousEpisode()
-                    }
+                    DeckIconButton(Icons.Filled.SkipPrevious, "Previous Episode (Shift+P)") { controller.playPreviousEpisode() }
                 }
-                DeckIconButton(Icons.Filled.Replay10, "Back 10s (J / Left)") {
-                    controller.mpv.seekRelative(-10.0)
-                }
+                DeckIconButton(Icons.Filled.Replay10, "Back 10s (J / Left)") { controller.mpv.seekRelative(-10.0) }
 
-                // Primary Orange Play/Pause Circle (Spinner ONLY on mid-playback rebuffer when loaded!)
                 val showPlaySpinner = mpvState.loaded && mpvState.buffering && !mpvState.paused
                 Surface(
                     shape = CircleShape,
                     color = CrunchyOrange,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clickable { controller.mpv.togglePlayPause() }
+                    modifier = Modifier.size(44.dp).clickable { controller.mpv.togglePlayPause() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (showPlaySpinner) {
-                            CircularProgressIndicator(
-                                color = Color.Black,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
                         } else {
                             Icon(
                                 imageVector = if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
@@ -596,16 +622,11 @@ private fun PlayerControlDeck(
                     }
                 }
 
-                DeckIconButton(Icons.Filled.Forward10, "Forward 10s (L / Right)") {
-                    controller.mpv.seekRelative(10.0)
-                }
+                DeckIconButton(Icons.Filled.Forward10, "Forward 10s (L / Right)") { controller.mpv.seekRelative(10.0) }
                 if (hasNextEp) {
-                    DeckIconButton(Icons.Filled.SkipNext, "Next Episode (Shift+N)") {
-                        controller.playNextEpisode()
-                    }
+                    DeckIconButton(Icons.Filled.SkipNext, "Next Episode (Shift+N)") { controller.playNextEpisode() }
                 }
 
-                // Clickable elapsed / total <-> remaining time
                 val timeLabel = if (showRemainingTime && duration > 0.0) {
                     "-${formatClockSec((duration - position).coerceAtLeast(0.0))} / ${formatClockSec(duration)}"
                 } else {
@@ -622,20 +643,22 @@ private fun PlayerControlDeck(
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
 
-                // Mute + Volume Slider (0..150%)
                 DeckIconButton(
                     icon = if (mpvState.muted || mpvState.volume == 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                     tooltip = "Mute (M)"
                 ) {
                     val nextMute = !mpvState.muted
-                    DesktopStore.update { it.copy(muted = nextMute) }
+                    scope.launch { controller.prefs.setDesktopMuted(nextMute) }
                     controller.mpv.setMuted(nextMute)
                 }
                 Slider(
                     value = mpvState.volume.toFloat(),
                     onValueChange = { v ->
                         val iv = v.roundToInt()
-                        DesktopStore.update { it.copy(volume = iv, muted = false) }
+                        scope.launch {
+                            controller.prefs.setDesktopMuted(false)
+                            controller.prefs.setDesktopVolume(iv)
+                        }
                         controller.mpv.setMuted(false)
                         controller.mpv.setVolume(iv)
                     },
@@ -649,9 +672,7 @@ private fun PlayerControlDeck(
                 )
             }
 
-            // Right utility cluster (+85s OP, Settings, Watch Drawer, Clip Studio, PiP, Fullscreen, Close)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                // Always-available +85s OP Skip Pill (fades cleanly with media controls!)
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = Color.White.copy(alpha = 0.10f),
@@ -667,41 +688,27 @@ private fun PlayerControlDeck(
                     )
                 }
 
+                DeckIconButton(Icons.Filled.Settings, "Playback Settings", active = session.settingsSheetOpen) {
+                    controller.toggleSettingsSheet()
+                }
+                if (!session.isVideoFullscreen) {
+                    DeckIconButton(Icons.Filled.ViewSidebar, "Episodes & Info", active = drawerOpen) {
+                        scope.launch { controller.prefs.setDesktopDrawerOpen(!drawerOpen) }
+                    }
+                    DeckIconButton(Icons.Filled.ContentCut, "Save Clip", active = session.clipStudioOpen) {
+                        controller.openClipStudio()
+                    }
+                }
+                DeckIconButton(Icons.Filled.PictureInPictureAlt, "Picture-in-Picture") { controller.togglePip() }
                 DeckIconButton(
-                    icon = Icons.Filled.Settings,
-                    tooltip = "Playback Settings",
-                    active = session.settingsSheetOpen
-                ) { controller.toggleSettingsSheet() }
-
-                if (!session.isFullscreen) {
-                    DeckIconButton(
-                        icon = Icons.Filled.ViewSidebar,
-                        tooltip = "Episodes & Info",
-                        active = prefs.drawerOpen
-                    ) { DesktopStore.update { it.copy(drawerOpen = !it.drawerOpen) } }
-
-                    DeckIconButton(
-                        icon = Icons.Filled.ContentCut,
-                        tooltip = "Clip Studio",
-                        active = session.clipStudioOpen
-                    ) { controller.toggleClipStudio() }
-                }
-
-                DeckIconButton(Icons.Filled.PictureInPictureAlt, "Picture-in-Picture") {
-                    controller.togglePip()
-                }
-                DeckIconButton(
-                    icon = if (session.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                    tooltip = "Fullscreen (F)"
-                ) { controller.toggleFullscreen() }
-
-                DeckIconButton(Icons.Filled.Close, "Close Player") {
-                    controller.closeWatchSession()
-                }
+                    icon = if (session.isVideoFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    tooltip = "Video Fullscreen (F)"
+                ) { controller.toggleVideoFullscreen() }
+                DeckIconButton(Icons.Filled.Close, "Close Player") { controller.closeSession() }
             }
         }
 
-        // BELOW-CONTROLS SLOW-BUFFERING "DOWNLOAD INSTEAD" -> "PLAY OFFLINE COPY" BAR!
+        // BELOW-CONTROLS SLOW-BUFFERING "DOWNLOAD INSTEAD" -> "PLAY OFFLINE COPY" BAR
         val showOfflineReady = !session.isOfflineFile && currentDownload?.isCompleted == true
         val showSlowBar = !session.isOfflineFile && !session.slowBufferingDismissed &&
             (session.slowBufferingDetected || currentDownload != null)
@@ -720,7 +727,7 @@ private fun PlayerControlDeck(
                 ) {
                     Icon(Icons.Filled.OfflinePin, contentDescription = null, tint = CrunchyTeal, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "Offline copy finished downloading — switch for instant zero-buffer playback!",
+                        text = "Offline copy finished downloading! Switch for instant zero-buffer playback.",
                         color = Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -749,7 +756,7 @@ private fun PlayerControlDeck(
                     Icon(Icons.Filled.DownloadForOffline, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(18.dp))
                     Text(
                         text = if (currentDownload != null) {
-                            "Downloading offline copy (${currentDownload.progressPercent}%) • You'll be able to switch once ready"
+                            "Downloading offline copy (${currentDownload.progressPercent}%) • You can switch once ready"
                         } else {
                             "Taking a while to buffer? Download this episode instead for smooth playback."
                         },
@@ -760,19 +767,19 @@ private fun PlayerControlDeck(
                     )
                     if (currentDownload == null) {
                         Button(
-                            onClick = { controller.promoteCurrentStreamToDownload() },
+                            onClick = { controller.downloadCurrentEpisodeInstead() },
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) { Text("Download Instead", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp) }
                     }
                     OutlinedButton(
-                        onClick = { controller.toggleSettingsSheet() },
+                        onClick = onOpenSourcePicker,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, CrunchyBorder),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) { Text("Source", color = Color.White, fontSize = 12.sp) }
-                    IconButton(onClick = { controller.dismissSlowBufferingBar() }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { controller.dismissSlowBuffering() }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = MaruTextMuted, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -803,45 +810,31 @@ private fun DeckIconButton(
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = tooltip,
-            tint = if (active) CrunchyOrange else Color.White,
-            modifier = Modifier.size(20.dp)
-        )
+        Icon(icon, contentDescription = tooltip, tint = if (active) CrunchyOrange else Color.White, modifier = Modifier.size(20.dp))
     }
 }
 
 @Composable
 private fun WatchEpisodeDrawer(
-    controller: NanamiDesktopController,
+    controller: DesktopPlaybackController,
     session: WatchSessionState,
     completedByEp: Set<Int>,
-    prefersDub: Boolean
+    prefersDub: Boolean,
+    onOpenSeriesDetail: (AnimeMedia) -> Unit
 ) {
+    val media = session.playback.media
     Column(
         modifier = Modifier
             .width(360.dp)
             .fillMaxHeight()
-            .background(Color(0xFF0B0D13))
-            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)))
+            .background(CrunchySurface)
+            .border(BorderStroke(1.dp, CrunchyBorder))
     ) {
-        // Series header card
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CrunchyCardBg.copy(alpha = 0.7f))
-                .padding(14.dp),
+            modifier = Modifier.fillMaxWidth().background(CrunchyCardBg).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                text = session.media.title,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 text = "Episode ${session.currentEpisode.episodeNumber} • ${session.currentEpisode.title}",
                 color = CrunchyOrange,
@@ -852,7 +845,7 @@ private fun WatchEpisodeDrawer(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                 OutlinedButton(
-                    onClick = { controller.openSeriesDetail(session.media) },
+                    onClick = { onOpenSeriesDetail(media) },
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, CrunchyBorder),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -860,7 +853,7 @@ private fun WatchEpisodeDrawer(
                 ) { Text("Series Page", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
                 if (!session.isOfflineFile) {
                     OutlinedButton(
-                        onClick = { controller.promoteCurrentStreamToDownload() },
+                        onClick = { controller.downloadCurrentEpisodeInstead() },
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, CrunchyTeal.copy(alpha = 0.5f)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -869,7 +862,7 @@ private fun WatchEpisodeDrawer(
                 }
             }
         }
-        HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+        HorizontalDivider(color = CrunchyBorder)
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -883,29 +876,19 @@ private fun WatchEpisodeDrawer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(if (isCurrent) CrunchyOrange.copy(alpha = 0.14f) else Color.Transparent)
-                        .border(1.dp, if (isCurrent) CrunchyOrange.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(10.dp))
-                        .clickable {
-                            if (!isCurrent) {
-                                controller.playEpisodeWithDubCheck(
-                                    session.media, session.episodes, ep, session.mappings, session.dubSchedule
-                                )
-                            }
-                        }
+                        .border(1.dp, if (isCurrent) CrunchyOrange.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable { if (!isCurrent) controller.switchEpisode(ep.episodeNumber) }
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier
-                            .width(104.dp)
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(CrunchyCardBg)
+                        modifier = Modifier.width(104.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)).background(CrunchyCardBg)
                     ) {
                         CrossfadeImage(
-                            model = ep.thumbnail ?: session.media.bannerUrl ?: session.media.coverUrl,
+                            model = ep.thumbnail ?: media.bannerUrl ?: media.coverUrl,
                             contentDescription = ep.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -940,9 +923,9 @@ private fun WatchEpisodeDrawer(
                             overflow = TextOverflow.Ellipsis,
                             lineHeight = 16.sp
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ep.durationMinutes?.let { Text("${it}m", color = MaruTextMuted, fontSize = 11.sp) }
-                            if (ep.episodeNumber <= session.media.progress) {
+                            if (ep.episodeNumber <= media.progress) {
                                 Text("Watched", color = CrunchyTeal, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                             if (isUndubbed) {
@@ -958,20 +941,21 @@ private fun WatchEpisodeDrawer(
 
 @Composable
 private fun PlaybackSettingsSheet(
-    controller: NanamiDesktopController,
+    controller: DesktopPlaybackController,
     session: WatchSessionState,
     mpvState: MpvPlaybackState,
     onClose: () -> Unit
 ) {
-    var sheetTab by remember { mutableStateOf("TRACKS") } // TRACKS | SOURCES | STYLE
+    var sheetTab by remember { mutableStateOf("TRACKS") }
     var rememberSeries by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     Column(
         modifier = Modifier
             .width(360.dp)
             .fillMaxHeight()
-            .background(Color(0xF5101219))
-            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)))
+            .background(Color(0xF50E0F12))
+            .border(BorderStroke(1.dp, CrunchyBorder))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -981,11 +965,10 @@ private fun PlaybackSettingsSheet(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChipBox("Audio & Subs", sheetTab == "TRACKS") { sheetTab = "TRACKS" }
-            FilterChipBox("Sources (${session.streams.size})", sheetTab == "SOURCES", teal = true) { sheetTab = "SOURCES" }
-            FilterChipBox("Speed & View", sheetTab == "STYLE") { sheetTab = "STYLE" }
+            SheetTabPill("Audio & Subs", sheetTab == "TRACKS") { sheetTab = "TRACKS" }
+            SheetTabPill("Sources (${session.streams.size})", sheetTab == "SOURCES", teal = true) { sheetTab = "SOURCES" }
+            SheetTabPill("Speed & View", sheetTab == "STYLE") { sheetTab = "STYLE" }
         }
-
         HorizontalDivider(color = CrunchyBorder)
 
         Column(
@@ -1005,8 +988,7 @@ private fun PlaybackSettingsSheet(
 
                     Spacer(Modifier.height(6.dp))
                     Text("Subtitles (Embedded & Loaded)", color = CrunchyOrange, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
-                    val noSubSelected = mpvState.subTracks.none { it.selected }
-                    SheetOptionRow("Off", noSubSelected) { controller.mpv.selectSubtitleTrack(null) }
+                    SheetOptionRow("Off", mpvState.subTracks.none { it.selected }) { controller.mpv.selectSubtitleTrack(null) }
                     mpvState.subTracks.forEach { t ->
                         SheetOptionRow(t.displayLabel, t.selected) { controller.mpv.selectSubtitleTrack(t.id) }
                     }
@@ -1022,16 +1004,10 @@ private fun PlaybackSettingsSheet(
                         }
                     }
                     if (session.externalSubtitles.isEmpty()) {
-                        Text(
-                            "Fetch OpenSubtitles v3+ & Hstream adult tracks for unsubbed streams.",
-                            color = MaruTextMuted,
-                            fontSize = 11.5.sp
-                        )
+                        Text("Fetch OpenSubtitles v3+ & Hstream adult tracks for unsubbed streams.", color = MaruTextMuted, fontSize = 11.5.sp)
                     } else {
                         session.externalSubtitles.forEach { ext ->
-                            SheetOptionRow("${ext.langName} [${ext.format}]", false) {
-                                controller.attachExternalSubtitle(ext)
-                            }
+                            SheetOptionRow("${ext.langName} [${ext.format}]", false) { controller.attachExternalSubtitle(ext) }
                         }
                     }
                 }
@@ -1053,7 +1029,7 @@ private fun PlaybackSettingsSheet(
                                 if (!st.isTorrent) "Direct" else "Torrent"
                             ).joinToString(" • ")
                             SheetOptionRow(label, selected, subtitle = st.filename) {
-                                controller.selectStreamSource(st, rememberForSeries = rememberSeries)
+                                controller.selectStream(st, rememberSeries = rememberSeries)
                             }
                         }
                     }
@@ -1063,27 +1039,20 @@ private fun PlaybackSettingsSheet(
                     Text("Playback Speed", color = CrunchyOrange, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0.75, 1.0, 1.25, 1.5, 2.0).forEach { sp ->
-                            FilterChipBox("${sp}x", kotlin.math.abs(mpvState.speed - sp) < 0.05) {
-                                DesktopStore.update { it.copy(defaultSpeed = sp) }
+                            SheetTabPill("${sp}x", kotlin.math.abs(mpvState.speed - sp) < 0.05) {
+                                scope.launch { controller.prefs.setPlaybackSpeed(sp.toFloat()) }
                                 controller.mpv.setSpeed(sp)
                             }
                         }
                     }
-
                     Spacer(Modifier.height(6.dp))
                     Text("Video Aspect Ratio", color = CrunchyOrange, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChipBox("Fit (Original)", !session.aspectCrop) { if (session.aspectCrop) controller.toggleAspectCrop() }
-                        FilterChipBox("Zoom (Fill)", session.aspectCrop, teal = true) { if (!session.aspectCrop) controller.toggleAspectCrop() }
+                        SheetTabPill("Fit (Original)", !session.aspectCrop) { if (session.aspectCrop) controller.toggleAspectCrop() }
+                        SheetTabPill("Zoom (Fill)", session.aspectCrop, teal = true) { if (!session.aspectCrop) controller.toggleAspectCrop() }
                     }
-
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = String.format(Locale.US, "Subtitle Sync Delay: %+.1fs", session.subtitleDelaySec),
-                        color = CrunchyOrange,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Text(String.format(Locale.US, "Subtitle Sync Delay: %+.1fs", session.subtitleDelaySec), color = CrunchyOrange, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { controller.setSubtitleDelay(-0.2) }) { Text("-0.2s", color = Color.White) }
                         OutlinedButton(onClick = { controller.setSubtitleDelay(-session.subtitleDelaySec) }) { Text("Reset", color = MaruTextMuted) }
@@ -1096,14 +1065,28 @@ private fun PlaybackSettingsSheet(
 }
 
 @Composable
-private fun SheetOptionRow(
-    label: String,
-    selected: Boolean,
-    subtitle: String? = null,
-    onClick: () -> Unit
-) {
+private fun SheetTabPill(label: String, selected: Boolean, teal: Boolean = false, onClick: () -> Unit) {
+    val accent = if (teal) CrunchyTeal else CrunchyOrange
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) accent else CrunchyCardBg,
+        border = BorderStroke(1.dp, if (selected) accent else CrunchyBorder),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.Black else Color.White,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun SheetOptionRow(label: String, selected: Boolean, subtitle: String? = null, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
         color = if (selected) CrunchyOrange.copy(alpha = 0.16f) else CrunchyCardBg,
         border = BorderStroke(1.dp, if (selected) CrunchyOrange else CrunchyBorder),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
@@ -1117,138 +1100,9 @@ private fun SheetOptionRow(
     }
 }
 
-/**
- * 1:1 Android & Tauri Docked Clip Studio directly beneath the live video!
- * Exports social-media-compatible yuv420p MP4 clips with optional burned-in subtitles.
- */
-@Composable
-private fun DockedClipStudio(
-    controller: NanamiDesktopController,
-    session: WatchSessionState,
-    mpvState: MpvPlaybackState,
-    onClose: () -> Unit
-) {
-    val duration = mpvState.durationSec.coerceAtLeast(30.0)
-    var startSec by remember(session.currentEpisode.episodeNumber) {
-        mutableStateOf((mpvState.positionSec - 5.0).coerceIn(0.0, (duration - 5.0).coerceAtLeast(0.0)))
-    }
-    var endSec by remember(session.currentEpisode.episodeNumber) {
-        mutableStateOf((startSec + 15.0).coerceAtMost(duration))
-    }
-    var burnSubs by remember { mutableStateOf(true) }
-    var exporting by remember { mutableStateOf(false) }
-    var exportPct by remember { mutableStateOf(0) }
-    var savedFile by remember { mutableStateOf<File?>(null) }
-    val scope = rememberCoroutineScope()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF101218))
-            .border(BorderStroke(1.dp, CrunchyBorder))
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Filled.ContentCut, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(18.dp))
-                Text("Clip Studio", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                Surface(shape = RoundedCornerShape(4.dp), color = CrunchyTeal.copy(alpha = 0.18f), border = BorderStroke(1.dp, CrunchyTeal)) {
-                    Text(
-                        text = "${formatClockSec(startSec)} -> ${formatClockSec(endSec)} (${(endSec - startSec).roundToInt()}s)",
-                        color = CrunchyTeal,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = "Close Clip Studio", tint = Color.White)
-            }
-        }
-
-        RangeSlider(
-            value = startSec.toFloat()..endSec.toFloat(),
-            onValueChange = { range ->
-                val s = range.start.toDouble()
-                val e = range.endInclusive.toDouble().coerceAtLeast(s + 1.0)
-                startSec = s
-                endSec = e.coerceAtMost(duration)
-            },
-            valueRange = 0f..duration.toFloat(),
-            colors = SliderDefaults.colors(thumbColor = CrunchyOrange, activeTrackColor = CrunchyOrange)
-        )
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { startSec = (startSec - 1.0).coerceAtLeast(0.0) }) { Text("Start -1s", color = Color.White, fontSize = 11.5.sp) }
-            OutlinedButton(onClick = { startSec = (startSec + 1.0).coerceAtMost(endSec - 1.0) }) { Text("Start +1s", color = Color.White, fontSize = 11.5.sp) }
-            OutlinedButton(onClick = { endSec = (endSec - 1.0).coerceAtLeast(startSec + 1.0) }) { Text("End -1s", color = Color.White, fontSize = 11.5.sp) }
-            OutlinedButton(onClick = { endSec = (endSec + 1.0).coerceAtMost(duration) }) { Text("End +1s", color = Color.White, fontSize = 11.5.sp) }
-            OutlinedButton(onClick = {
-                controller.mpv.seekAbsolute(startSec)
-                controller.mpv.setPaused(false)
-            }) { Text("Preview", color = CrunchyTeal, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
-            FilterChipBox(if (burnSubs) "Burn Subs: ON" else "Burn Subs: OFF", burnSubs, teal = true) { burnSubs = !burnSubs }
-            Spacer(Modifier.weight(1f))
-            Button(
-                onClick = {
-                    val safeName = session.media.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(36)
-                    val out = File(DesktopStore.clipsDir(), "${safeName}_E${session.currentEpisode.episodeNumber}_${System.currentTimeMillis()}.mp4")
-                    val activeSubId = if (burnSubs) mpvState.subTracks.firstOrNull { it.selected }?.id else null
-                    exporting = true
-                    exportPct = 5
-                    savedFile = null
-                    scope.launch {
-                        val res = controller.mpv.exportClip(out, startSec, endSec, activeSubId) { pct -> exportPct = pct }
-                        exporting = false
-                        res.onSuccess { file ->
-                            savedFile = file
-                            controller.showToast("Clip saved: ${file.name}")
-                        }.onFailure { err ->
-                            controller.showToast("Clip export failed: ${err.message}")
-                        }
-                    }
-                },
-                enabled = !exporting,
-                colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)
-            ) { Text(if (exporting) "Exporting $exportPct%..." else "Export MP4 (yuv420p)", fontWeight = FontWeight.ExtraBold) }
-        }
-
-        if (exporting) {
-            LinearProgressIndicator(
-                progress = { exportPct / 100f },
-                color = CrunchyOrange,
-                trackColor = CrunchyCardBg,
-                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape)
-            )
-        }
-        savedFile?.let { file ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(CrunchyTeal.copy(alpha = 0.14f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Saved ${file.name}", color = CrunchyTeal, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                TextButton(onClick = { DesktopPlatform.revealInExplorer(file) }) {
-                    Text("Open in Explorer", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
-
-/**
- * Floating Bottom-Right 420dp x 68dp Miniplayer with live libmpv thumbnail, Play/Pause spinner,
- * and flush bottom orange progress bar!
- */
 @Composable
 fun FloatingMiniplayerCard(
-    controller: NanamiDesktopController,
+    controller: DesktopPlaybackController,
     session: WatchSessionState,
     modifier: Modifier = Modifier
 ) {
@@ -1257,18 +1111,15 @@ fun FloatingMiniplayerCard(
     val frac = if (mpvState.durationSec > 0.0) (mpvState.positionSec / mpvState.durationSec).toFloat().coerceIn(0f, 1f) else 0f
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xF5131620),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xF5111319),
+        border = BorderStroke(1.dp, CrunchyBorder),
         shadowElevation = 20.dp,
-        modifier = modifier.width(420.dp).height(70.dp)
+        modifier = modifier.width(420.dp).height(68.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { controller.expandMiniplayer() }
-                    .padding(end = 8.dp),
+                modifier = Modifier.fillMaxSize().clickable { controller.expand() }.padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1279,38 +1130,22 @@ fun FloatingMiniplayerCard(
                     modifier = Modifier.width(120.dp).fillMaxHeight()
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(session.media.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "E${session.currentEpisode.episodeNumber} • ${session.currentEpisode.title}",
-                        color = MaruTextMuted,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(session.playback.media.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("E${session.currentEpisode.episodeNumber} • ${session.currentEpisode.title}", color = MaruTextMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = { controller.mpv.togglePlayPause() }) {
                     if (mpvState.loaded && mpvState.buffering && !mpvState.paused) {
                         CircularProgressIndicator(color = CrunchyOrange, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
-                        Icon(
-                            imageVector = if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                            contentDescription = "Play / Pause",
-                            tint = Color.White
-                        )
+                        Icon(if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = "Play / Pause", tint = Color.White)
                     }
                 }
-                IconButton(onClick = { controller.closeWatchSession() }) {
+                IconButton(onClick = { controller.closeSession() }) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = MaruTextMuted)
                 }
             }
-
-            // Flush bottom progress bar
             Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(Color(0xFF262934))
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.5.dp).background(Color(0xFF262934))
             ) {
                 Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(CrunchyOrange))
             }
@@ -1318,13 +1153,10 @@ fun FloatingMiniplayerCard(
     }
 }
 
-/**
- * Native Compose Borderless Always-On-Top Picture-in-Picture content sharing the live libmpv frame.
- */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun PipPlayerContent(
-    controller: NanamiDesktopController,
+    controller: DesktopPlaybackController,
     session: WatchSessionState
 ) {
     val mpvState by controller.mpvState.collectAsState()
@@ -1345,7 +1177,7 @@ fun PipPlayerContent(
             onViewportChanged = { w, h -> controller.mpv.setRenderTargetSize(w.coerceAtMost(960), h.coerceAtMost(540)) },
             modifier = Modifier.fillMaxSize()
         )
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = hovered || mpvState.paused,
             enter = fadeIn(),
             exit = fadeOut(),
@@ -1353,7 +1185,7 @@ fun PipPlayerContent(
         ) {
             Box(modifier = Modifier.fillMaxSize().background(Color(0x66000000))) {
                 Text(
-                    text = "${session.media.title} • E${session.currentEpisode.episodeNumber}",
+                    text = "${session.playback.media.title} • E${session.currentEpisode.episodeNumber}",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -1361,14 +1193,11 @@ fun PipPlayerContent(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
                 )
-                Row(
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                Row(modifier = Modifier.align(Alignment.TopEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(onClick = { controller.togglePip() }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Filled.OpenInFull, contentDescription = "Return to App", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { controller.closeWatchSession() }, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = { controller.closeSession() }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -1378,12 +1207,7 @@ fun PipPlayerContent(
                     modifier = Modifier.align(Alignment.Center).size(46.dp).clickable { controller.mpv.togglePlayPause() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                            contentDescription = "Play / Pause",
-                            tint = Color.Black,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        Icon(if (mpvState.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = "Play / Pause", tint = Color.Black, modifier = Modifier.size(28.dp))
                     }
                 }
             }

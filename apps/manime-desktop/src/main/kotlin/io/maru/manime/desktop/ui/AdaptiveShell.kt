@@ -34,7 +34,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
-import io.maru.manime.desktop.engine.SavedAniListAccount
 
 enum class MainTab(
     val label: String,
@@ -49,12 +48,9 @@ enum class MainTab(
 }
 
 /**
- * Reusable Widescreen Adaptive NavigationRail modeled 1:1 on the Nanami Anime Tauri app
- * and ready to power Desktop, Tablets, and Android TV.
- *
- * When [showDesktopPhoneDock] is true (Desktop), renders the bottom Phone-Simulated Sidebar Dock
- * with Hardware Volume Rocker (+ / -) and Android 3-button Nav Stack (Back / PiP / Exit),
- * plus [phoneFocusMode] which hides tab icons while focused on Details or Watch screens.
+ * Exact 1:1 Android Tablet/TV Material 3 NavigationRail (#0D0E12) combined with the
+ * Desktop-only Phone-Simulated Sidebar Dock (Hardware Volume Rocker + Android 3-button Nav Stack).
+ * Reusable across Desktop (showDesktopPhoneDock = true) and Android Tablets / TV (false).
  */
 @Composable
 fun NanamiAdaptiveNavigationRail(
@@ -77,11 +73,11 @@ fun NanamiAdaptiveNavigationRail(
         modifier = modifier
             .width(84.dp)
             .fillMaxHeight()
-            .background(CrunchyRailBg)
+            .background(Color(0xFF0D0E12))
             .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Brand icon button (Chibi Nami)
+        // Chibi Nami Brand Icon Button
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -111,7 +107,6 @@ fun NanamiAdaptiveNavigationRail(
 
         Spacer(Modifier.height(10.dp))
 
-        // Main Navigation Tabs (hidden in phone-focus mode on Details/Watch just like Tauri!)
         if (!phoneFocusMode) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -119,10 +114,9 @@ fun NanamiAdaptiveNavigationRail(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MainTab.entries.forEach { tab ->
-                    val selected = tab == activeTab
                     RailTabItem(
                         tab = tab,
-                        selected = selected,
+                        selected = tab == activeTab,
                         badgeCount = if (tab == MainTab.LISTS) activeDownloadCount else 0,
                         onClick = { onSelectTab(tab) }
                     )
@@ -132,7 +126,6 @@ fun NanamiAdaptiveNavigationRail(
 
         Spacer(Modifier.weight(1f))
 
-        // Desktop-Only Phone-Simulated Sidebar Dock (Volume Rocker + Android 3-Button Nav Stack)
         if (showDesktopPhoneDock) {
             DesktopPhoneDockControls(
                 canEnterPip = canEnterPip,
@@ -148,7 +141,7 @@ fun NanamiAdaptiveNavigationRail(
         modifier = Modifier
             .width(1.dp)
             .fillMaxHeight()
-            .background(Color.White.copy(alpha = 0.06f))
+            .background(Color(0xFF1A1B20))
     )
 }
 
@@ -162,7 +155,7 @@ private fun RailTabItem(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pillBg = when {
-        selected -> CrunchyOrange.copy(alpha = 0.16f)
+        selected -> CrunchyOrange.copy(alpha = 0.15f)
         hovered -> Color.White.copy(alpha = 0.08f)
         else -> Color.Transparent
     }
@@ -241,7 +234,6 @@ fun DesktopPhoneDockControls(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hardware System Volume Rocker (+ / -)
         Column(
             modifier = Modifier
                 .width(46.dp)
@@ -258,12 +250,7 @@ fun DesktopPhoneDockControls(
                 modifier = Modifier.fillMaxWidth().height(40.dp),
                 onClick = onVolumeUp
             )
-            Box(
-                modifier = Modifier
-                    .width(24.dp)
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.12f))
-            )
+            Box(Modifier.width(24.dp).height(1.dp).background(Color.White.copy(alpha = 0.12f)))
             PhoneDockIconButton(
                 icon = Icons.Filled.Remove,
                 contentDescription = "System Volume Down",
@@ -274,18 +261,12 @@ fun DesktopPhoneDockControls(
             )
         }
 
-        // Divider + Android 3-button Nav Stack (Back / PiP / Exit)
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.07f))
-            )
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
             Spacer(Modifier.height(4.dp))
 
             PhoneDockIconButton(
@@ -310,7 +291,7 @@ fun DesktopPhoneDockControls(
 
             PhoneDockIconButton(
                 icon = if (exitTooltipIsFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Close,
-                contentDescription = if (exitTooltipIsFullscreen) "Exit Fullscreen" else "Exit Nanami Anime",
+                contentDescription = if (exitTooltipIsFullscreen) "Exit Video Fullscreen" else "Exit Nanami Anime",
                 hoverBg = MaruDanger.copy(alpha = 0.20f),
                 hoverTint = Color(0xFFFF7B7B),
                 modifier = Modifier.width(52.dp).height(40.dp).clip(RoundedCornerShape(20.dp)),
@@ -346,9 +327,6 @@ private fun PhoneDockIconButton(
     }
 }
 
-/**
- * Translucent 78dp left rail overlay shown in Fullscreen Theater mode when mouse controls are visible.
- */
 @Composable
 fun FullscreenPhoneDockOverlay(
     visible: Boolean,
@@ -376,11 +354,7 @@ fun FullscreenPhoneDockOverlay(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (brandIcon != null) {
-                Image(
-                    bitmap = brandIcon,
-                    contentDescription = "Nanami Anime",
-                    modifier = Modifier.size(34.dp)
-                )
+                Image(bitmap = brandIcon, contentDescription = "Nanami Anime", modifier = Modifier.size(34.dp))
             }
             Spacer(Modifier.weight(1f))
             DesktopPhoneDockControls(
@@ -396,14 +370,19 @@ fun FullscreenPhoneDockOverlay(
     }
 }
 
+/**
+ * Exact Android TopAppBar: pure OLED #000000, zero bottom border, nanami|anime lockup on Home.
+ */
 @Composable
 fun NanamiTopBar(
     activeTab: MainTab,
-    activeAccount: SavedAniListAccount?,
-    accounts: List<SavedAniListAccount>,
+    activeUsername: String,
+    activeAvatarUrl: String?,
+    isLoggedIn: Boolean,
+    savedAccounts: List<SavedAniListAccount>,
     onBrandClick: () -> Unit,
     onSignInClick: () -> Unit,
-    onSwitchAccount: (Int) -> Unit,
+    onSwitchAccount: (SavedAniListAccount) -> Unit,
     onManageAccount: () -> Unit,
     onUseGuest: () -> Unit
 ) {
@@ -412,28 +391,28 @@ fun NanamiTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(60.dp)
+            .height(58.dp)
             .background(CrunchyBgBlack)
-            .padding(horizontal = 22.dp),
+            .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         if (activeTab == MainTab.HOME) {
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = CrunchyOrange, fontWeight = FontWeight.Black)) { append("nanami") }
+                    withStyle(SpanStyle(color = CrunchyOrange, fontWeight = FontWeight.ExtraBold)) { append("nanami") }
                     withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) { append("anime") }
                 },
-                fontSize = 20.sp,
+                fontSize = 19.sp,
                 modifier = Modifier.clickable(onClick = onBrandClick)
             )
         } else {
             Text(
                 text = when (activeTab) {
-                    MainTab.LISTS -> "My Lists & Downloads"
-                    MainTab.SEARCH -> "Search & Browse"
-                    MainTab.SOCIAL -> "AniList Social"
-                    MainTab.ACCOUNT -> "Account & Settings"
+                    MainTab.LISTS -> "My Lists"
+                    MainTab.SEARCH -> "Search"
+                    MainTab.SOCIAL -> "Social"
+                    MainTab.ACCOUNT -> "Account"
                     else -> "Nanami Anime"
                 },
                 fontSize = 21.sp,
@@ -448,24 +427,21 @@ fun NanamiTopBar(
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = CrunchyCardBg,
-                border = BorderStroke(
-                    1.dp,
-                    if (activeAccount != null) CrunchyOrange.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.10f)
-                ),
+                border = BorderStroke(1.dp, if (isLoggedIn) CrunchyOrange else CrunchyBorder),
                 modifier = Modifier.clickable {
-                    if (activeAccount == null && accounts.isEmpty()) onSignInClick()
+                    if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
                     else menuExpanded = true
                 }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (activeAccount?.avatarUrl != null) {
+                    if (!activeAvatarUrl.isNullOrBlank()) {
                         CrossfadeImage(
-                            model = activeAccount.avatarUrl,
-                            contentDescription = activeAccount.username,
+                            model = activeAvatarUrl,
+                            contentDescription = activeUsername,
                             modifier = Modifier.size(20.dp).clip(CircleShape)
                         )
                     } else {
@@ -477,18 +453,13 @@ fun NanamiTopBar(
                         )
                     }
                     Text(
-                        text = activeAccount?.username ?: "Sign In",
+                        text = if (isLoggedIn && activeUsername.isNotBlank()) activeUsername else "Sign In",
                         color = Color.White,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    if (activeAccount != null || accounts.isNotEmpty()) {
-                        Icon(
-                            imageVector = Icons.Filled.ArrowDropDown,
-                            contentDescription = null,
-                            tint = MaruTextMuted,
-                            modifier = Modifier.size(16.dp)
-                        )
+                    if (isLoggedIn || savedAccounts.isNotEmpty()) {
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaruTextMuted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -496,10 +467,10 @@ fun NanamiTopBar(
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.background(CrunchySurface).widthIn(min = 210.dp)
+                modifier = Modifier.background(CrunchySurface).widthIn(min = 215.dp)
             ) {
-                accounts.forEach { acc ->
-                    val isActive = acc.userId == activeAccount?.userId
+                savedAccounts.forEach { acc ->
+                    val isActive = isLoggedIn && acc.username.equals(activeUsername, ignoreCase = true)
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -511,7 +482,7 @@ fun NanamiTopBar(
                         },
                         onClick = {
                             menuExpanded = false
-                            onSwitchAccount(acc.userId)
+                            onSwitchAccount(acc)
                         }
                     )
                 }
@@ -523,7 +494,7 @@ fun NanamiTopBar(
                         onSignInClick()
                     }
                 )
-                if (activeAccount != null) {
+                if (isLoggedIn) {
                     DropdownMenuItem(
                         text = { Text("Switch to Guest Mode", color = MaruTextMuted, fontSize = 13.sp) },
                         onClick = {
