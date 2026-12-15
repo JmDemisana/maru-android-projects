@@ -493,13 +493,6 @@ fun AnimeDetailScreen(
     var isFriendsLoading by remember { mutableStateOf(true) }
     var isEpisodeInfoLoading by remember { mutableStateOf(true) }
 
-    var activeVoiceActor by remember { mutableStateOf<VoiceActor?>(null) }
-    var activeStaffWorks by remember { mutableStateOf<StaffWorks?>(null) }
-    var isStaffLoading by remember { mutableStateOf(false) }
-    var staffLoadFailed by remember { mutableStateOf(false) }
-    var staffLoadError by remember { mutableStateOf<Throwable?>(null) }
-    var retryStaff by remember { mutableIntStateOf(0) }
-
     LaunchedEffect(currentMedia.mediaId) {
         isSimilarLoading = true
         isEpisodeInfoLoading = true
@@ -737,29 +730,6 @@ fun AnimeDetailScreen(
         currentMedia.contentAdvisory
     }
 
-    LaunchedEffect(activeVoiceActor?.id, retryStaff) {
-        val actor = activeVoiceActor ?: return@LaunchedEffect
-        activeStaffWorks = null
-        isStaffLoading = true
-        staffLoadFailed = false
-        staffLoadError = null
-        try {
-            activeStaffWorks = withContext(Dispatchers.IO) { AniListClient.getStaffWorks(actor.id) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            staffLoadFailed = true
-            staffLoadError = e
-        }
-        isStaffLoading = false
-    }
-
-    fun openVoiceActorWorks(va: VoiceActor) {
-        activeStaffWorks = null
-        isStaffLoading = true
-        activeVoiceActor = va
-    }
-
     val cleanDescription by produceState(initialValue = "No synopsis available.", key1 = currentMedia.description) {
         val raw = currentMedia.description
         value = if (raw.isNullOrBlank()) "No synopsis available."
@@ -893,7 +863,6 @@ fun AnimeDetailScreen(
         when {
             showSeriesDownloadDialog -> showSeriesDownloadDialog = false
             showEditPage -> showEditPage = false
-            activeVoiceActor != null -> activeVoiceActor = null
             else -> onBack()
         }
     }
@@ -1987,11 +1956,10 @@ fun AnimeDetailScreen(
                                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                                 cast.japaneseVa?.let { va ->
                                                                     Surface(
-                                                                        onClick = { openVoiceActorWorks(va) },
                                                                         shape = RoundedCornerShape(4.dp),
                                                                         color = CrunchySurface,
                                                                         border = BorderStroke(1.dp, CrunchyBorder),
-                                                                        modifier = Modifier.weight(1f).nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                                                        modifier = Modifier.weight(1f)
                                                                     ) {
                                                                         Row(
                                                                             modifier = Modifier.padding(8.dp),
@@ -2015,11 +1983,10 @@ fun AnimeDetailScreen(
                                                                 }
                                                                 cast.englishVa?.let { va ->
                                                                     Surface(
-                                                                        onClick = { openVoiceActorWorks(va) },
                                                                         shape = RoundedCornerShape(4.dp),
                                                                         color = CrunchySurface,
                                                                         border = BorderStroke(1.dp, CrunchyBorder),
-                                                                        modifier = Modifier.weight(1f).nanamiFocusHighlight(CrunchyTeal, cornerRadius = 4.dp)
+                                                                        modifier = Modifier.weight(1f)
                                                                     ) {
                                                                         Row(
                                                                             modifier = Modifier.padding(8.dp),
@@ -3381,7 +3348,6 @@ fun AnimeDetailScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     cast.japaneseVa?.let { va ->
                                         Surface(
-                                            onClick = { openVoiceActorWorks(va) },
                                             shape = RoundedCornerShape(4.dp),
                                             color = CrunchyCardBg,
                                             modifier = Modifier.weight(1f)
@@ -3408,7 +3374,6 @@ fun AnimeDetailScreen(
                                     }
                                     cast.englishVa?.let { va ->
                                         Surface(
-                                            onClick = { openVoiceActorWorks(va) },
                                             shape = RoundedCornerShape(4.dp),
                                             color = CrunchyCardBg,
                                             modifier = Modifier.weight(1f)
@@ -3769,88 +3734,6 @@ fun AnimeDetailScreen(
                             }
                         }
                     }
-                    }
-                }
-            }
-        }
-
-        // Animated Voice Actor Filmography Overlay
-        AnimatedVisibility(
-            visible = activeVoiceActor != null,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 10 },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 10 }
-        ) {
-            val actor = activeVoiceActor
-            if (actor != null) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = CrunchyBgBlack
-                ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(CrunchySurface)
-                                .statusBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = { activeVoiceActor = null }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                            }
-                            Text(actor.name, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-                        }
-                        if (isStaffLoading) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = CrunchyOrange)
-                            }
-                        } else {
-                            val works = activeStaffWorks?.works.orEmpty().filterNsfw(hideNsfwContent)
-                            if (works.isEmpty()) {
-                                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                                    Column(
-                                        modifier = Modifier.widthIn(max = 520.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = if (staffLoadFailed) {
-                                                describeAniListFailure(staffLoadError, "Couldn't load anime credits.")
-                                            } else {
-                                                "No anime credits to show."
-                                            },
-                                            color = MaruTextMuted,
-                                            textAlign = TextAlign.Center
-                                        )
-                                        if (staffLoadFailed) {
-                                            TextButton(onClick = { retryStaff++ }) { Text("Try again", color = CrunchyOrange) }
-                                        }
-                                    }
-                                }
-                            } else {
-                                val vaGridState = rememberLazyGridState()
-                                LazyVerticalGrid(
-                                    state = vaGridState,
-                                    columns = GridCells.Adaptive(if (formFactor == NanamiDeviceFormFactor.PHONE) 140.dp else 172.dp),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .nanamiDragScroll(vaGridState, Orientation.Vertical)
-                                        .padding(horizontal = 16.dp),
-                                    contentPadding = PaddingValues(top = 16.dp, bottom = 20.dp + miniBottom),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                                ) {
-                                    items(works, key = { "va_work_${it.mediaId}" }) { w ->
-                                        PosterCard(
-                                            media = w,
-                                            onClick = {
-                                                activeVoiceActor = null
-                                                onAnimeClick(w)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
