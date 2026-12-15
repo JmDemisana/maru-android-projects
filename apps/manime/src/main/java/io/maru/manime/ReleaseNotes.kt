@@ -38,15 +38,14 @@ internal fun formatNanamiVersionLabel(rawVersion: String): String {
  * and always re-readable from Settings -> About -> What's New.
  */
 internal object NanamiReleaseNotes {
-    const val HEADLINE = "Unified multiplatform Release 20: Desktop parity, TV & Tablet polish, and cleaner widescreen details"
+    const val HEADLINE = "Release 21: Rate-limit proof AniList, strict Release-only updater, and Desktop player polish"
 
     val HIGHLIGHTS: List<String> = listOf(
+        "Check for Updates now strictly updates to official Releases only, while Install Latest Rotator skips redundant re-downloads when you are already up to date.",
+        "Rate-limit proof AniList client: bounded TTL caching, 6-hour stale-if-error fallback, in-flight deduplication, adaptive pacing, and clear friendly messaging if AniList ever hits rate limits.",
+        "Desktop polish: universal Esc key acting as the sidebar Back button everywhere and a cleaner seekbar with the clipped hover tooltip removed.",
         "Unified Release numbering across Nanami Anime and Nanami Movies on Android and Desktop (Release N for stable, Rotator N-01 for testing builds).",
-        "Refined widescreen Detail view (Desktop, Tablet, and Android TV): crisp left-pane hero backdrop with zero stretched blur and full-height Episodes, Cast, and More Like This tabs.",
-        "Full 6-button Android TV remote navigation across browsing and the video player, non-clipping focus highlights, icon-only 4K Android TV launcher cards, and zero PiP buttons on TV.",
-        "Unified QR + Same-Device Browser Sign-In dialog on TV, Tablet, and Desktop with an upgraded sign-in handoff page.",
-        "Desktop player parity: real Windows master volume HUD with zero redundant player volume, full Mobile playback & subtitle settings, Clip Studio MP4 export, fullscreen hint pill, and double-press X exit protection.",
-        "Bluetooth earbuds & headset controls, resilient auto-resuming downloads, dual Sub/Dub release countdowns, and slow-buffer Download Instead prompts."
+        "Widescreen Detail view with crisp left-pane hero backdrop, full 6-button Android TV remote navigation, unified QR + Browser sign-in, and icon-only 4K Android TV cards."
     )
 }
 

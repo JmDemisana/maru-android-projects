@@ -38,14 +38,14 @@ internal fun formatMoviesVersionLabel(rawVersion: String): String {
  * and always re-readable from Account -> About -> What's New.
  */
 internal object MoviesReleaseNotes {
-    const val HEADLINE = "Unified multiplatform Release 20: brand-new KMP Desktop app, TV & Tablet polish, and cleaner widescreen details"
+    const val HEADLINE = "Release 21: Strict Release-only updater, universal Desktop Esc back, and cleaner seekbar"
 
     val HIGHLIGHTS: List<String> = listOf(
+        "Check for Updates now strictly updates to official Releases only, while Install Latest Rotator skips redundant re-downloads when you are already on the latest testing build.",
+        "Desktop polish: universal Esc key acting as the sidebar Back button everywhere and a cleaner video seekbar with the clipped hover tooltip removed.",
         "Unified Release numbering across Nanami Movies and Nanami Anime on Android and Desktop (Release N for stable, Rotator N-01 for testing builds).",
-        "Brand-new Kotlin Multiplatform Windows Desktop app sharing 1:1 Android UI, SIMKL sync, offline downloads, Clip Studio, borderless fullscreen, draggable PiP, and native Windows volume HUD.",
-        "Upgraded widescreen Home & Detail layout for Desktop, Tablet, and Android TV with crisp left-pane hero backdrop, shelf arrows, and full-height Episodes, More Like This, and Cast tabs.",
-        "Full 6-button Android TV remote navigation, non-clipping focus highlights, icon-only 4K Android TV launcher cards, unified QR + Browser SIMKL sign-in, and zero PiP buttons on TV.",
-        "Bluetooth earbuds & headset controls, resilient auto-resuming downloads, slow-buffer Download Instead recommendations, and docked Clip Studio.",
+        "Kotlin Multiplatform Windows Desktop app sharing 1:1 Android UI, SIMKL sync, offline downloads, Clip Studio, borderless fullscreen, draggable PiP, and native Windows volume HUD.",
+        "Widescreen Home & Detail layout with crisp left-pane hero backdrop, full 6-button Android TV remote navigation, icon-only 4K Android TV launcher cards, and unified QR + Browser SIMKL sign-in.",
     )
 }
 
