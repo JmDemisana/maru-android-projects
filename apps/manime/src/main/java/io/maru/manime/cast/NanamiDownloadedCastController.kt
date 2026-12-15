@@ -113,6 +113,7 @@ import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
 import io.maru.manime.torrent.parseByteRange
+import io.maru.manime.tv.nanamiRemoteSlider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1433,6 +1434,14 @@ internal fun DownloadedCastRemoteDialog(
                                         controller.seekTo(sliderMs)
                                     },
                                     valueRange = 0f..dur.toFloat(),
+                                    modifier = Modifier.nanamiRemoteSlider(
+                                        value = sliderMs.toFloat(),
+                                        valueRange = 0f..dur.toFloat(),
+                                        step = 10_000f,
+                                        accentColor = theme.accentColor,
+                                        onStepChange = { sliderMs = it.toLong() },
+                                        onStepCommit = { controller.seekTo(it.toLong()) },
+                                    ),
                                     colors = SliderDefaults.colors(
                                         thumbColor = theme.accentColor,
                                         activeTrackColor = theme.accentColor,
@@ -1518,7 +1527,15 @@ internal fun DownloadedCastRemoteDialog(
                                         value = controller.tvVolume.toFloat(),
                                         onValueChange = { controller.setVolume(it.toDouble()) },
                                         valueRange = 0f..1f,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .nanamiRemoteSlider(
+                                                value = controller.tvVolume.toFloat(),
+                                                valueRange = 0f..1f,
+                                                step = 0.08f,
+                                                accentColor = theme.accentColor,
+                                                onStepChange = { controller.setVolume(it.toDouble()) },
+                                            ),
                                         colors = SliderDefaults.colors(
                                             thumbColor = theme.accentColor,
                                             activeTrackColor = theme.accentColor,

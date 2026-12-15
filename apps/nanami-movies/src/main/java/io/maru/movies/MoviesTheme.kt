@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,6 +53,8 @@ import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import io.maru.manime.extensions.StremioAddonClient
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiPosterFocusFrame
+import io.maru.manime.tv.rememberShowFocusCursor
 import java.util.Locale
 
 // Authentic Netflix Cinema OLED Pitch Black & Tudum Crimson Palette
@@ -506,15 +509,20 @@ internal fun NetflixContinueCard(
     )
     val remainingMin = ((progress.duration - progress.position).coerceAtLeast(0L) / 60_000L)
 
+    var isCardFocused by remember { mutableStateOf(false) }
+    val showPosterFocus = rememberShowFocusCursor(isCardFocused)
+
     Column(
         modifier = modifier
             .width(198.dp)
-            .pressableClick(onClick = onClick),
+            .onFocusChanged { isCardFocused = it.isFocused }
+            .pressableClick(applyFocusHighlight = false, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
+                .nanamiPosterFocusFrame(active = showPosterFocus, accentColor = NetflixRed, cornerRadius = 6.dp)
                 .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
                 .background(NetflixCardBg),
         ) {
@@ -625,8 +633,13 @@ internal fun NetflixPosterCard(
         }
     }
 
+    var isCardFocused by remember { mutableStateOf(false) }
+    val showPosterFocus = rememberShowFocusCursor(isCardFocused)
+
     Column(
-        modifier = modifier.pressableClick(onClick = onClick, onLongClick = onLongClick),
+        modifier = modifier
+            .onFocusChanged { isCardFocused = it.isFocused }
+            .pressableClick(applyFocusHighlight = false, onClick = onClick, onLongClick = onLongClick),
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),
@@ -643,6 +656,7 @@ internal fun NetflixPosterCard(
                         }
                     )
                     .aspectRatio(2f / 3f)
+                    .nanamiPosterFocusFrame(active = showPosterFocus, accentColor = NetflixRed, cornerRadius = 6.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(NetflixCardBg),
             ) {
@@ -711,8 +725,8 @@ internal fun NetflixPosterCard(
         Text(
             text = title.title,
             fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            fontWeight = if (showPosterFocus) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = if (showPosterFocus) NetflixRedBright else Color.White,
             lineHeight = 17.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

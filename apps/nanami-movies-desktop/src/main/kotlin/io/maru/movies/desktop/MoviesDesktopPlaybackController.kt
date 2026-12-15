@@ -10,6 +10,7 @@ import io.maru.manime.desktop.engine.MpvPlaybackState
 import io.maru.manime.desktop.engine.RenderedVideoFrame
 import io.maru.manime.extensions.StremioStreamResult
 import io.maru.manime.extensions.SubtitleTrack
+import io.maru.manime.tv.NanamiTheaterModeState
 import io.maru.movies.*
 import io.maru.movies.desktop.engine.MoviesDesktopStore
 import kotlinx.coroutines.*
@@ -44,6 +45,7 @@ internal data class MovieWatchSessionState(
     val settingsSheetOpen: Boolean = false,
     val settingsSourcesFirst: Boolean = false,
     val drawerOpen: Boolean = true,
+    val theaterEpisodesOpen: Boolean = false,
     val clipStudioOpen: Boolean = false,
     val clipStartMs: Long = 0L,
     val clipEndMs: Long = 15_000L,
@@ -120,7 +122,7 @@ internal class MoviesDesktopPlaybackController(
         val episodes = title.episodes.filter { it.available && (it.season > 0 || episode?.season == 0) }
         val offlineFile = offlineOverride?.takeIf(File::isFile) ?: MoviesDownloadVault.completedFile(context, title, episode)
         val advisory = deriveMovieAdvisory(title)
-        val prevVideoFs = current?.isVideoFullscreen == true
+        val startVideoFs = current?.isVideoFullscreen == true || NanamiTheaterModeState.isTheaterMode.value
         val prevDrawer = current?.drawerOpen ?: (title.kind == MovieKind.SERIES && episodes.isNotEmpty())
         val startMs = if (MoviesPreferences.rememberPosition(context)) library.resumePositionFor(title.ref, episode) else 0L
         val startSec = (startMs / 1000.0).coerceAtLeast(0.0)
@@ -136,11 +138,12 @@ internal class MoviesDesktopPlaybackController(
             advisory = advisory,
             showAdvisory = true,
             isMinimized = false,
-            isVideoFullscreen = prevVideoFs,
+            isVideoFullscreen = startVideoFs,
             fullscreenControlsVisible = true,
             fullscreenControlsTick = System.currentTimeMillis(),
             isPip = false,
-            drawerOpen = prevDrawer
+            drawerOpen = prevDrawer,
+            theaterEpisodesOpen = false
         )
 
         scope.launch {
@@ -469,10 +472,32 @@ internal class MoviesDesktopPlaybackController(
             isVideoFullscreen = nextFs,
             fullscreenControlsVisible = true,
             fullscreenControlsTick = System.currentTimeMillis(),
+            theaterEpisodesOpen = false,
             isPip = false,
             isMinimized = false
         )
     }
+    fun setVideoFullscreen(fullscreen: Boolean) = _session.update { cur ->
+        val current = cur ?: return@update null
+        if (current.isVideoFullscreen == fullscreen) current else current.copy(
+            isVideoFullscreen = fullscreen,
+            fullscreenControlsVisible = true,
+            fullscreenControlsTick = System.currentTimeMillis(),
+            theaterEpisodesOpen = false,
+            isPip = false,
+            isMinimized = false
+        )
+    }
+    fun toggleTheaterEpisodes() = _session.update {
+        it?.copy(
+            theaterEpisodesOpen = !it.theaterEpisodesOpen,
+            settingsSheetOpen = false,
+            clipStudioOpen = false,
+            fullscreenControlsVisible = true,
+            fullscreenControlsTick = System.currentTimeMillis()
+        )
+    }
+    fun closeTheaterEpisodes() = _session.update { it?.copy(theaterEpisodesOpen = false) }
     fun showFullscreenControls() = _session.update {
         it?.copy(fullscreenControlsVisible = true, fullscreenControlsTick = System.currentTimeMillis())
     }
@@ -486,10 +511,10 @@ internal class MoviesDesktopPlaybackController(
         if (it == null) null else it.copy(isPip = !it.isPip, isVideoFullscreen = false, isMinimized = false, settingsSheetOpen = false, clipStudioOpen = false)
     }
     fun toggleSettingsSheet() = _session.update {
-        it?.copy(settingsSheetOpen = !it.settingsSheetOpen, settingsSourcesFirst = false)
+        it?.copy(settingsSheetOpen = !it.settingsSheetOpen, settingsSourcesFirst = false, theaterEpisodesOpen = false)
     }
     fun openSettingsSheet(sourcesFirst: Boolean = false) = _session.update {
-        it?.copy(settingsSheetOpen = true, settingsSourcesFirst = sourcesFirst, clipStudioOpen = false)
+        it?.copy(settingsSheetOpen = true, settingsSourcesFirst = sourcesFirst, clipStudioOpen = false, theaterEpisodesOpen = false)
     }
     fun toggleDrawer() = _session.update { it?.copy(drawerOpen = !it.drawerOpen) }
     fun setVideoFitMode(mode: String) = _session.update { it?.copy(videoFitMode = mode) }

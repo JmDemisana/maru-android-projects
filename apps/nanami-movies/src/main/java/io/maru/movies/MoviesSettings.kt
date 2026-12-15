@@ -34,6 +34,7 @@ import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiRemoteSlider
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -633,6 +634,14 @@ internal fun MoviesSettings(
                                 MoviesPreferences.setCompletion(context, threshold)
                             },
                             valueRange = 10f..100f,
+                            modifier = Modifier.nanamiRemoteSlider(
+                                value = threshold.coerceIn(10, 100).toFloat(),
+                                valueRange = 10f..100f,
+                                step = 5f,
+                                accentColor = NetflixRed,
+                                onStepChange = { if (reportProgress) threshold = it.roundToInt().coerceIn(10, 100) },
+                                onStepCommit = { if (reportProgress) MoviesPreferences.setCompletion(context, it.roundToInt().coerceIn(10, 100)) },
+                            ),
                             colors = SliderDefaults.colors(
                                 thumbColor = NetflixRed,
                                 activeTrackColor = NetflixRed,

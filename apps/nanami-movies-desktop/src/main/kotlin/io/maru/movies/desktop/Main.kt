@@ -34,6 +34,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -60,6 +61,7 @@ import io.maru.manime.desktop.engine.GamepadAction
 import io.maru.manime.desktop.engine.LibMpvPlayer
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.DesktopNavFocusState
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiTheaterConfirmBanner
 import io.maru.manime.tv.NanamiTheaterModeState
 import io.maru.manime.tv.TheaterNavAction
@@ -368,7 +370,7 @@ fun main() {
             DesktopGamepadInput.start { action ->
                 appScope.launch {
                     val ws = playbackController.session.value
-                    val activeVideoStage = ws != null && !ws.isMinimized && !ws.isPip && !ws.clipStudioOpen && !ws.settingsSheetOpen
+                    val activeVideoStage = ws != null && !ws.isMinimized && !ws.isPip && !ws.clipStudioOpen && !ws.settingsSheetOpen && !ws.theaterEpisodesOpen
                     val fsHidden = activeVideoStage && ws!!.isVideoFullscreen && !ws.fullscreenControlsVisible
                     if (activeVideoStage && ws!!.isVideoFullscreen && ws.fullscreenControlsVisible) {
                         playbackController.pingFullscreenControls()
@@ -846,19 +848,23 @@ private fun NanamiMoviesDesktopApp(
                 playbackController.toggleSettingsSheet()
                 return true
             }
+            if (ws.theaterEpisodesOpen) {
+                playbackController.closeTheaterEpisodes()
+                return true
+            }
             if (ws.clipStudioOpen) {
                 playbackController.closeClipStudio()
+                return true
+            }
+            if (NanamiTheaterModeState.isTheaterMode.value) {
+                playbackController.closeSession()
                 return true
             }
             if (ws.isVideoFullscreen) {
                 playbackController.toggleVideoFullscreen()
                 return true
             }
-            if (NanamiTheaterModeState.isTheaterMode.value) {
-                playbackController.closeSession()
-            } else {
-                playbackController.minimize()
-            }
+            playbackController.minimize()
             return true
         }
         if (showWhatsNew) {
@@ -1007,6 +1013,7 @@ private fun NanamiMoviesDesktopApp(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    val theaterTopActiveRequester = remember { FocusRequester() }
     LaunchedEffect(isTheaterMode, watchSession?.isMinimized) {
         if (isTheaterMode && watchSession?.isMinimized == true) {
             playbackController.closeSession()
@@ -1024,7 +1031,10 @@ private fun NanamiMoviesDesktopApp(
         onHideCursorChanged(isVideoFs && !fullscreenControlsShown)
     }
 
-    CompositionLocalProvider(LocalNanamiMiniplayerBottomPadding provides miniPad) {
+    CompositionLocalProvider(
+        LocalNanamiMiniplayerBottomPadding provides miniPad,
+        LocalTheaterTopBarActiveRequester provides if (isTheaterMode) theaterTopActiveRequester else null
+    ) {
         Box(modifier = Modifier.fillMaxSize().background(NetflixBlack)) {
             Row(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
@@ -1105,7 +1115,8 @@ private fun NanamiMoviesDesktopApp(
                                         onHomeClick = { selectTab(MoviesDesktopTab.HOME) },
                                         onPipClick = { playbackController.togglePip() },
                                         onExitClick = onExitApp,
-                                        brandIcon = brandIcon
+                                        brandIcon = brandIcon,
+                                        activeFocusRequester = theaterTopActiveRequester
                                     )
                                 } else if (!isSubScreen) {
                                     MoviesTopBar(
@@ -1291,7 +1302,7 @@ private fun NanamiMoviesDesktopApp(
                                 controller = playbackController,
                                 session = activeSession,
                                 brandIcon = brandIcon,
-                                showDesktopPhoneDock = true,
+                                showDesktopPhoneDock = !isTheaterMode,
                                 persistentDurationLine = persistentBar,
                                 onFullscreenControlsVisibilityChanged = { fullscreenControlsShown = it },
                                 onOpenTitleDetail = ::openDetail,
@@ -1489,7 +1500,7 @@ private fun handleMoviesGlobalKeyEvent(
     }
 
     val watch = controller.session.value
-    val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen && !watch.settingsSheetOpen
+    val activeWatch = watch != null && !watch.isMinimized && !watch.isPip && !watch.clipStudioOpen && !watch.settingsSheetOpen && !watch.theaterEpisodesOpen
 
     if (event.key == Key.Tab) {
         if (!activeWatch && !NanamiTheaterModeState.isTheaterMode.value) {

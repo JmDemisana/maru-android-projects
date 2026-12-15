@@ -20,6 +20,7 @@ import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
+import io.maru.manime.tv.NanamiTheaterModeState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
@@ -52,6 +53,7 @@ data class WatchSessionState(
     val isPip: Boolean = false,
     val settingsSheetOpen: Boolean = false,
     val settingsSourcesFirst: Boolean = false,
+    val theaterEpisodesOpen: Boolean = false,
     val clipStudioOpen: Boolean = false,
     val clipRange: SnippetRange = SnippetRange(0L, SNIPPET_DEFAULT_DURATION_MS),
     val clipBurnSubtitles: Boolean = true,
@@ -132,7 +134,7 @@ class DesktopPlaybackController(
         val offline = OfflineVault.getCompleted(context, playback.media.mediaId, currentEp.episodeNumber)
             ?.takeIf { File(it.vaultFilePath).isFile }
         val advisory = deriveContentAdvisory(playback.media.isAdult, playback.media.genres, playback.media.tags)
-        val prevVideoFs = _session.value?.isVideoFullscreen == true
+        val startVideoFs = _session.value?.isVideoFullscreen == true || NanamiTheaterModeState.isTheaterMode.value
 
         _session.value = WatchSessionState(
             playback = playback,
@@ -145,7 +147,9 @@ class DesktopPlaybackController(
             advisory = advisory,
             showAdvisory = true,
             isMinimized = false,
-            isVideoFullscreen = prevVideoFs,
+            isVideoFullscreen = startVideoFs,
+            fullscreenControlsVisible = true,
+            fullscreenControlsTick = System.currentTimeMillis(),
             isPip = false
         )
 
@@ -614,10 +618,32 @@ class DesktopPlaybackController(
             isVideoFullscreen = nextFs,
             fullscreenControlsVisible = true,
             fullscreenControlsTick = System.currentTimeMillis(),
+            theaterEpisodesOpen = false,
             isPip = false,
             isMinimized = false
         )
     }
+    fun setVideoFullscreen(fullscreen: Boolean) = _session.update { cur ->
+        val current = cur ?: return@update null
+        if (current.isVideoFullscreen == fullscreen) current else current.copy(
+            isVideoFullscreen = fullscreen,
+            fullscreenControlsVisible = true,
+            fullscreenControlsTick = System.currentTimeMillis(),
+            theaterEpisodesOpen = false,
+            isPip = false,
+            isMinimized = false
+        )
+    }
+    fun toggleTheaterEpisodes() = _session.update {
+        it?.copy(
+            theaterEpisodesOpen = !it.theaterEpisodesOpen,
+            settingsSheetOpen = false,
+            clipStudioOpen = false,
+            fullscreenControlsVisible = true,
+            fullscreenControlsTick = System.currentTimeMillis()
+        )
+    }
+    fun closeTheaterEpisodes() = _session.update { it?.copy(theaterEpisodesOpen = false) }
     fun showFullscreenControls() = _session.update {
         it?.copy(fullscreenControlsVisible = true, fullscreenControlsTick = System.currentTimeMillis())
     }
@@ -635,11 +661,12 @@ class DesktopPlaybackController(
     fun toggleSettingsSheet() = _session.update {
         it?.copy(
             settingsSheetOpen = !it.settingsSheetOpen,
-            settingsSourcesFirst = false
+            settingsSourcesFirst = false,
+            theaterEpisodesOpen = false
         )
     }
     fun openSettingsSheet(sourcesFirst: Boolean = false) = _session.update {
-        it?.copy(settingsSheetOpen = true, settingsSourcesFirst = sourcesFirst, clipStudioOpen = false)
+        it?.copy(settingsSheetOpen = true, settingsSourcesFirst = sourcesFirst, clipStudioOpen = false, theaterEpisodesOpen = false)
     }
     fun setVideoFitMode(mode: String) = _session.update { it?.copy(videoFitMode = mode) }
     fun toggleAspectCrop() = _session.update {

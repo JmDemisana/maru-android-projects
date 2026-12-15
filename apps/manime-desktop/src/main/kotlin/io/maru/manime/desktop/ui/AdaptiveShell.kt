@@ -38,7 +38,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -772,6 +774,7 @@ fun NanamiTheaterTopBar(
     onPipClick: () -> Unit,
     onExitClick: () -> Unit,
     brandIcon: ImageBitmap?,
+    activeFocusRequester: FocusRequester? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var exitArmed by remember { mutableStateOf(false) }
@@ -787,7 +790,6 @@ fun NanamiTheaterTopBar(
             .fillMaxWidth()
             .background(CrunchyBgBlack)
             .height(if (isSubScreen) 54.dp else 60.dp)
-            .focusGroup()
             .padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -824,23 +826,15 @@ fun NanamiTheaterTopBar(
             TheaterTopFlatAction(
                 label = "Back",
                 accentColor = CrunchyOrange,
+                modifier = if (activeFocusRequester != null) Modifier.focusRequester(activeFocusRequester) else Modifier,
                 onClick = onBackClick,
                 leadingIcon = {
                     TheaterBackTriangleIcon(tint = Color.White)
                 }
             )
-            TheaterTopFlatAction(
-                label = "Home",
-                accentColor = CrunchyOrange,
-                onClick = onHomeClick,
-                leadingIcon = {
-                    Icon(Icons.Filled.Home, contentDescription = null, tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp))
-                }
-            )
         } else {
             // Flat OLED Horizontal Tab Strip (zero pill capsules, flat active underline)
             Row(
-                modifier = Modifier.focusGroup(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -863,6 +857,7 @@ fun NanamiTheaterTopBar(
                     Box(
                         modifier = Modifier
                             .height(42.dp)
+                            .then(if (selected && activeFocusRequester != null) Modifier.focusRequester(activeFocusRequester) else Modifier)
                             .clip(RoundedCornerShape(4.dp))
                             .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
                             .background(if (hovered) Color.White.copy(alpha = 0.06f) else Color.Transparent)
@@ -956,7 +951,6 @@ fun NanamiTheaterTopBar(
 
         // Right Cluster: Flat Refresh + Account + Desktop Controls
         Row(
-            modifier = Modifier.focusGroup(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1123,13 +1117,14 @@ fun NanamiTheaterTopBar(
 private fun TheaterTopFlatAction(
     label: String,
     accentColor: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     leadingIcon: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .nanamiFocusHighlight(accentColor, cornerRadius = 4.dp, focusedScale = 1.0f)
             .background(if (hovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)

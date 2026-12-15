@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,6 +46,8 @@ import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiGridItemFocus
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -435,6 +438,7 @@ fun UserProfileScreen(
                             Text("No anime in this list.", color = MaruTextMuted, fontSize = 13.sp)
                         }
                     } else {
+                        val userGridMemory = rememberNanamiFocusMemory(selectedCategory, username)
                         LazyVerticalGrid(
                             state = watchlistGridState,
                             columns = GridCells.Adaptive(if (isWidescreen) 172.dp else 140.dp),
@@ -446,9 +450,17 @@ fun UserProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            items(currentCategoryList, key = { it.mediaId }) { mediaItem ->
+                            itemsIndexed(currentCategoryList, key = { _, it -> it.mediaId }) { idx, mediaItem ->
                                 PosterCard(
                                     media = mediaItem,
+                                    modifier = Modifier.nanamiGridItemFocus(
+                                        cardIndex = idx,
+                                        totalCards = currentCategoryList.size,
+                                        itemKey = mediaItem.mediaId,
+                                        keyForIndex = { i -> currentCategoryList[i].mediaId },
+                                        gridState = watchlistGridState,
+                                        memory = userGridMemory,
+                                    ),
                                     onClick = { onAnimeClick(mediaItem) }
                                 )
                             }

@@ -38,7 +38,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -752,6 +754,7 @@ internal fun MoviesTheaterTopBar(
     onPipClick: () -> Unit,
     onExitClick: () -> Unit,
     brandIcon: ImageBitmap?,
+    activeFocusRequester: FocusRequester? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var exitArmed by remember { mutableStateOf(false) }
@@ -767,7 +770,6 @@ internal fun MoviesTheaterTopBar(
             .fillMaxWidth()
             .background(NetflixBlack)
             .height(if (isSubScreen) 54.dp else 60.dp)
-            .focusGroup()
             .padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -803,18 +805,12 @@ internal fun MoviesTheaterTopBar(
             MoviesTheaterTopFlatAction(
                 label = "Back",
                 accentColor = NetflixRed,
+                modifier = if (activeFocusRequester != null) Modifier.focusRequester(activeFocusRequester) else Modifier,
                 onClick = onBackClick,
                 leadingIcon = { MoviesTheaterBackTriangleIcon(tint = Color.White) }
             )
-            MoviesTheaterTopFlatAction(
-                label = "Home",
-                accentColor = NetflixRed,
-                onClick = onHomeClick,
-                leadingIcon = { Icon(Icons.Filled.Home, contentDescription = null, tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp)) }
-            )
         } else {
             Row(
-                modifier = Modifier.focusGroup(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -837,6 +833,7 @@ internal fun MoviesTheaterTopBar(
                     Box(
                         modifier = Modifier
                             .height(42.dp)
+                            .then(if (selected && activeFocusRequester != null) Modifier.focusRequester(activeFocusRequester) else Modifier)
                             .clip(RoundedCornerShape(4.dp))
                             .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
                             .background(if (hovered) Color.White.copy(alpha = 0.06f) else Color.Transparent)
@@ -928,7 +925,6 @@ internal fun MoviesTheaterTopBar(
         Spacer(Modifier.weight(1f))
 
         Row(
-            modifier = Modifier.focusGroup(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1096,13 +1092,14 @@ internal fun MoviesTheaterTopBar(
 private fun MoviesTheaterTopFlatAction(
     label: String,
     accentColor: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     leadingIcon: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .nanamiFocusHighlight(accentColor, cornerRadius = 4.dp, focusedScale = 1.0f)
             .background(if (hovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)

@@ -61,12 +61,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiRememberFocus
+import io.maru.manime.tv.nanamiRemoteSlider
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import java.util.Locale
 
 private enum class DetailsTab(val label: String) {
@@ -359,6 +364,13 @@ internal fun MovieDetails(
                         onValueChange = { score = it.roundToInt().coerceIn(1, 10) },
                         valueRange = 1f..10f,
                         steps = 8,
+                        modifier = Modifier.nanamiRemoteSlider(
+                            value = score.toFloat(),
+                            valueRange = 1f..10f,
+                            step = 1f,
+                            accentColor = NetflixRed,
+                            onStepChange = { score = it.roundToInt().coerceIn(1, 10) },
+                        ),
                         colors = SliderDefaults.colors(
                             thumbColor = NetflixRed,
                             activeTrackColor = NetflixRed,
@@ -794,7 +806,6 @@ internal fun MovieDetails(
                 modifier = Modifier
                     .width(leftPaneWidth)
                     .fillMaxHeight()
-                    .focusGroup()
                     .nanamiDragScroll(leftColScroll, Orientation.Vertical)
                     .verticalScroll(leftColScroll)
                     .padding(bottom = 44.dp + miniBottom),
@@ -918,6 +929,9 @@ internal fun MovieDetails(
             }
 
             val wideTabRequesters = remember { DetailsTab.entries.associateWith { FocusRequester() } }
+            val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+            val relatedMemory = rememberNanamiFocusMemory(title.ref)
+            val castMemory = rememberNanamiFocusMemory(title.ref)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -951,6 +965,22 @@ internal fun MovieDetails(
                                         .width(IntrinsicSize.Max)
                                         .clip(RoundedCornerShape(4.dp))
                                         .focusRequester(wideTabRequesters.getValue(tab))
+                                        .nanamiVerticalNav(
+                                            onUp = {
+                                                topBarActiveRequester?.let {
+                                                    runCatching { it.requestFocus(); true }.getOrDefault(false)
+                                                } == true
+                                            },
+                                            onDown = {
+                                                if (tab == activeTab) {
+                                                    when (tab) {
+                                                        DetailsTab.RELATED -> relatedMemory.requestLast()
+                                                        DetailsTab.CAST -> castMemory.requestLast()
+                                                        else -> false
+                                                    }
+                                                } else false
+                                            },
+                                        )
                                         .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
                                         .clickable(role = Role.Tab) { detailsTab = tab }
                                         .semantics { selected = isSelected },
@@ -992,7 +1022,6 @@ internal fun MovieDetails(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .focusGroup()
                                             .nanamiDragScroll(seasonScroll, Orientation.Horizontal)
                                             .horizontalScroll(seasonScroll),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1092,7 +1121,14 @@ internal fun MovieDetails(
                                                 NetflixPosterCard(
                                                     title = option,
                                                     onClick = { onOpenRelated(option) },
-                                                    modifier = Modifier.weight(1f),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .nanamiRememberFocus("rel_${option.ref.key}", relatedMemory)
+                                                        .then(
+                                                            if (idx == 0) {
+                                                                Modifier.focusProperties { up = wideTabRequesters.getValue(DetailsTab.RELATED) }
+                                                            } else Modifier
+                                                        ),
                                                 )
                                             }
                                             repeat(relatedCols - rowItems.size) { Spacer(Modifier.weight(1f)) }
@@ -1112,7 +1148,9 @@ internal fun MovieDetails(
                                         DetailCredits(
                                             label = "Cast",
                                             names = title.cast,
-                                            modifier = Modifier.focusProperties { up = wideTabRequesters.getValue(DetailsTab.CAST) },
+                                            modifier = Modifier
+                                                .nanamiRememberFocus("mcast_0", castMemory)
+                                                .focusProperties { up = wideTabRequesters.getValue(DetailsTab.CAST) },
                                         )
                                         DetailCredits(if (title.directors.size == 1) "Director" else "Directors", title.directors)
                                         DetailCredits("Writers", title.writers)

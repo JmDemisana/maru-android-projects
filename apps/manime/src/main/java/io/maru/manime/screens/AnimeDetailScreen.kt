@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -85,12 +86,18 @@ import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiGridItemFocus
+import io.maru.manime.tv.nanamiRememberFocus
+import io.maru.manime.tv.nanamiRemoteSlider
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -944,7 +951,6 @@ fun AnimeDetailScreen(
                     modifier = Modifier
                         .width(leftPaneWidth)
                         .fillMaxHeight()
-                        .focusGroup()
                         .nanamiDragScroll(leftColScroll, Orientation.Vertical)
                         .verticalScroll(leftColScroll)
                         .padding(bottom = 44.dp + miniBottom)
@@ -1475,6 +1481,13 @@ fun AnimeDetailScreen(
 
                 // RIGHT COLUMN (Starts right at the top! Full viewport height for Episodes / Cast / Related)
                 val wideTabRequesters = remember(wideTabs.size) { List(wideTabs.size) { FocusRequester() } }
+                val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+                val epMemory = rememberNanamiFocusMemory(currentMedia.mediaId, selectedRange)
+                val castMemory = rememberNanamiFocusMemory(currentMedia.mediaId)
+                val similarMemory = rememberNanamiFocusMemory(currentMedia.mediaId)
+                val jumpToActiveWideTab: () -> Boolean = {
+                    runCatching { wideTabRequesters[safeWideTab].requestFocus(); true }.getOrDefault(false)
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1520,6 +1533,22 @@ fun AnimeDetailScreen(
                                         .heightIn(min = 46.dp)
                                         .clip(RoundedCornerShape(4.dp))
                                         .focusRequester(wideTabRequesters[idx])
+                                        .nanamiVerticalNav(
+                                            onUp = {
+                                                topBarActiveRequester?.let {
+                                                    runCatching { it.requestFocus(); true }.getOrDefault(false)
+                                                } == true
+                                            },
+                                            onDown = {
+                                                if (idx == safeWideTab) {
+                                                    when (wideTabs[safeWideTab]) {
+                                                        "Episodes" -> epMemory.requestLast()
+                                                        "Cast" -> castMemory.requestLast()
+                                                        else -> similarMemory.requestLast()
+                                                    }
+                                                } else false
+                                            }
+                                        )
                                         .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
                                         .clickable(
                                             enabled = isTabEnabled,
@@ -1663,6 +1692,7 @@ fun AnimeDetailScreen(
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .clip(RoundedCornerShape(6.dp))
+                                                            .nanamiRememberFocus("wide_ep_$episodeNum", epMemory)
                                                             .then(
                                                                 if (epIndex == 0 && episodeChunks.size <= 1) {
                                                                     Modifier.focusProperties { up = wideTabRequesters[safeWideTab] }
@@ -1947,6 +1977,7 @@ fun AnimeDetailScreen(
                                                     GlassCard(
                                                         modifier = Modifier
                                                             .weight(1f)
+                                                            .nanamiRememberFocus("wide_cast_${cast.characterId}", castMemory)
                                                             .then(
                                                                 if (pairIdx == 0) {
                                                                     Modifier.focusProperties { up = wideTabRequesters[safeWideTab] }
@@ -2088,8 +2119,20 @@ fun AnimeDetailScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(18.dp)
                                     ) {
-                                        items(similarAnime, key = { "wide_sim_${it.mediaId}" }) { sim ->
-                                            PosterCard(media = sim, onClick = { onAnimeClick(sim) })
+                                        itemsIndexed(similarAnime, key = { _, it -> "wide_sim_${it.mediaId}" }) { idx, sim ->
+                                            PosterCard(
+                                                media = sim,
+                                                modifier = Modifier.nanamiGridItemFocus(
+                                                    cardIndex = idx,
+                                                    totalCards = similarAnime.size,
+                                                    itemKey = "wide_sim_${sim.mediaId}",
+                                                    keyForIndex = { i -> "wide_sim_${similarAnime[i].mediaId}" },
+                                                    gridState = rightSimilarGridState,
+                                                    memory = similarMemory,
+                                                    onEscapeUp = jumpToActiveWideTab,
+                                                ),
+                                                onClick = { onAnimeClick(sim) }
+                                            )
                                         }
                                     }
                                 }
@@ -3696,6 +3739,13 @@ fun AnimeDetailScreen(
                                                 selectedScore = (Math.round(raw / step) * step)
                                             },
                                             valueRange = 0f..10f,
+                                            modifier = Modifier.nanamiRemoteSlider(
+                                                value = selectedScore.toFloat().coerceIn(0f, 10f),
+                                                valueRange = 0f..10f,
+                                                step = step.toFloat(),
+                                                accentColor = CrunchyOrange,
+                                                onStepChange = { raw -> selectedScore = (Math.round(raw / step) * step) }
+                                            ),
                                             colors = SliderDefaults.colors(
                                                 thumbColor = CrunchyOrange,
                                                 activeTrackColor = CrunchyOrange,
@@ -3714,6 +3764,13 @@ fun AnimeDetailScreen(
                                             value = selectedScore.toFloat().coerceIn(0f, 100f),
                                             onValueChange = { selectedScore = it.toInt().toDouble() },
                                             valueRange = 0f..100f,
+                                            modifier = Modifier.nanamiRemoteSlider(
+                                                value = selectedScore.toFloat().coerceIn(0f, 100f),
+                                                valueRange = 0f..100f,
+                                                step = 5f,
+                                                accentColor = CrunchyOrange,
+                                                onStepChange = { selectedScore = it.toInt().toDouble() }
+                                            ),
                                             colors = SliderDefaults.colors(
                                                 thumbColor = CrunchyOrange,
                                                 activeTrackColor = CrunchyOrange,

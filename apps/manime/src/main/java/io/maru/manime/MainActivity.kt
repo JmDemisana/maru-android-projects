@@ -45,6 +45,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -76,6 +78,7 @@ import io.maru.manime.player.PlayerScreen
 import io.maru.manime.screens.*
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.TorrentStreamService
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.NanamiTheaterConfirmBanner
 import io.maru.manime.tv.NanamiTheaterModeState
@@ -800,6 +803,7 @@ fun AppNavigation(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    val theaterTopActiveRequester = remember { FocusRequester() }
     LaunchedEffect(isTheaterMode, isPlayerMinimized) {
         if (isTheaterMode && isPlayerMinimized) {
             activePlayback = null
@@ -812,7 +816,10 @@ fun AppNavigation(
             (selectedScreen == NavigationScreen.SEARCH || selectedScreen == NavigationScreen.SOCIAL)
     }
 
-    CompositionLocalProvider(LocalAniListComposerHost provides composerHost) {
+    CompositionLocalProvider(
+        LocalAniListComposerHost provides composerHost,
+        LocalTheaterTopBarActiveRequester provides if (isTheaterMode && showNavigationBars) theaterTopActiveRequester else null
+    ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = CrunchyBgBlack
@@ -896,7 +903,6 @@ fun AppNavigation(
                                 .background(CrunchyBgBlack)
                                 .statusBarsPadding()
                                 .height(60.dp)
-                                .focusGroup()
                                 .padding(horizontal = 20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -919,8 +925,7 @@ fun AppNavigation(
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .horizontalScroll(rememberScrollState())
-                                    .focusGroup(),
+                                    .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -934,6 +939,7 @@ fun AppNavigation(
                                     Box(
                                         modifier = Modifier
                                             .height(42.dp)
+                                            .then(if (isSelected) Modifier.focusRequester(theaterTopActiveRequester) else Modifier)
                                             .clip(RoundedCornerShape(4.dp))
                                             .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
                                             .clickable { selectedScreen = screen }

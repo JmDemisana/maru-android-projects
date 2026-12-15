@@ -21,11 +21,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -47,6 +50,8 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiPosterFocusFrame
+import io.maru.manime.tv.rememberShowFocusCursor
 
 // Authentic Crunchyroll OLED Pitch Black & Vibrant Orange Palette
 val CrunchyOrange = Color(0xFFF47521)
@@ -88,6 +93,7 @@ fun Modifier.pressableClick(
     enabled: Boolean = true,
     pressedScale: Float = 0.965f,
     role: Role? = Role.Button,
+    applyFocusHighlight: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -103,10 +109,15 @@ fun Modifier.pressableClick(
         label = "press_scale"
     )
     this
-        .nanamiFocusHighlight(
-            accentColor = CrunchyOrange,
-            cornerRadius = 6.dp,
-            focusedScale = 1.03f
+        .then(
+            if (applyFocusHighlight) {
+                Modifier.nanamiFocusHighlight(
+                    accentColor = CrunchyOrange,
+                    cornerRadius = 6.dp
+                )
+            } else {
+                Modifier
+            }
         )
         .graphicsLayer {
             scaleX = scale
@@ -347,15 +358,20 @@ fun WatchingCard(
         label = "watch_progress"
     )
 
+    var isCardFocused by remember { mutableStateOf(false) }
+    val showPosterFocus = rememberShowFocusCursor(isCardFocused)
+
     Column(
         modifier = modifier
             .width(152.dp)
-            .pressableClick(onClick = onClick)
+            .onFocusChanged { isCardFocused = it.isFocused }
+            .pressableClick(applyFocusHighlight = false, onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
+                .nanamiPosterFocusFrame(active = showPosterFocus, accentColor = CrunchyOrange, cornerRadius = 4.dp)
                 .clip(RoundedCornerShape(4.dp))
                 .background(CrunchyCardBg)
         ) {
@@ -412,8 +428,8 @@ fun WatchingCard(
         Text(
             text = media.title,
             fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            fontWeight = if (showPosterFocus) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = if (showPosterFocus) CrunchyOrange else Color.White,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp
@@ -474,15 +490,20 @@ fun PosterCard(
         }
     }
 
+    var isCardFocused by remember { mutableStateOf(false) }
+    val showPosterFocus = rememberShowFocusCursor(isCardFocused)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .pressableClick(onClick = onClick, onLongClick = onLongClick)
+            .onFocusChanged { isCardFocused = it.isFocused }
+            .pressableClick(applyFocusHighlight = false, onClick = onClick, onLongClick = onLongClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
+                .nanamiPosterFocusFrame(active = showPosterFocus, accentColor = CrunchyOrange, cornerRadius = 4.dp)
                 .clip(RoundedCornerShape(4.dp))
                 .background(CrunchyCardBg)
         ) {
@@ -519,8 +540,8 @@ fun PosterCard(
         Text(
             text = media.title,
             fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            fontWeight = if (showPosterFocus) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = if (showPosterFocus) CrunchyOrange else Color.White,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp

@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -70,6 +71,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -77,14 +80,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.NanamiFocusMemory
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiGridItemFocus
 import io.maru.manime.tv.nanamiPagerDragScroll
+import io.maru.manime.tv.nanamiRememberFocus
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
 import io.maru.manime.tv.rememberIsTheaterMode
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -422,10 +431,13 @@ internal fun MoviesHomeScreen(
         ) {
             // 0. Sleek Netflix Category Pills
             item(key = "netflix_filter_bar") {
+                val topBarActive = LocalTheaterTopBarActiveRequester.current
+                val upToTopBar = Modifier.nanamiVerticalNav(
+                    onUp = { topBarActive?.let { runCatching { it.requestFocus(); true }.getOrDefault(false) } == true },
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusGroup()
                         .nanamiDragScroll(filterScroll, Orientation.Horizontal)
                         .horizontalScroll(filterScroll)
                         .padding(horizontal = horizontalPad, vertical = 6.dp),
@@ -436,6 +448,7 @@ internal fun MoviesHomeScreen(
                         NetflixChip(
                             label = item.label,
                             selected = filter == item,
+                            modifier = upToTopBar,
                             onClick = { filter = item },
                         )
                     }
@@ -444,6 +457,7 @@ internal fun MoviesHomeScreen(
                             label = "Surprise Me",
                             selected = false,
                             leadingIcon = Icons.Default.Shuffle,
+                            modifier = upToTopBar,
                             onClick = { pool.randomOrNull()?.let(open) },
                         )
                     }
@@ -632,7 +646,6 @@ internal fun MoviesHomeScreen(
                                 state = contRowState,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .focusGroup()
                                     .nanamiDragScroll(contRowState, Orientation.Horizontal),
                                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -714,7 +727,6 @@ internal fun MoviesHomeScreen(
                                 state = topRowState,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .focusGroup()
                                     .nanamiDragScroll(topRowState, Orientation.Horizontal),
                                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1057,7 +1069,13 @@ internal fun MoviesMyListScreen(
     var selectedCategory by rememberSaveable {
         mutableStateOf(if (isTv) MoviesLibraryCategory.WATCHING else MoviesLibraryCategory.DOWNLOADS)
     }
-    val tabListState = rememberLazyListState()
+    val tabScrollState = rememberScrollState()
+    val isTheaterMode = rememberIsTheaterMode()
+    val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+    val tabRequesters = remember(visibleCategories) {
+        visibleCategories.associateWith { FocusRequester() }
+    }
+    val dlGridMemory = rememberNanamiFocusMemory("movies_dl")
     val pagerState = rememberPagerState(
         initialPage = visibleCategories.indexOf(selectedCategory).coerceAtLeast(0),
         pageCount = { visibleCategories.size.coerceAtLeast(1) },
@@ -1088,12 +1106,6 @@ internal fun MoviesMyListScreen(
         }
     }
     val visualSelectedCategory = visibleCategories.getOrNull(pagerState.targetPage) ?: selectedCategory
-    LaunchedEffect(pagerState.targetPage, visibleCategories.size) {
-        val idx = pagerState.targetPage
-        if (idx in visibleCategories.indices) {
-            tabListState.animateScrollToItem((idx - 1).coerceAtLeast(0))
-        }
-    }
 
     val watched = remember(history) { history.filter(WatchProgress::completed).distinctBy(WatchProgress::title) }
     val watchedRefs = remember(watched, tracking) {
@@ -1144,17 +1156,17 @@ internal fun MoviesMyListScreen(
             .fillMaxSize()
             .background(NetflixBlack),
     ) {
-        // Single-line scrolling category strip with Downloads FIRST (auto-scrolls with HorizontalPager swipes!)
-        LazyRow(
-            state = tabListState,
+        // Single-line scrolling category strip with Downloads FIRST (non-lazy so tab requesters stay 100% attached!)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(NetflixBlack)
-                .selectableGroup(),
-            contentPadding = PaddingValues(horizontal = 12.dp),
+                .nanamiDragScroll(tabScrollState, Orientation.Horizontal)
+                .horizontalScroll(tabScrollState)
+                .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            itemsIndexed(visibleCategories, key = { _, cat -> cat.name }) { index, cat ->
+            visibleCategories.forEachIndexed { index, cat ->
                 val isSelected = visualSelectedCategory == cat
                 val count = countFor(cat)
                 val textColor by animateColorAsState(
@@ -1174,8 +1186,24 @@ internal fun MoviesMyListScreen(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .width(IntrinsicSize.Max)
+                        .focusRequester(tabRequesters.getValue(cat))
+                        .nanamiVerticalNav(
+                            onUp = {
+                                topBarActiveRequester?.let {
+                                    runCatching { it.requestFocus(); true }.getOrDefault(false)
+                                } == true
+                            },
+                            onDown = {
+                                if (cat == visualSelectedCategory && cat == MoviesLibraryCategory.DOWNLOADS) {
+                                    dlGridMemory.requestLast()
+                                } else {
+                                    false
+                                }
+                            },
+                        )
                         .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp)
-                        .selectable(selected = isSelected, role = Role.Tab) {
+                        .semantics { selected = isSelected }
+                        .clickable(role = Role.Tab) {
                             selectedCategory = cat
                             selectedOfflineSeriesImdb = null
                             scope.launch { pagerState.animateScrollToPage(index) }
@@ -1256,13 +1284,16 @@ internal fun MoviesMyListScreen(
 
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = if (isTheaterMode) 0 else 1,
             key = { page -> visibleCategories.getOrNull(page)?.name ?: page },
             modifier = Modifier
                 .fillMaxSize()
                 .nanamiPagerDragScroll(pagerState),
         ) { page ->
             val activeCat = visibleCategories.getOrNull(page) ?: return@HorizontalPager
+            val jumpToActiveCatTab: () -> Boolean = {
+                tabRequesters[activeCat]?.let { runCatching { it.requestFocus(); true }.getOrDefault(false) } == true
+            }
             if (activeCat == MoviesLibraryCategory.DOWNLOADS && !isTv) {
                 MoviesDownloadsVaultTab(
                     downloads = visibleDownloads,
@@ -1272,6 +1303,8 @@ internal fun MoviesMyListScreen(
                     onPlayOffline = playOffline,
                     onCastOffline = onCastOffline,
                     activeCastKey = activeCastKey,
+                    focusMemory = dlGridMemory,
+                    onEscapeUp = jumpToActiveCatTab,
                 )
             } else {
                 val pageRefs = refsFor(activeCat)
@@ -1295,6 +1328,16 @@ internal fun MoviesMyListScreen(
                 if (pageResolved == null && pageRefs.isNotEmpty()) {
                     Loading()
                 } else {
+                    val listGridMemory = rememberNanamiFocusMemory(activeCat, sortOption, kindFilter)
+                    val sortBarMemory = rememberNanamiFocusMemory(activeCat)
+                    val sortPrimaryRequester = remember(activeCat) { FocusRequester() }
+                    val jumpToSortBar: () -> Boolean = {
+                        sortBarMemory.requestLast() || runCatching { sortPrimaryRequester.requestFocus(); true }.getOrDefault(false)
+                    }
+                    val sortBarVerticalNav = Modifier.nanamiVerticalNav(
+                        onUp = jumpToActiveCatTab,
+                        onDown = { listGridMemory.requestLast() },
+                    )
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier
@@ -1311,7 +1354,11 @@ internal fun MoviesMyListScreen(
                                     shape = CircleShape,
                                     color = Color(0xFF191920),
                                     border = BorderStroke(1.dp, Color(0xFF32323E)),
-                                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 18.dp),
+                                    modifier = Modifier
+                                        .focusRequester(sortPrimaryRequester)
+                                        .nanamiRememberFocus("msort_btn", sortBarMemory)
+                                        .then(sortBarVerticalNav)
+                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 18.dp),
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1353,15 +1400,28 @@ internal fun MoviesMyListScreen(
                                 }
                             }
 
-                            NetflixChip("All", kindFilter == null) { kindFilter = null }
-                            NetflixChip("Movies", kindFilter == MovieKind.MOVIE) { kindFilter = MovieKind.MOVIE }
-                            NetflixChip("TV Shows", kindFilter == MovieKind.SERIES) { kindFilter = MovieKind.SERIES }
+                            NetflixChip(
+                                label = "All",
+                                selected = kindFilter == null,
+                                modifier = Modifier.nanamiRememberFocus("msort_all", sortBarMemory).then(sortBarVerticalNav),
+                            ) { kindFilter = null }
+                            NetflixChip(
+                                label = "Movies",
+                                selected = kindFilter == MovieKind.MOVIE,
+                                modifier = Modifier.nanamiRememberFocus("msort_mov", sortBarMemory).then(sortBarVerticalNav),
+                            ) { kindFilter = MovieKind.MOVIE }
+                            NetflixChip(
+                                label = "TV Shows",
+                                selected = kindFilter == MovieKind.SERIES,
+                                modifier = Modifier.nanamiRememberFocus("msort_tv", sortBarMemory).then(sortBarVerticalNav),
+                            ) { kindFilter = MovieKind.SERIES }
 
                             if (sortedList.isNotEmpty()) {
                                 NetflixChip(
                                     label = "Random",
                                     selected = false,
                                     leadingIcon = Icons.Default.Shuffle,
+                                    modifier = Modifier.nanamiRememberFocus("msort_rand", sortBarMemory).then(sortBarVerticalNav),
                                     onClick = { sortedList.randomOrNull()?.let(open) },
                                 )
                             }
@@ -1392,6 +1452,8 @@ internal fun MoviesMyListScreen(
                                 ratings = ratings,
                                 watchedRefs = if (activeCat == MoviesLibraryCategory.COMPLETED) emptySet() else watchedRefs,
                                 open = open,
+                                focusMemory = listGridMemory,
+                                onEscapeUp = jumpToSortBar,
                             )
                         }
                     }
@@ -1439,6 +1501,8 @@ private fun MoviesDownloadsVaultTab(
     onPlayOffline: (MovieTitle, MovieEpisode?, File) -> Unit,
     onCastOffline: (MovieDownload) -> Unit = {},
     activeCastKey: String? = null,
+    focusMemory: NanamiFocusMemory? = null,
+    onEscapeUp: (() -> Boolean)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1636,7 +1700,9 @@ private fun MoviesDownloadsVaultTab(
                         TextButton(
                             onClick = { scope.launch { runCatching { vault.resumeAll(context) } } },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 8.dp),
+                            modifier = Modifier
+                                .nanamiVerticalNav(onUp = onEscapeUp)
+                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 8.dp),
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(3.dp))
@@ -1679,7 +1745,7 @@ private fun MoviesDownloadsVaultTab(
                 }
             }
 
-            items(grouped, key = { "dl_grp_${it.first().title.imdbId}" }) { group ->
+            itemsIndexed(grouped, key = { _, it -> "dl_grp_${it.first().title.imdbId}" }) { idx, group ->
                 val first = group.first()
                 val readyCount = group.size
                 val watchedCount = group.count(::isDownloadWatched)
@@ -1696,6 +1762,15 @@ private fun MoviesDownloadsVaultTab(
                         title = first.title,
                         watched = allWatched,
                         subtitleOverride = subLabel,
+                        modifier = Modifier.nanamiGridItemFocus(
+                            cardIndex = idx,
+                            totalCards = grouped.size,
+                            itemKey = "dl_grp_${first.title.imdbId}",
+                            keyForIndex = { i -> "dl_grp_${grouped[i].first().title.imdbId}" },
+                            gridState = dlGridState,
+                            memory = focusMemory,
+                            onEscapeUp = if (queueItems.isEmpty()) onEscapeUp else null,
+                        ),
                         onClick = { onOpenTitle(vault.cachedTitle(first.title.imdbId) ?: first.title) },
                         onLongClick = { bulkDeleteGroup = group },
                     )
@@ -1740,8 +1815,7 @@ private fun VaultDownloadCard(
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .focusGroup(),
+                    .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2004,15 +2078,27 @@ internal fun MoviesSearchScreen(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+    val searchBarRequester = remember { FocusRequester() }
     val browseFirstChipRequester = remember { FocusRequester() }
     val searchFirstChipRequester = remember { FocusRequester() }
+    val browseCatMemory = rememberNanamiFocusMemory()
+    val searchFilterMemory = rememberNanamiFocusMemory()
+    val browseGridMemory = rememberNanamiFocusMemory(selectedCategory)
+    val searchGridMemory = rememberNanamiFocusMemory(term, searchKindFilter)
+    val browseCatScroll = rememberScrollState()
+    val jumpToSearchBar: () -> Boolean = {
+        runCatching { searchBarRequester.requestFocus(); true }.getOrDefault(false)
+    }
+    val jumpToBrowseCats: () -> Boolean = {
+        browseCatMemory.requestLast() || runCatching { browseFirstChipRequester.requestFocus(); true }.getOrDefault(false)
+    }
+    val jumpToSearchFilters: () -> Boolean = {
+        searchFilterMemory.requestLast() || runCatching { searchFirstChipRequester.requestFocus(); true }.getOrDefault(false)
+    }
     fun moveFocusBelowSearch() {
         keyboard?.hide()
-        val primary = if (term.length < 2) browseFirstChipRequester else searchFirstChipRequester
-        val jumped = runCatching {
-            primary.requestFocus()
-            true
-        }.getOrDefault(false)
+        val jumped = if (term.length < 2) jumpToBrowseCats() else jumpToSearchFilters()
         if (!jumped) {
             focusManager.moveFocus(FocusDirection.Down)
         }
@@ -2072,6 +2158,7 @@ internal fun MoviesSearchScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp, bottom = 10.dp)
+                    .focusRequester(searchBarRequester)
                     .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.0f)
                     .onPreviewKeyEvent { keyEvent ->
                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -2082,7 +2169,10 @@ internal fun MoviesSearchScreen(
                             }
                             Key.DirectionUp -> {
                                 keyboard?.hide()
-                                focusManager.moveFocus(FocusDirection.Up)
+                                val jumpedTop = topBarActiveRequester?.let {
+                                    runCatching { it.requestFocus(); true }.getOrDefault(false)
+                                } == true
+                                if (!jumpedTop) focusManager.moveFocus(FocusDirection.Up)
                                 true
                             }
                             Key.Enter, Key.NumPadEnter -> {
@@ -2096,6 +2186,34 @@ internal fun MoviesSearchScreen(
                         }
                     },
             )
+
+            if (term.length < 2) {
+                val browseCatNav = Modifier.nanamiVerticalNav(
+                    onUp = jumpToSearchBar,
+                    onDown = { browseGridMemory.requestLast() },
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nanamiDragScroll(browseCatScroll, Orientation.Horizontal)
+                        .horizontalScroll(browseCatScroll)
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    browseCategories.forEachIndexed { idx, cat ->
+                        NetflixChip(
+                            label = cat,
+                            selected = cat == selectedCategory,
+                            modifier = Modifier
+                                .then(if (idx == 0) Modifier.focusRequester(browseFirstChipRequester) else Modifier)
+                                .nanamiRememberFocus("mcat_$cat", browseCatMemory)
+                                .then(browseCatNav),
+                            onClick = { selectedCategory = cat },
+                        )
+                    }
+                }
+            }
 
             AnimatedContent(
                 targetState = term.length < 2,
@@ -2114,22 +2232,6 @@ internal fun MoviesSearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        // Single Clean Category Strip (No stacked duplicate filter rows!)
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "search_categories_bar") {
-                            LazyRow(
-                                modifier = Modifier.focusGroup(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                itemsIndexed(browseCategories, key = { _, cat -> cat }) { idx, cat ->
-                                    NetflixChip(
-                                        label = cat,
-                                        selected = cat == selectedCategory,
-                                        modifier = if (idx == 0) Modifier.focusRequester(browseFirstChipRequester) else Modifier,
-                                        onClick = { selectedCategory = cat },
-                                    )
-                                }
-                            }
-                        }
 
                         item(span = { GridItemSpan(maxLineSpan) }, key = "search_browse_title") {
                             val heading = when {
@@ -2165,12 +2267,21 @@ internal fun MoviesSearchScreen(
                             visibleBrowse.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }, key = "browse_none") {
                                 EmptyState("No titles matched in this category.")
                             }
-                            else -> items(visibleBrowse, key = { "br_${it.ref.key}" }) { item ->
+                            else -> itemsIndexed(visibleBrowse, key = { _, it -> "br_${it.ref.key}" }) { idx, item ->
                                 Box(modifier = Modifier.animateItem()) {
                                     NetflixPosterCard(
                                         title = item,
                                         userRating = ratings[item.ref] ?: 0,
                                         watched = item.ref in watchedRefs,
+                                        modifier = Modifier.nanamiGridItemFocus(
+                                            cardIndex = idx,
+                                            totalCards = visibleBrowse.size,
+                                            itemKey = "br_${item.ref.key}",
+                                            keyForIndex = { i -> "br_${visibleBrowse[i].ref.key}" },
+                                            gridState = browseGridState,
+                                            memory = browseGridMemory,
+                                            onEscapeUp = jumpToBrowseCats,
+                                        ),
                                         onClick = {
                                             dismissKeyboard()
                                             open(item)
@@ -2181,11 +2292,14 @@ internal fun MoviesSearchScreen(
                         }
                     }
                 } else {
+                    val searchFilterNav = Modifier.nanamiVerticalNav(
+                        onUp = jumpToSearchBar,
+                        onDown = { searchGridMemory.requestLast() },
+                    )
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusGroup()
                                 .padding(bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2193,10 +2307,25 @@ internal fun MoviesSearchScreen(
                             NetflixChip(
                                 label = "All",
                                 selected = searchKindFilter == null,
-                                modifier = Modifier.focusRequester(searchFirstChipRequester),
+                                modifier = Modifier
+                                    .focusRequester(searchFirstChipRequester)
+                                    .nanamiRememberFocus("msf_all", searchFilterMemory)
+                                    .then(searchFilterNav),
                             ) { searchKindFilter = null }
-                            NetflixChip("Movies", searchKindFilter == MovieKind.MOVIE) { searchKindFilter = MovieKind.MOVIE }
-                            NetflixChip("TV Shows", searchKindFilter == MovieKind.SERIES) { searchKindFilter = MovieKind.SERIES }
+                            NetflixChip(
+                                label = "Movies",
+                                selected = searchKindFilter == MovieKind.MOVIE,
+                                modifier = Modifier
+                                    .nanamiRememberFocus("msf_mov", searchFilterMemory)
+                                    .then(searchFilterNav),
+                            ) { searchKindFilter = MovieKind.MOVIE }
+                            NetflixChip(
+                                label = "TV Shows",
+                                selected = searchKindFilter == MovieKind.SERIES,
+                                modifier = Modifier
+                                    .nanamiRememberFocus("msf_tv", searchFilterMemory)
+                                    .then(searchFilterNav),
+                            ) { searchKindFilter = MovieKind.SERIES }
                         }
 
                         val visibleSearch = searchResults.visible(hideMature)
@@ -2214,6 +2343,8 @@ internal fun MoviesSearchScreen(
                                     open(it)
                                 },
                                 contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+                                focusMemory = searchGridMemory,
+                                onEscapeUp = jumpToSearchFilters,
                             )
                         }
                     }
@@ -2410,7 +2541,6 @@ internal fun TitleShelf(
                 state = rowState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusGroup()
                     .nanamiDragScroll(rowState, Orientation.Horizontal),
                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2439,6 +2569,8 @@ private fun PosterGrid(
     open: (MovieTitle) -> Unit,
     contentPadding: PaddingValues = PaddingValues(horizontal = PagePadding, vertical = 12.dp),
     footer: (@Composable () -> Unit)? = null,
+    focusMemory: NanamiFocusMemory? = null,
+    onEscapeUp: (() -> Boolean)? = null,
 ) {
     val formFactor = rememberDeviceFormFactor()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -2450,6 +2582,7 @@ private fun PosterGrid(
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
     val layoutDirection = LocalLayoutDirection.current
     val gridState = rememberLazyGridState()
+    val effectiveMemory = focusMemory ?: rememberNanamiFocusMemory(titles.firstOrNull()?.ref?.key)
     val effectivePadding = PaddingValues(
         start = contentPadding.calculateStartPadding(layoutDirection),
         top = contentPadding.calculateTopPadding(),
@@ -2466,12 +2599,21 @@ private fun PosterGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        items(titles, key = { it.ref.key }) { title ->
+        itemsIndexed(titles, key = { _, it -> it.ref.key }) { idx, title ->
             Box(modifier = Modifier.animateItem()) {
                 NetflixPosterCard(
                     title = title,
                     userRating = ratings[title.ref] ?: 0,
                     watched = title.ref in watchedRefs,
+                    modifier = Modifier.nanamiGridItemFocus(
+                        cardIndex = idx,
+                        totalCards = titles.size,
+                        itemKey = title.ref.key,
+                        keyForIndex = { i -> titles[i].ref.key },
+                        gridState = gridState,
+                        memory = effectiveMemory,
+                        onEscapeUp = onEscapeUp,
+                    ),
                     onClick = { open(title) },
                 )
             }

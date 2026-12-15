@@ -21,6 +21,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -30,19 +31,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -394,49 +405,253 @@ internal fun enforceStreamCacheBudget(rootDir: File, maxBytes: Long) {
     }
 }
 
-internal fun Modifier.nanamiFocusHighlight(
-    accentColor: Color,
-    cornerRadius: Dp = 8.dp,
-    focusedScale: Float = 1.022f,
-    strokeWidth: Dp = 1.8.dp,
+internal val LocalTheaterTopBarActiveRequester = staticCompositionLocalOf<FocusRequester?> { null }
+
+@Stable
+internal class NanamiFocusMemory {
+    private val requesters = mutableMapOf<Any, FocusRequester>()
+    private var lastRequester: FocusRequester? = null
+    private var lastKey: Any? = null
+
+    fun requesterFor(key: Any): FocusRequester = requesters.getOrPut(key) { FocusRequester() }
+
+    fun rememberFocused(key: Any, requester: FocusRequester) {
+        lastKey = key
+        lastRequester = requester
+        requesters[key] = requester
+    }
+
+    fun requestKey(key: Any): Boolean {
+        val req = requesters[key] ?: return false
+        return runCatching {
+            req.requestFocus()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun requestLast(): Boolean {
+        val req = lastRequester ?: lastKey?.let { requesters[it] } ?: return false
+        return runCatching {
+            req.requestFocus()
+            true
+        }.getOrElse {
+            lastRequester = null
+            false
+        }
+    }
+
+    fun clear() {
+        lastRequester = null
+        lastKey = null
+        requesters.clear()
+    }
+}
+
+@Composable
+internal fun rememberNanamiFocusMemory(vararg keys: Any?): NanamiFocusMemory =
+    remember(*keys) { NanamiFocusMemory() }
+
+internal fun Modifier.nanamiRememberFocus(
+    key: Any,
+    memory: NanamiFocusMemory?,
+): Modifier = if (memory == null) this else composed {
+    val requester = remember(memory, key) { memory.requesterFor(key) }
+    this
+        .focusRequester(requester)
+        .onFocusChanged { if (it.isFocused) memory.rememberFocused(key, requester) }
+}
+
+internal fun Modifier.nanamiVerticalNav(
+    onUp: (() -> Boolean)? = null,
+    onDown: (() -> Boolean)? = null,
+): Modifier = this.onPreviewKeyEvent { ev ->
+    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+    when (ev.key) {
+        Key.DirectionUp -> onUp?.invoke() == true
+        Key.DirectionDown -> onDown?.invoke() == true
+        else -> false
+    }
+}
+
+internal fun Modifier.nanamiGridItemFocus(
+    cardIndex: Int,
+    totalCards: Int,
+    itemKey: Any,
+    keyForIndex: (Int) -> Any,
+    gridState: LazyGridState,
+    memory: NanamiFocusMemory?,
+    onEscapeUp: (() -> Boolean)? = null,
 ): Modifier = composed {
-    var focused by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val curCardIndex by rememberUpdatedState(cardIndex)
+    val curTotalCards by rememberUpdatedState(totalCards)
+    val curKeyForIndex by rememberUpdatedState(keyForIndex)
+    val curOnEscapeUp by rememberUpdatedState(onEscapeUp)
+    val requester = remember(memory, itemKey) { memory?.requesterFor(itemKey) ?: FocusRequester() }
+
+    this
+        .focusRequester(requester)
+        .onFocusChanged { if (it.isFocused) memory?.rememberFocused(itemKey, requester) }
+        .onPreviewKeyEvent { ev ->
+            if (ev.type != KeyEventType.KeyDown || memory == null) return@onPreviewKeyEvent false
+            if (ev.key != Key.DirectionDown && ev.key != Key.DirectionUp) return@onPreviewKeyEvent false
+
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val myInfo = visible.firstOrNull { it.key == itemKey } ?: return@onPreviewKeyEvent false
+            if (myInfo.row < 0 || myInfo.column < 0) return@onPreviewKeyEvent false
+
+            val cols = visible
+                .asSequence()
+                .filter { it.column >= 0 }
+                .groupBy { it.row }
+                .values
+                .maxOfOrNull { rowItems -> rowItems.maxOf { it.column } + 1 }
+                ?.coerceAtLeast(1)
+                ?: 1
+
+            val headerOffset = (myInfo.index - curCardIndex).coerceAtLeast(0)
+
+            when (ev.key) {
+                Key.DirectionUp -> {
+                    if (curCardIndex < cols) {
+                        return@onPreviewKeyEvent curOnEscapeUp?.invoke() == true
+                    }
+                    val targetCardIdx = (curCardIndex - cols).coerceAtLeast(0)
+                    val targetKey = curKeyForIndex(targetCardIdx)
+                    if (memory.requestKey(targetKey)) return@onPreviewKeyEvent true
+                    val targetLazyIdx = (headerOffset + targetCardIdx).coerceAtLeast(0)
+                    val rowHeight = myInfo.size.height.coerceAtLeast(180)
+                    scope.launch {
+                        runCatching {
+                            val scrolled = gridState.scrollBy(-(rowHeight.toFloat() + 32f))
+                            if (scrolled > -10f) gridState.scrollToItem(targetLazyIdx)
+                        }
+                        withFrameNanos { }
+                        if (!memory.requestKey(targetKey)) {
+                            runCatching { gridState.scrollToItem(targetLazyIdx) }
+                            withFrameNanos { }
+                            memory.requestKey(targetKey)
+                        }
+                    }
+                    true
+                }
+                Key.DirectionDown -> {
+                    val lastRow = (curTotalCards - 1) / cols
+                    val currentRow = curCardIndex / cols
+                    if (currentRow >= lastRow) {
+                        return@onPreviewKeyEvent false
+                    }
+                    val targetCardIdx = (curCardIndex + cols).coerceAtMost(curTotalCards - 1)
+                    val targetKey = curKeyForIndex(targetCardIdx)
+                    if (memory.requestKey(targetKey)) return@onPreviewKeyEvent true
+                    val targetLazyIdx = (headerOffset + targetCardIdx).coerceAtLeast(0)
+                    val rowHeight = myInfo.size.height.coerceAtLeast(180)
+                    scope.launch {
+                        runCatching {
+                            val scrolled = gridState.scrollBy(rowHeight.toFloat() + 32f)
+                            if (scrolled < 10f) gridState.scrollToItem(targetLazyIdx)
+                        }
+                        withFrameNanos { }
+                        if (!memory.requestKey(targetKey)) {
+                            runCatching { gridState.scrollToItem(targetLazyIdx) }
+                            withFrameNanos { }
+                            memory.requestKey(targetKey)
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+}
+
+internal fun Modifier.nanamiRemoteSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    step: Float,
+    accentColor: Color,
+    onStepChange: (Float) -> Unit,
+    onStepCommit: ((Float) -> Unit)? = null,
+): Modifier = composed {
+    val focusManager = LocalFocusManager.current
+    val curValue by rememberUpdatedState(value)
+    val curRange by rememberUpdatedState(valueRange)
+    val curStep by rememberUpdatedState(step)
+    val curOnChange by rememberUpdatedState(onStepChange)
+    val curOnCommit by rememberUpdatedState(onStepCommit)
+    this
+        .nanamiFocusHighlight(accentColor, cornerRadius = 8.dp, focusedScale = 1f)
+        .onPreviewKeyEvent { ev ->
+            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (ev.key) {
+                Key.DirectionUp -> {
+                    focusManager.moveFocus(FocusDirection.Up)
+                    true
+                }
+                Key.DirectionDown -> {
+                    focusManager.moveFocus(FocusDirection.Down)
+                    true
+                }
+                Key.DirectionLeft -> {
+                    val next = (curValue - curStep).coerceIn(curRange.start, curRange.endInclusive)
+                    curOnChange(next)
+                    curOnCommit?.invoke(next)
+                    true
+                }
+                Key.DirectionRight -> {
+                    val next = (curValue + curStep).coerceIn(curRange.start, curRange.endInclusive)
+                    curOnChange(next)
+                    curOnCommit?.invoke(next)
+                    true
+                }
+                else -> false
+            }
+        }
+}
+
+@Composable
+internal fun rememberShowFocusCursor(focused: Boolean): Boolean {
     val navMode by DesktopNavFocusState.isNavMode.collectAsState()
     val isTheater by NanamiTheaterModeState.isTheaterMode.collectAsState()
-    val showRing = focused && (navMode || isTheater)
-    val effectiveScale = if (isTheater && focusedScale > 1.001f) maxOf(focusedScale, 1.032f) else focusedScale
-    val scale by animateFloatAsState(
-        targetValue = if (showRing) effectiveScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "desk_focus_scale"
-    )
+    return focused && (navMode || isTheater)
+}
+
+internal fun Modifier.nanamiPosterFocusFrame(
+    active: Boolean,
+    accentColor: Color,
+    cornerRadius: Dp = 4.dp,
+): Modifier = composed {
     val ringAlpha by animateFloatAsState(
-        targetValue = if (showRing) 1f else 0f,
+        targetValue = if (active) 1f else 0f,
         animationSpec = tween(durationMillis = 100),
-        label = "desk_focus_alpha"
+        label = "desk_poster_focus_alpha"
+    )
+    val nudge by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.70f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "desk_poster_focus_nudge"
     )
     this
-        .onFocusChanged { focused = it.isFocused }
+        .zIndex(if (active) 1f else 0f)
+        .graphicsLayer {
+            val maxDim = maxOf(size.width, size.height).coerceAtLeast(1f)
+            val popPx = 7.dp.toPx()
+            val adaptiveScale = 1f + (popPx / maxDim).coerceIn(0.015f, 0.055f) * nudge
+            scaleX = adaptiveScale
+            scaleY = adaptiveScale
+        }
         .drawWithContent {
             drawContent()
             if (ringAlpha > 0.01f) {
-                val outerStroke = if (isTheater) maxOf(strokeWidth.toPx(), 2.8.dp.toPx()) else maxOf(strokeWidth.toPx(), 2.2.dp.toPx())
-                val innerStroke = if (isTheater) 1.6.dp.toPx() else 1.2.dp.toPx()
-                val maxR = minOf(size.width, size.height) / 2f
+                val minDim = minOf(size.width, size.height)
+                val outerStroke = if (minDim <= 110.dp.toPx()) 2.4.dp.toPx() else 3.dp.toPx()
+                val innerStroke = if (minDim <= 110.dp.toPx()) 1.4.dp.toPx() else 1.7.dp.toPx()
+                val maxR = minDim / 2f
                 val r = cornerRadius.toPx().coerceAtMost(maxR)
 
-                // Flat light-up surface wash so dark rows, tabs, and icons stand out instantly
-                drawRoundRect(
-                    color = Color.White.copy(alpha = (if (isTheater) 0.13f else 0.08f) * ringAlpha),
-                    topLeft = Offset.Zero,
-                    size = size,
-                    cornerRadius = CornerRadius(r, r),
-                )
-
-                // Crisp flat pure white outer frame (always unscaled inside bounds, never clipped)
                 val outerInset = outerStroke / 2f
                 val outerR = (r - outerInset).coerceAtLeast(0f)
                 drawRoundRect(
@@ -450,7 +665,86 @@ internal fun Modifier.nanamiFocusHighlight(
                     style = Stroke(width = outerStroke),
                 )
 
-                // Crisp flat inner accent keyline (black separator when accent is white)
+                val innerColor = if (accentColor == Color.White) Color.Black else accentColor
+                val innerOffset = outerStroke + (innerStroke / 2f)
+                val innerW = size.width - (outerStroke * 2f) - innerStroke
+                val innerH = size.height - (outerStroke * 2f) - innerStroke
+                if (innerW > 2f && innerH > 2f) {
+                    val innerR = (r - innerOffset).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = innerColor.copy(alpha = 0.98f * ringAlpha),
+                        topLeft = Offset(innerOffset, innerOffset),
+                        size = Size(width = innerW, height = innerH),
+                        cornerRadius = CornerRadius(innerR, innerR),
+                        style = Stroke(width = innerStroke),
+                    )
+                }
+            }
+        }
+}
+
+internal fun Modifier.nanamiFocusHighlight(
+    accentColor: Color,
+    cornerRadius: Dp = 8.dp,
+    @Suppress("UNUSED_PARAMETER") focusedScale: Float = 1.0f,
+    strokeWidth: Dp = 1.8.dp,
+): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    val isTheater by NanamiTheaterModeState.isTheaterMode.collectAsState()
+    val showRing = rememberShowFocusCursor(focused)
+    val ringAlpha by animateFloatAsState(
+        targetValue = if (showRing) 1f else 0f,
+        animationSpec = tween(durationMillis = 100),
+        label = "desk_focus_alpha"
+    )
+    val nudge by animateFloatAsState(
+        targetValue = if (showRing) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "desk_focus_nudge"
+    )
+    this
+        .zIndex(if (showRing) 1f else 0f)
+        .onFocusChanged { focused = it.isFocused }
+        .drawWithContent {
+            drawContent()
+            if (ringAlpha > 0.01f) {
+                val minDim = minOf(size.width, size.height)
+                val outerStroke = when {
+                    minDim <= 40.dp.toPx() -> 2.0.dp.toPx()
+                    minDim <= 72.dp.toPx() -> if (isTheater) 2.4.dp.toPx() else 2.0.dp.toPx()
+                    else -> if (isTheater) maxOf(strokeWidth.toPx(), 2.8.dp.toPx()) else maxOf(strokeWidth.toPx(), 2.2.dp.toPx())
+                }
+                val innerStroke = when {
+                    minDim <= 40.dp.toPx() -> 1.0.dp.toPx()
+                    minDim <= 72.dp.toPx() -> if (isTheater) 1.3.dp.toPx() else 1.1.dp.toPx()
+                    else -> if (isTheater) 1.6.dp.toPx() else 1.2.dp.toPx()
+                }
+                val maxR = minDim / 2f
+                val r = cornerRadius.toPx().coerceAtMost(maxR)
+
+                drawRoundRect(
+                    color = Color.White.copy(alpha = (if (isTheater) 0.12f else 0.07f) * ringAlpha),
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = CornerRadius(r, r),
+                )
+
+                val outerInset = outerStroke / 2f
+                val outerR = (r - outerInset).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.98f * ringAlpha),
+                    topLeft = Offset(outerInset, outerInset),
+                    size = Size(
+                        width = (size.width - outerStroke).coerceAtLeast(0f),
+                        height = (size.height - outerStroke).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = CornerRadius(outerR, outerR),
+                    style = Stroke(width = outerStroke),
+                )
+
                 val innerColor = if (accentColor == Color.White) Color.Black else accentColor
                 val innerOffset = outerStroke + (innerStroke / 2f)
                 val innerW = size.width - (outerStroke * 2f) - innerStroke
@@ -468,9 +762,19 @@ internal fun Modifier.nanamiFocusHighlight(
             }
         }
         .graphicsLayer {
-            val allowZoom = focusedScale > 1.001f && size.width <= 320.dp.toPx()
-            val applied = if (allowZoom) scale else 1f
-            scaleX = applied
-            scaleY = applied
+            val w = size.width
+            val h = size.height
+            if (w > 1f && h > 1f && nudge > 0.001f) {
+                val isWideRow = w > 340.dp.toPx() && w > h * 2.4f
+                if (isWideRow) {
+                    translationX = 4.dp.toPx() * nudge
+                } else {
+                    val maxDim = maxOf(w, h)
+                    val popPx = if (maxDim <= 56.dp.toPx()) 3.dp.toPx() else 2.5.dp.toPx()
+                    val innerScale = 1f + (popPx / maxDim).coerceIn(0.008f, 0.08f) * nudge
+                    scaleX = innerScale
+                    scaleY = innerScale
+                }
+            }
         }
 }

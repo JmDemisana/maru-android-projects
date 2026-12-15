@@ -17,9 +17,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -54,13 +56,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiGridItemFocus
+import io.maru.manime.tv.nanamiRememberFocus
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
 import io.maru.manime.tv.rememberIsTheaterMode
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -140,7 +147,14 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val isTheaterMode = rememberIsTheaterMode()
+    val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+    val searchBarRequester = remember { FocusRequester() }
     val belowSearchRequester = remember { FocusRequester() }
+    val line2GenreRequester = remember { FocusRequester() }
+    val line1Memory = rememberNanamiFocusMemory()
+    val line2Memory = rememberNanamiFocusMemory()
+    val browseGridMemory = rememberNanamiFocusMemory(selectedBrowseCategory, dubbedOnly)
+    val resultsGridMemory = rememberNanamiFocusMemory(term, searchUsers, dubbedOnly)
     val browseGridState = rememberLazyGridState()
     val resultsGridState = rememberLazyGridState()
     val usersListState = rememberLazyListState()
@@ -152,7 +166,7 @@ fun SearchScreen(
 
     fun moveFocusBelowSearch() {
         keyboard?.hide()
-        val jumped = runCatching {
+        val jumped = line1Memory.requestLast() || runCatching {
             belowSearchRequester.requestFocus()
             true
         }.getOrDefault(false)
@@ -243,7 +257,15 @@ fun SearchScreen(
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val searchChipScroll = rememberScrollState()
-        val browseCatRowState = rememberLazyListState()
+        val browseCatScroll = rememberScrollState()
+        val isShowingBrowseHub = term.isEmpty() && !searchUsers
+        val activeGenreTarget = remember(selectedBrowseCategory, nsfwEnabled) {
+            if (selectedBrowseCategory in browseCategories || (nsfwEnabled && selectedBrowseCategory == HENTAI_BROWSE_CATEGORY)) {
+                selectedBrowseCategory
+            } else {
+                browseCategories.first()
+            }
+        }
         Column(
             modifier = Modifier
                 .widthIn(max = 1480.dp)
@@ -298,6 +320,7 @@ fun SearchScreen(
                     .widthIn(max = 840.dp)
                     .fillMaxWidth()
                     .padding(top = 8.dp)
+                    .focusRequester(searchBarRequester)
                     .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.0f)
                     .onPreviewKeyEvent { keyEvent ->
                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -308,7 +331,10 @@ fun SearchScreen(
                             }
                             Key.DirectionUp -> {
                                 keyboard?.hide()
-                                focusManager.moveFocus(FocusDirection.Up)
+                                val jumpedTop = topBarActiveRequester?.let {
+                                    runCatching { it.requestFocus(); true }.getOrDefault(false)
+                                } == true
+                                if (!jumpedTop) focusManager.moveFocus(FocusDirection.Up)
                                 true
                             }
                             Key.Enter, Key.NumPadEnter -> {
@@ -323,21 +349,40 @@ fun SearchScreen(
                     }
             )
 
-            // Search Mode (Anime vs AniList Users) + Dubbed Filter Chips (always visible!)
+            // Line 1: Search Mode (Anime vs AniList Users) + Dubbed Filter Chips (always visible)
+            val jumpToSearchBar: () -> Boolean = {
+                runCatching { searchBarRequester.requestFocus(); true }.getOrDefault(false)
+            }
+            val jumpToLine1: () -> Boolean = {
+                line1Memory.requestLast() || runCatching { belowSearchRequester.requestFocus(); true }.getOrDefault(false)
+            }
+            val jumpToLine2: () -> Boolean = {
+                line2Memory.requestLast() || runCatching { line2GenreRequester.requestFocus(); true }.getOrDefault(false)
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusGroup()
                     .nanamiDragScroll(searchChipScroll, Orientation.Horizontal)
                     .horizontalScroll(searchChipScroll)
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val line1VerticalNav = Modifier.nanamiVerticalNav(
+                    onUp = jumpToSearchBar,
+                    onDown = {
+                        if (isShowingBrowseHub) jumpToLine2()
+                        else resultsGridMemory.requestLast()
+                    }
+                )
                 CrunchyChip(
                     label = "Anime",
                     selected = !searchUsers,
-                    modifier = Modifier.focusRequester(belowSearchRequester),
+                    modifier = Modifier
+                        .focusRequester(belowSearchRequester)
+                        .nanamiRememberFocus("l1_anime", line1Memory)
+                        .then(line1VerticalNav),
                     onClick = {
                         resetHentaiConfirmStreak()
                         searchUsers = false
@@ -346,6 +391,9 @@ fun SearchScreen(
                 CrunchyChip(
                     label = "AniList Users",
                     selected = searchUsers,
+                    modifier = Modifier
+                        .nanamiRememberFocus("l1_users", line1Memory)
+                        .then(line1VerticalNav),
                     onClick = {
                         resetHentaiConfirmStreak()
                         searchUsers = true
@@ -356,6 +404,9 @@ fun SearchScreen(
                         label = "Dubbed Only",
                         selected = dubbedOnly,
                         accent = CrunchyTeal,
+                        modifier = Modifier
+                            .nanamiRememberFocus("l1_dub", line1Memory)
+                            .then(line1VerticalNav),
                         onClick = {
                             resetHentaiConfirmStreak()
                             dubbedOnly = !dubbedOnly
@@ -364,8 +415,73 @@ fun SearchScreen(
                 }
             }
 
+            // Line 2: Genre & Browse Category Strip (sibling to Line 1 so Up/Down never skips either filter row!)
+            if (isShowingBrowseHub) {
+                val line2VerticalNav = Modifier.nanamiVerticalNav(
+                    onUp = jumpToLine1,
+                    onDown = { browseGridMemory.requestLast() }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nanamiDragScroll(browseCatScroll, Orientation.Horizontal)
+                        .horizontalScroll(browseCatScroll)
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    browseCategories.forEach { category ->
+                        CrunchyChip(
+                            label = category,
+                            selected = category == selectedBrowseCategory,
+                            modifier = Modifier
+                                .then(if (category == activeGenreTarget) Modifier.focusRequester(line2GenreRequester) else Modifier)
+                                .nanamiRememberFocus("l2_$category", line2Memory)
+                                .then(line2VerticalNav),
+                            onClick = {
+                                resetHentaiConfirmStreak()
+                                if (category != selectedBrowseCategory) onSelectBrowseCategory(category)
+                            }
+                        )
+                    }
+                    if (nsfwEnabled) {
+                        val isHentaiSelected = selectedBrowseCategory == HENTAI_BROWSE_CATEGORY
+                        CrunchyChip(
+                            label = HENTAI_BROWSE_CATEGORY,
+                            selected = isHentaiSelected,
+                            modifier = Modifier
+                                .then(if (activeGenreTarget == HENTAI_BROWSE_CATEGORY) Modifier.focusRequester(line2GenreRequester) else Modifier)
+                                .nanamiRememberFocus("l2_$HENTAI_BROWSE_CATEGORY", line2Memory)
+                                .then(line2VerticalNav),
+                            onClick = {
+                                if (isHentaiSelected) return@CrunchyChip
+                                val now = SystemClock.elapsedRealtime()
+                                val (nextCount, confirmed) = nextHentaiConfirmTapState(
+                                    previousCount = hentaiConfirmTapCount,
+                                    lastTapAtMs = lastHentaiTapAtMs,
+                                    nowMs = now
+                                )
+                                hentaiConfirmTapCount = nextCount
+                                lastHentaiTapAtMs = if (confirmed) 0L else now
+                                activeHentaiToast?.cancel()
+                                if (confirmed) {
+                                    activeHentaiToast = null
+                                    onSelectBrowseCategory(HENTAI_BROWSE_CATEGORY)
+                                } else {
+                                    activeHentaiToast = Toast.makeText(
+                                        context,
+                                        HENTAI_CONFIRM_TOAST_MESSAGE,
+                                        Toast.LENGTH_SHORT
+                                    ).also { it.show() }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
             AnimatedContent(
-                targetState = term.isEmpty() && !searchUsers,
+                targetState = isShowingBrowseHub,
                 transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
                 label = "search_or_browse",
                 modifier = Modifier.fillMaxSize()
@@ -383,58 +499,6 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(if (isWidescreen) 16.dp else 12.dp),
                         verticalArrangement = Arrangement.spacedBy(if (isWidescreen) 20.dp else 16.dp)
                     ) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "browse_categories_bar") {
-                            LazyRow(
-                                state = browseCatRowState,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusGroup()
-                                    .nanamiDragScroll(browseCatRowState, Orientation.Horizontal),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(browseCategories, key = { it }) { category ->
-                                    CrunchyChip(
-                                        label = category,
-                                        selected = category == selectedBrowseCategory,
-                                        onClick = {
-                                            resetHentaiConfirmStreak()
-                                            if (category != selectedBrowseCategory) onSelectBrowseCategory(category)
-                                        }
-                                    )
-                                }
-                                if (nsfwEnabled) {
-                                    item(key = "browse_hentai_pill") {
-                                        val isHentaiSelected = selectedBrowseCategory == HENTAI_BROWSE_CATEGORY
-                                        CrunchyChip(
-                                            label = HENTAI_BROWSE_CATEGORY,
-                                            selected = isHentaiSelected,
-                                            onClick = {
-                                                if (isHentaiSelected) return@CrunchyChip
-                                                val now = SystemClock.elapsedRealtime()
-                                                val (nextCount, confirmed) = nextHentaiConfirmTapState(
-                                                    previousCount = hentaiConfirmTapCount,
-                                                    lastTapAtMs = lastHentaiTapAtMs,
-                                                    nowMs = now
-                                                )
-                                                hentaiConfirmTapCount = nextCount
-                                                lastHentaiTapAtMs = if (confirmed) 0L else now
-                                                activeHentaiToast?.cancel()
-                                                if (confirmed) {
-                                                    activeHentaiToast = null
-                                                    onSelectBrowseCategory(HENTAI_BROWSE_CATEGORY)
-                                                } else {
-                                                    activeHentaiToast = Toast.makeText(
-                                                        context,
-                                                        HENTAI_CONFIRM_TOAST_MESSAGE,
-                                                        Toast.LENGTH_SHORT
-                                                    ).also { it.show() }
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
                         item(span = { GridItemSpan(maxLineSpan) }, key = "browse_header_row") {
                             val titleText = when {
@@ -514,7 +578,7 @@ fun SearchScreen(
                             }
                         }
 
-                        items(filteredBrowseItems, key = { "browse_${it.mediaId}" }) { media ->
+                        itemsIndexed(filteredBrowseItems, key = { _, it -> "browse_${it.mediaId}" }) { idx, media ->
                             val episodeAt = media.nextEpisodeAt
                             val episode = media.nextEpisode
                             val countdown = if (isSimulcast && episodeAt != null && episode != null && episodeAt > nowSec) {
@@ -531,6 +595,15 @@ fun SearchScreen(
                             Box {
                                 PosterCard(
                                     media = media,
+                                    modifier = Modifier.nanamiGridItemFocus(
+                                        cardIndex = idx,
+                                        totalCards = filteredBrowseItems.size,
+                                        itemKey = "browse_${media.mediaId}",
+                                        keyForIndex = { i -> "browse_${filteredBrowseItems[i].mediaId}" },
+                                        gridState = browseGridState,
+                                        memory = browseGridMemory,
+                                        onEscapeUp = jumpToLine2,
+                                    ),
                                     onClick = {
                                         dismissKeyboard()
                                         onAnimeClick(media)
@@ -605,11 +678,23 @@ fun SearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(if (isWidescreen) 16.dp else 12.dp),
                             verticalArrangement = Arrangement.spacedBy(if (isWidescreen) 20.dp else 16.dp)
                         ) {
-                            items(filteredAnimeResults, key = { it.mediaId }) { media ->
-                                PosterCard(media = media, onClick = {
-                                    dismissKeyboard()
-                                    onAnimeClick(media)
-                                })
+                            itemsIndexed(filteredAnimeResults, key = { _, it -> it.mediaId }) { idx, media ->
+                                PosterCard(
+                                    media = media,
+                                    modifier = Modifier.nanamiGridItemFocus(
+                                        cardIndex = idx,
+                                        totalCards = filteredAnimeResults.size,
+                                        itemKey = media.mediaId,
+                                        keyForIndex = { i -> filteredAnimeResults[i].mediaId },
+                                        gridState = resultsGridState,
+                                        memory = resultsGridMemory,
+                                        onEscapeUp = jumpToLine1,
+                                    ),
+                                    onClick = {
+                                        dismissKeyboard()
+                                        onAnimeClick(media)
+                                    }
+                                )
                             }
                         }
                     }

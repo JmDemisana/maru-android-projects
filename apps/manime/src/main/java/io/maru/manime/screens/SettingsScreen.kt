@@ -42,6 +42,7 @@ import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiRemoteSlider
 import io.maru.manime.tv.rememberDeviceFormFactor
 
 @Composable
@@ -611,6 +612,14 @@ fun SettingsScreen(
                                 onSelectTrackWatchedPercent(sliderPercent.toInt().coerceIn(10, 100))
                             },
                             valueRange = 10f..100f,
+                            modifier = Modifier.nanamiRemoteSlider(
+                                value = sliderPercent,
+                                valueRange = 10f..100f,
+                                step = 5f,
+                                accentColor = CrunchyOrange,
+                                onStepChange = { sliderPercent = it },
+                                onStepCommit = { onSelectTrackWatchedPercent(it.toInt().coerceIn(10, 100)) }
+                            ),
                             colors = SliderDefaults.colors(
                                 thumbColor = CrunchyOrange,
                                 activeTrackColor = CrunchyOrange,

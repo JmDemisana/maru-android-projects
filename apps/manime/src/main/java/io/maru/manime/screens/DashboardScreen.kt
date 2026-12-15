@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -61,14 +62,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiGridItemFocus
 import io.maru.manime.tv.nanamiPagerDragScroll
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
 import io.maru.manime.tv.rememberIsTheaterMode
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -491,10 +496,13 @@ fun DashboardScreen(
         ) {
             // -1. Sleek Home Category & Genre Filter Bar (Parity with Nanami Movies!)
             item(key = "anime_home_filter_bar") {
+                val topBarActive = LocalTheaterTopBarActiveRequester.current
+                val upToTopBar = Modifier.nanamiVerticalNav(
+                    onUp = { topBarActive?.let { runCatching { it.requestFocus(); true }.getOrDefault(false) } == true }
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusGroup()
                         .nanamiDragScroll(filterScrollState, Orientation.Horizontal)
                         .horizontalScroll(filterScrollState)
                         .padding(horizontal = horizontalPad, vertical = 6.dp),
@@ -505,6 +513,7 @@ fun DashboardScreen(
                         AnimeHomeChip(
                             label = item.label,
                             selected = selectedFilter == item,
+                            modifier = upToTopBar,
                             onClick = { selectedFilter = item }
                         )
                     }
@@ -513,6 +522,7 @@ fun DashboardScreen(
                             label = "Surprise Me",
                             selected = false,
                             leadingIcon = Icons.Default.Shuffle,
+                            modifier = upToTopBar,
                             onClick = { homePool.randomOrNull()?.let(onAnimeClick) }
                         )
                     }
@@ -757,7 +767,6 @@ fun DashboardScreen(
                                 state = rowState,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .focusGroup()
                                     .nanamiDragScroll(rowState, Orientation.Horizontal),
                                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -913,7 +922,6 @@ fun DashboardScreen(
                                 state = rowState,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .focusGroup()
                                     .nanamiDragScroll(rowState, Orientation.Horizontal),
                                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1037,13 +1045,14 @@ private fun AnimeHomeChip(
     label: String,
     selected: Boolean,
     leadingIcon: ImageVector? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
         shape = CircleShape,
         color = if (selected) CrunchyOrange else CrunchyCardBg,
         border = BorderStroke(1.dp, if (selected) CrunchyOrange else CrunchyBorder),
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .nanamiFocusHighlight(
                 accentColor = if (selected) Color.White else CrunchyOrange,
@@ -1186,7 +1195,6 @@ private fun AnimeHomeShelfRow(
                 state = rowState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusGroup()
                     .nanamiDragScroll(rowState, Orientation.Horizontal),
                 contentPadding = PaddingValues(horizontal = horizontalPad),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1314,6 +1322,7 @@ private fun AnimeHomeCollectionScreen(
             else -> {
                 val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                 val colGridState = rememberLazyGridState()
+                val colMemory = rememberNanamiFocusMemory(shelf.id)
                 LazyVerticalGrid(
                     state = colGridState,
                     columns = GridCells.Adaptive(gridMinSize),
@@ -1324,11 +1333,20 @@ private fun AnimeHomeCollectionScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    items(titles, key = { "col_${it.mediaId}" }) { anime ->
+                    itemsIndexed(titles, key = { _, it -> "col_${it.mediaId}" }) { idx, anime ->
                         PosterCard(
                             media = anime,
                             onClick = { onAnimeClick(anime) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nanamiGridItemFocus(
+                                    cardIndex = idx,
+                                    totalCards = titles.size,
+                                    itemKey = "col_${anime.mediaId}",
+                                    keyForIndex = { i -> "col_${titles[i].mediaId}" },
+                                    gridState = colGridState,
+                                    memory = colMemory,
+                                )
                         )
                     }
                     if (hasNextPage) {

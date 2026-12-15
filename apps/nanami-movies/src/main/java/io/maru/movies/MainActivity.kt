@@ -48,6 +48,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,6 +75,7 @@ import io.maru.manime.cast.rememberNanamiDownloadedCastController
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.player.LocalNanamiPipController
 import io.maru.manime.player.NanamiPipController
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.NanamiTheaterConfirmBanner
 import io.maru.manime.tv.NanamiTheaterModeState
@@ -818,6 +821,7 @@ private fun MoviesApp(
     }
 
     val isTheaterMode = rememberIsTheaterMode()
+    val theaterTopActiveRequester = remember { FocusRequester() }
     LaunchedEffect(isTheaterMode, isPlayerMinimized) {
         if (isTheaterMode && isPlayerMinimized) {
             playback = null
@@ -914,7 +918,6 @@ private fun MoviesApp(
                                     .background(NetflixBlack)
                                     .statusBarsPadding()
                                     .height(60.dp)
-                                    .focusGroup()
                                     .padding(horizontal = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -937,8 +940,7 @@ private fun MoviesApp(
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .horizontalScroll(rememberScrollState())
-                                        .focusGroup(),
+                                        .horizontalScroll(rememberScrollState()),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -952,6 +954,7 @@ private fun MoviesApp(
                                         Box(
                                             modifier = Modifier
                                                 .height(42.dp)
+                                                .then(if (isSelected) Modifier.focusRequester(theaterTopActiveRequester) else Modifier)
                                                 .clip(RoundedCornerShape(4.dp))
                                                 .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
                                                 .clickable { selectedTab = navItem },
@@ -1265,7 +1268,10 @@ private fun MoviesApp(
                 },
             ) { paddingValues ->
             val miniplayerScrollPadding = if (!isTheaterMode && !isTv && playback != null && isPlayerMinimized) 88.dp else 0.dp
-            CompositionLocalProvider(LocalNanamiMiniplayerBottomPadding provides miniplayerScrollPadding) {
+            CompositionLocalProvider(
+                LocalNanamiMiniplayerBottomPadding provides miniplayerScrollPadding,
+                LocalTheaterTopBarActiveRequester provides if (isTheaterMode && showNavigationChrome) theaterTopActiveRequester else null,
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

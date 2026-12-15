@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -42,11 +43,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,12 +65,19 @@ import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.OfflineVault
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.torrent.selectDownloadCandidates
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.NanamiFocusMemory
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiGridItemFocus
 import io.maru.manime.tv.nanamiPagerDragScroll
+import io.maru.manime.tv.nanamiRememberFocus
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -236,7 +248,13 @@ fun ProfileScreen(
         if (isTv) aniListTabNames else listOf("Downloads") + aniListTabNames
     }
 
-    val tabListState = rememberLazyListState()
+    val tabScrollState = rememberScrollState()
+    val isTheaterMode = rememberIsTheaterMode()
+    val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+    val tabRequesters = remember(availableCategories) {
+        availableCategories.associateWith { FocusRequester() }
+    }
+    val pageMemories = remember { mutableMapOf<String, NanamiFocusMemory>() }
     val pagerState = rememberPagerState(
         initialPage = availableCategories.indexOf(selectedCategory).coerceAtLeast(0),
         pageCount = { availableCategories.size.coerceAtLeast(1) }
@@ -263,12 +281,6 @@ fun ProfileScreen(
     }
 
     val visualSelectedCategory = availableCategories.getOrNull(pagerState.targetPage) ?: selectedCategory
-    LaunchedEffect(pagerState.targetPage, availableCategories.size) {
-        val idx = pagerState.targetPage
-        if (idx in availableCategories.indices) {
-            tabListState.animateScrollToItem((idx - 1).coerceAtLeast(0))
-        }
-    }
 
     val selectedSeries = remember(offlineEpisodes, selectedOfflineSeriesId) {
         offlineEpisodes.filter { it.mediaId == selectedOfflineSeriesId }.sortedBy { it.episodeNumber }
@@ -366,18 +378,17 @@ fun ProfileScreen(
             .fillMaxSize()
             .background(CrunchyBgBlack)
     ) {
-        // Top Tab Strip: Downloads followed by AniList Lists (auto-scrolls with HorizontalPager swipes)
-        LazyRow(
-            state = tabListState,
+        // Top Tab Strip: Downloads followed by AniList Lists (non-lazy so tab requesters stay 100% attached!)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(CrunchyBgBlack)
-                .nanamiDragScroll(tabListState, Orientation.Horizontal)
-                .selectableGroup(),
-            contentPadding = PaddingValues(horizontal = 12.dp),
+                .nanamiDragScroll(tabScrollState, Orientation.Horizontal)
+                .horizontalScroll(tabScrollState)
+                .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            itemsIndexed(availableCategories, key = { _, cat -> cat }) { index, category ->
+            availableCategories.forEachIndexed { index, category ->
                 val isSelected = visualSelectedCategory == category
                 val count = if (category == "Downloads") {
                     offlineEpisodes.size
@@ -401,8 +412,24 @@ fun ProfileScreen(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .width(IntrinsicSize.Max)
+                        .focusRequester(tabRequesters.getValue(category))
+                        .nanamiVerticalNav(
+                            onUp = {
+                                topBarActiveRequester?.let {
+                                    runCatching { it.requestFocus(); true }.getOrDefault(false)
+                                } == true
+                            },
+                            onDown = {
+                                if (category == visualSelectedCategory && category == "Downloads") {
+                                    pageMemories[category]?.requestLast() == true
+                                } else {
+                                    false
+                                }
+                            }
+                        )
                         .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
-                        .selectable(selected = isSelected, role = Role.Tab) {
+                        .semantics { selected = isSelected }
+                        .clickable(role = Role.Tab) {
                             selectedCategory = category
                             selectedOfflineSeriesId = null
                             scope.launch { pagerState.animateScrollToPage(index) }
@@ -489,13 +516,16 @@ fun ProfileScreen(
 
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = if (isTheaterMode) 0 else 1,
             key = { page -> availableCategories.getOrNull(page) ?: page },
             modifier = Modifier
                 .fillMaxSize()
                 .nanamiPagerDragScroll(pagerState)
         ) { page ->
             val activeCat = availableCategories.getOrNull(page) ?: return@HorizontalPager
+            val jumpToActiveCatTab: () -> Boolean = {
+                tabRequesters[activeCat]?.let { runCatching { it.requestFocus(); true }.getOrDefault(false) } == true
+            }
             if (activeCat == "Downloads") {
                 if (isVaultLoading && offlineEpisodes.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -621,6 +651,7 @@ fun ProfileScreen(
 
                     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
                     val downloadsGridState = rememberLazyGridState()
+                    val dlMemory = remember(activeCat) { pageMemories.getOrPut(activeCat) { NanamiFocusMemory() } }
                     LazyVerticalGrid(
                         state = downloadsGridState,
                         columns = GridCells.Adaptive(posterMinSize),
@@ -687,7 +718,9 @@ fun ProfileScreen(
                                                 }
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
+                                            modifier = Modifier
+                                                .nanamiVerticalNav(onUp = jumpToActiveCatTab)
+                                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
                                         ) {
                                             Icon(
                                                 Icons.Default.Refresh,
@@ -750,7 +783,7 @@ fun ProfileScreen(
                             }
                         }
 
-                        items(groupedSeries, key = { "dl_series_${it.first().mediaId}" }) { eps ->
+                        itemsIndexed(groupedSeries, key = { _, it -> "dl_series_${it.first().mediaId}" }) { idx, eps ->
                             val seriesMedia = eps.first().toAnimeSummary()
                             val completedCount = eps.count { it.isCompleted }
                             val downloadingCount = eps.count { !it.isCompleted && it.state.isActiveOrQueued }
@@ -776,6 +809,15 @@ fun ProfileScreen(
                                 media = seriesMedia,
                                 subtitleOverride = epCountLabel,
                                 watched = allEpsWatched,
+                                modifier = Modifier.nanamiGridItemFocus(
+                                    cardIndex = idx,
+                                    totalCards = groupedSeries.size,
+                                    itemKey = "dl_series_${seriesMedia.mediaId}",
+                                    keyForIndex = { i -> "dl_series_${groupedSeries[i].first().mediaId}" },
+                                    gridState = downloadsGridState,
+                                    memory = dlMemory,
+                                    onEscapeUp = if (incompleteQueue.isEmpty()) jumpToActiveCatTab else null,
+                                ),
                                 onLongClick = { bulkDeleteSeriesEps = eps },
                                 onClick = {
                                     val cached = OfflineVault.getSeriesMetadata(context, seriesMedia.mediaId)?.media
@@ -843,6 +885,16 @@ fun ProfileScreen(
                     val sortedList = remember(listForTab, selectedSortOption) {
                         selectedSortOption.sort(listForTab)
                     }
+                    val listGridMemory = rememberNanamiFocusMemory(activeCat, selectedSortOption)
+                    val sortBarMemory = rememberNanamiFocusMemory(activeCat)
+                    val sortPrimaryRequester = remember(activeCat) { FocusRequester() }
+                    val jumpToSortBar: () -> Boolean = {
+                        sortBarMemory.requestLast() || runCatching { sortPrimaryRequester.requestFocus(); true }.getOrDefault(false)
+                    }
+                    val sortBarVerticalNav = Modifier.nanamiVerticalNav(
+                        onUp = jumpToActiveCatTab,
+                        onDown = { listGridMemory.requestLast() }
+                    )
 
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
@@ -860,7 +912,11 @@ fun ProfileScreen(
                                     shape = RoundedCornerShape(6.dp),
                                     color = CrunchyCardBg,
                                     border = BorderStroke(1.dp, CrunchyBorder),
-                                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                    modifier = Modifier
+                                        .focusRequester(sortPrimaryRequester)
+                                        .nanamiRememberFocus("sort_btn", sortBarMemory)
+                                        .then(sortBarVerticalNav)
+                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -935,7 +991,10 @@ fun ProfileScreen(
                                     shape = RoundedCornerShape(6.dp),
                                     color = CrunchyCardBg,
                                     border = BorderStroke(1.dp, CrunchyBorder),
-                                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                    modifier = Modifier
+                                        .nanamiRememberFocus("sort_rand", sortBarMemory)
+                                        .then(sortBarVerticalNav)
+                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -959,7 +1018,10 @@ fun ProfileScreen(
                                     shape = RoundedCornerShape(6.dp),
                                     color = CrunchyCardBg,
                                     border = BorderStroke(1.dp, CrunchyBorder),
-                                    modifier = Modifier.nanamiFocusHighlight(CrunchyTeal, cornerRadius = 6.dp)
+                                    modifier = Modifier
+                                        .nanamiRememberFocus("sort_rand_dub", sortBarMemory)
+                                        .then(sortBarVerticalNav)
+                                        .nanamiFocusHighlight(CrunchyTeal, cornerRadius = 6.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -986,9 +1048,18 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            items(sortedList, key = { "lib_${activeCat}_${it.mediaId}" }) { media ->
+                            itemsIndexed(sortedList, key = { _, it -> "lib_${activeCat}_${it.mediaId}" }) { idx, media ->
                                 PosterCard(
                                     media = media,
+                                    modifier = Modifier.nanamiGridItemFocus(
+                                        cardIndex = idx,
+                                        totalCards = sortedList.size,
+                                        itemKey = "lib_${activeCat}_${media.mediaId}",
+                                        keyForIndex = { i -> "lib_${activeCat}_${sortedList[i].mediaId}" },
+                                        gridState = libGridState,
+                                        memory = listGridMemory,
+                                        onEscapeUp = jumpToSortBar,
+                                    ),
                                     onClick = { onAnimeClick(media) }
                                 )
                             }

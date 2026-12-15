@@ -158,6 +158,8 @@ fun TheaterWatchView(
     val offlineEpisodes by controller.offlineEpisodes.collectAsState()
     val drawerOpen by controller.prefs.desktopDrawerOpen.collectAsState(initial = true)
     val preferredAudio by controller.prefs.preferredAudio.collectAsState(initial = "SUB")
+    val isTheaterMode = rememberIsTheaterMode()
+    val showDock = showDesktopPhoneDock && !isTheaterMode
     val scope = rememberCoroutineScope()
 
     val media = session.playback.media
@@ -177,20 +179,26 @@ fun TheaterWatchView(
         (session.resolvingStreams || streamStatus.isBuffering || (mpvState.buffering && session.resolveError == null && mpvState.error == null))
     val activeError = session.resolveError ?: mpvState.error
 
+    LaunchedEffect(isTheaterMode) {
+        if (isTheaterMode && !session.isVideoFullscreen) {
+            controller.setVideoFullscreen(true)
+        }
+    }
+
     LaunchedEffect(session.isVideoFullscreen) {
         lastPointerPos = null
         controller.showFullscreenControls()
     }
 
     // Keep parent window cursor synchronized with fullscreen HUD visibility
-    LaunchedEffect(session.isVideoFullscreen, fullscreenControlsVisible, session.clipStudioOpen, session.settingsSheetOpen) {
-        val visible = !session.isVideoFullscreen || fullscreenControlsVisible || session.clipStudioOpen || session.settingsSheetOpen
+    LaunchedEffect(session.isVideoFullscreen, fullscreenControlsVisible, session.clipStudioOpen, session.settingsSheetOpen, session.theaterEpisodesOpen) {
+        val visible = !session.isVideoFullscreen || fullscreenControlsVisible || session.clipStudioOpen || session.settingsSheetOpen || session.theaterEpisodesOpen
         onFullscreenControlsVisibilityChanged(visible)
     }
 
     // Focus Play/Pause cleanly when waking HUD or entering player in remote/keyboard navigation mode
-    LaunchedEffect(session.isVideoFullscreen, fullscreenControlsVisible, session.settingsSheetOpen, session.clipStudioOpen) {
-        if (DesktopNavFocusState.isNavMode.value && !session.settingsSheetOpen && !session.clipStudioOpen) {
+    LaunchedEffect(session.isVideoFullscreen, fullscreenControlsVisible, session.settingsSheetOpen, session.clipStudioOpen, session.theaterEpisodesOpen) {
+        if (DesktopNavFocusState.isNavMode.value && !session.settingsSheetOpen && !session.clipStudioOpen && !session.theaterEpisodesOpen) {
             if (!session.isVideoFullscreen || fullscreenControlsVisible) {
                 delay(45L)
                 runCatching { playPauseFocusRequester.requestFocus() }
@@ -206,10 +214,11 @@ fun TheaterWatchView(
         mpvState.paused,
         session.settingsSheetOpen,
         session.clipStudioOpen,
+        session.theaterEpisodesOpen,
         activeError
     ) {
         if (!session.isVideoFullscreen || !fullscreenControlsVisible) return@LaunchedEffect
-        if (!mpvState.paused && !session.settingsSheetOpen && !session.clipStudioOpen && activeError == null) {
+        if (!mpvState.paused && !session.settingsSheetOpen && !session.clipStudioOpen && !session.theaterEpisodesOpen && activeError == null) {
             delay(2_200L)
             controller.hideFullscreenControls()
         }
@@ -290,7 +299,7 @@ fun TheaterWatchView(
                         exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(start = if (session.isVideoFullscreen && showDesktopPhoneDock) 94.dp else 20.dp, top = 20.dp)
+                            .padding(start = if (session.isVideoFullscreen && showDock) 94.dp else 20.dp, top = 20.dp)
                     ) {
                         session.advisory?.let { adv ->
                             Surface(
@@ -394,7 +403,7 @@ fun TheaterWatchView(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(start = if (session.isVideoFullscreen && showDesktopPhoneDock) 78.dp else 0.dp)
+                                .padding(start = if (session.isVideoFullscreen && showDock) 78.dp else 0.dp)
                         ) {
                             SnippetClipOverlay(
                                 durationMs = durMs,
@@ -429,9 +438,9 @@ fun TheaterWatchView(
                         }
                     }
 
-                    // VIDEO FULLSCREEN OVERLAYS: Translucent Phone Dock + Floating Hint Pill + Controls OR Single Thin 2.5dp Bar!
+                    // VIDEO FULLSCREEN OVERLAYS: Translucent Phone Dock (Desktop only) + Floating Hint Pill + Controls OR Single Thin 2.5dp Bar!
                     if (session.isVideoFullscreen) {
-                        if (showDesktopPhoneDock) {
+                        if (showDock) {
                             FullscreenPhoneDockOverlay(
                                 visible = fullscreenControlsVisible || session.clipStudioOpen,
                                 brandIcon = brandIcon,
@@ -445,12 +454,12 @@ fun TheaterWatchView(
                         }
 
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = fullscreenControlsVisible && !session.clipStudioOpen && !session.settingsSheetOpen && activeError == null,
+                            visible = fullscreenControlsVisible && !session.clipStudioOpen && !session.settingsSheetOpen && !session.theaterEpisodesOpen && activeError == null,
                             enter = fadeIn(tween(180)),
                             exit = fadeOut(tween(140)),
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 14.dp, start = if (showDesktopPhoneDock) 78.dp else 0.dp)
+                                .padding(top = 14.dp, start = if (showDock) 78.dp else 0.dp)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -458,7 +467,11 @@ fun TheaterWatchView(
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
                             ) {
                                 Text(
-                                    text = "Click video to hide controls & sidebar • Move mouse or press any key to show",
+                                    text = if (isTheaterMode) {
+                                        "Arrow keys or OK for controls • Back to close"
+                                    } else {
+                                        "Click video to hide controls & sidebar • Move mouse or press any key to show"
+                                    },
                                     color = Color(0xFFD5D9E6),
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
@@ -489,7 +502,7 @@ fun TheaterWatchView(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .padding(start = if (showDesktopPhoneDock) 78.dp else 0.dp)
+                                .padding(start = if (showDock) 78.dp else 0.dp)
                         ) {
                             PlayerControlDeck(
                                 controller = controller,
@@ -540,6 +553,22 @@ fun TheaterWatchView(
                     session = session,
                     mpvState = mpvState,
                     onClose = { controller.toggleSettingsSheet() }
+                )
+            }
+
+            // SLIDE-OVER EPISODE DRAWER IN THEATER MODE FULLSCREEN
+            androidx.compose.animation.AnimatedVisibility(
+                visible = session.isVideoFullscreen && isTheaterMode && session.theaterEpisodesOpen,
+                enter = slideInHorizontally(tween(220)) { it } + fadeIn(tween(180)),
+                exit = slideOutHorizontally(tween(180)) { it } + fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                WatchEpisodeDrawer(
+                    controller = controller,
+                    session = session,
+                    completedByEp = completedByEp,
+                    prefersDub = preferredAudio.equals("DUB", ignoreCase = true),
+                    onOpenSeriesDetail = onOpenSeriesDetail
                 )
             }
         }
@@ -732,7 +761,7 @@ private fun PlayerControlDeck(
         val isTheaterMode = rememberIsTheaterMode()
         // TRANSPORT ROW (Zero redundant internal volume slider; 100% 6-button remote navigable!)
         Row(
-            modifier = Modifier.fillMaxWidth().focusGroup(),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -819,20 +848,31 @@ private fun PlayerControlDeck(
                     DeckIconButton(Icons.Filled.ViewSidebar, "Episodes & Info", active = drawerOpen) {
                         scope.launch { controller.prefs.setDesktopDrawerOpen(!drawerOpen) }
                     }
+                } else if (isTheaterMode && session.episodes.size > 1) {
+                    DeckIconButton(Icons.Filled.ViewSidebar, "Episodes", active = session.theaterEpisodesOpen) {
+                        controller.toggleTheaterEpisodes()
+                    }
                 }
                 DeckIconButton(Icons.Filled.ContentCut, "Save Clip", active = session.clipStudioOpen) {
                     controller.openClipStudio()
                 }
-                DeckIconButton(Icons.Filled.PictureInPictureAlt, "Picture-in-Picture") { controller.togglePip() }
+                if (!isTheaterMode) {
+                    DeckIconButton(Icons.Filled.PictureInPictureAlt, "Picture-in-Picture") { controller.togglePip() }
+                }
                 if (session.isVideoFullscreen) {
-                    DeckIconButton(Icons.Filled.VisibilityOff, "Hide Controls & Sidebar") {
+                    DeckIconButton(
+                        Icons.Filled.VisibilityOff,
+                        if (isTheaterMode) "Hide Controls" else "Hide Controls & Sidebar"
+                    ) {
                         controller.hideFullscreenControls()
                     }
                 }
-                DeckIconButton(
-                    icon = if (session.isVideoFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                    tooltip = "Video Fullscreen (F)"
-                ) { controller.toggleVideoFullscreen() }
+                if (!isTheaterMode) {
+                    DeckIconButton(
+                        icon = if (session.isVideoFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        tooltip = "Video Fullscreen (F)"
+                    ) { controller.toggleVideoFullscreen() }
+                }
                 DeckIconButton(Icons.Filled.Close, "Close Player") { controller.closeSession() }
             }
         }
