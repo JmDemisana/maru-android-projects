@@ -155,27 +155,25 @@ internal fun NanamiTheaterConfirmBanner(
     ) {
         val current = prompt ?: return@AnimatedVisibility
         Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xF212131A),
-            border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.85f)),
-            shadowElevation = 18.dp,
+            shape = RoundedCornerShape(6.dp),
+            color = Color(0xFF16171F),
+            shadowElevation = 0.dp,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = accentColor.copy(alpha = 0.2f),
-                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(4.dp),
+                    color = accentColor,
                 ) {
                     Text(
                         text = current.keyLabel,
-                        color = accentColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        color = Color.Black,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
                 Text(
@@ -406,18 +404,18 @@ internal fun Modifier.nanamiFocusHighlight(
     val navMode by DesktopNavFocusState.isNavMode.collectAsState()
     val isTheater by NanamiTheaterModeState.isTheaterMode.collectAsState()
     val showRing = focused && (navMode || isTheater)
-    val effectiveScale = if (isTheater && focusedScale > 1.001f) maxOf(focusedScale, 1.045f) else focusedScale
+    val effectiveScale = if (isTheater && focusedScale > 1.001f) maxOf(focusedScale, 1.028f) else focusedScale
     val scale by animateFloatAsState(
         targetValue = if (showRing) effectiveScale else 1f,
         animationSpec = spring(
-            dampingRatio = if (isTheater) Spring.DampingRatioLowBouncy else Spring.DampingRatioNoBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "desk_focus_scale"
     )
     val ringAlpha by animateFloatAsState(
         targetValue = if (showRing) 1f else 0f,
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = 120),
         label = "desk_focus_alpha"
     )
     this
@@ -430,23 +428,10 @@ internal fun Modifier.nanamiFocusHighlight(
             drawContent()
             if (ringAlpha > 0.01f) {
                 val stroke = strokeWidth.toPx()
-                val glowStroke = stroke * 2.0f
-                val glowInset = glowStroke / 2f
                 val ringInset = stroke / 2f
                 val maxR = minOf(size.width, size.height) / 2f
                 val r = cornerRadius.toPx().coerceAtMost(maxR)
-                val glowR = (r - glowInset).coerceAtLeast(0f)
                 val ringR = (r - ringInset).coerceAtLeast(0f)
-                drawRoundRect(
-                    color = accentColor.copy(alpha = 0.24f * ringAlpha),
-                    topLeft = Offset(glowInset, glowInset),
-                    size = Size(
-                        width = (size.width - glowStroke).coerceAtLeast(0f),
-                        height = (size.height - glowStroke).coerceAtLeast(0f)
-                    ),
-                    cornerRadius = CornerRadius(glowR, glowR),
-                    style = Stroke(width = glowStroke),
-                )
                 drawRoundRect(
                     color = accentColor.copy(alpha = 0.96f * ringAlpha),
                     topLeft = Offset(ringInset, ringInset),

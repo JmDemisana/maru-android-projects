@@ -45,13 +45,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -1318,6 +1325,7 @@ fun AniListActivityCard(
                     }
 
                     if (anilistToken.isNotBlank()) {
+                        val replyFocusManager = LocalFocusManager.current
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1328,7 +1336,22 @@ fun AniListActivityCard(
                                 onValueChange = onReplyDraftChange,
                                 placeholder = { Text("Write a reply…", fontSize = 11.5.sp, color = MaruTextMuted) },
                                 singleLine = true,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (keyEvent.key) {
+                                            Key.DirectionDown -> {
+                                                replyFocusManager.moveFocus(FocusDirection.Down)
+                                                true
+                                            }
+                                            Key.DirectionUp -> {
+                                                replyFocusManager.moveFocus(FocusDirection.Up)
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = CrunchyOrange,
                                     unfocusedBorderColor = CrunchyBorder,

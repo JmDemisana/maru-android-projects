@@ -53,9 +53,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -469,7 +477,7 @@ internal fun MoviesHomeScreen(
                                     saved = isHeroSaved,
                                     starting = isStarting,
                                     isWidescreen = isWidescreen,
-                                    hasSideArrows = showShelfArrows && spotlightItems.size > 1,
+                                    hasSideArrows = showHeroArrows && spotlightItems.size > 1,
                                     onOpen = { open(hero) },
                                     onToggleSave = { toggleSaved(hero) },
                                     onPlay = {
@@ -506,16 +514,15 @@ internal fun MoviesHomeScreen(
                                         val target = (pagerState.currentPage - 1 + spotlightItems.size) % spotlightItems.size
                                         scope.launch { pagerState.animateScrollToPage(target) }
                                     },
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xAA0C0D12),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0x99000000),
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
                                         .padding(start = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
                                         .then(
-                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp)
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
                                             else Modifier.focusProperties { canFocus = false }
                                         ),
                                 ) {
@@ -528,16 +535,15 @@ internal fun MoviesHomeScreen(
                                         val target = (pagerState.currentPage + 1) % spotlightItems.size
                                         scope.launch { pagerState.animateScrollToPage(target) }
                                     },
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xAA0C0D12),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0x99000000),
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .padding(end = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
                                         .then(
-                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp)
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
                                             else Modifier.focusProperties { canFocus = false }
                                         ),
                                 ) {
@@ -1997,6 +2003,21 @@ internal fun MoviesSearchScreen(
         isBrowseLoading = false
     }
 
+    val isTheaterMode = rememberIsTheaterMode()
+    val browseFirstChipRequester = remember { FocusRequester() }
+    val searchFirstChipRequester = remember { FocusRequester() }
+    fun moveFocusBelowSearch() {
+        keyboard?.hide()
+        val primary = if (term.length < 2) browseFirstChipRequester else searchFirstChipRequester
+        val jumped = runCatching {
+            primary.requestFocus()
+            true
+        }.getOrDefault(false)
+        if (!jumped) {
+            focusManager.moveFocus(FocusDirection.Down)
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(NetflixBlack), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
@@ -2040,14 +2061,40 @@ internal fun MoviesSearchScreen(
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
-                    dismissKeyboard()
                     if (term.length >= 2) searchSubmit++
+                    if (isTheaterMode || isDesktopDevice()) {
+                        moveFocusBelowSearch()
+                    } else {
+                        dismissKeyboard()
+                    }
                 }),
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp, bottom = 10.dp)
-                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.0f)
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (keyEvent.key) {
+                            Key.DirectionDown -> {
+                                moveFocusBelowSearch()
+                                true
+                            }
+                            Key.DirectionUp -> {
+                                keyboard?.hide()
+                                focusManager.moveFocus(FocusDirection.Up)
+                                true
+                            }
+                            Key.Enter, Key.NumPadEnter -> {
+                                if (term.length >= 2) searchSubmit++
+                                if (isTheaterMode || isDesktopDevice()) {
+                                    moveFocusBelowSearch()
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    },
             )
 
             AnimatedContent(
@@ -2069,11 +2116,15 @@ internal fun MoviesSearchScreen(
                     ) {
                         // Single Clean Category Strip (No stacked duplicate filter rows!)
                         item(span = { GridItemSpan(maxLineSpan) }, key = "search_categories_bar") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(browseCategories, key = { it }) { cat ->
+                            LazyRow(
+                                modifier = Modifier.focusGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(browseCategories, key = { _, cat -> cat }) { idx, cat ->
                                     NetflixChip(
                                         label = cat,
                                         selected = cat == selectedCategory,
+                                        modifier = if (idx == 0) Modifier.focusRequester(browseFirstChipRequester) else Modifier,
                                         onClick = { selectedCategory = cat },
                                     )
                                 }
@@ -2134,11 +2185,16 @@ internal fun MoviesSearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusGroup()
                                 .padding(bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            NetflixChip("All", searchKindFilter == null) { searchKindFilter = null }
+                            NetflixChip(
+                                label = "All",
+                                selected = searchKindFilter == null,
+                                modifier = Modifier.focusRequester(searchFirstChipRequester),
+                            ) { searchKindFilter = null }
                             NetflixChip("Movies", searchKindFilter == MovieKind.MOVIE) { searchKindFilter = MovieKind.MOVIE }
                             NetflixChip("TV Shows", searchKindFilter == MovieKind.SERIES) { searchKindFilter = MovieKind.SERIES }
                         }

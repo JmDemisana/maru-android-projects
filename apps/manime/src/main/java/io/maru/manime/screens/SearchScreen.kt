@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -34,7 +35,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -51,6 +60,7 @@ import io.maru.manime.tv.isWidescreenWidth
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.rememberDeviceFormFactor
+import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -129,6 +139,8 @@ fun SearchScreen(
     var rateLimitCountdownSec by remember(term, searchUsers, token) { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val isTheaterMode = rememberIsTheaterMode()
+    val belowSearchRequester = remember { FocusRequester() }
     val browseGridState = rememberLazyGridState()
     val resultsGridState = rememberLazyGridState()
     val usersListState = rememberLazyListState()
@@ -136,6 +148,17 @@ fun SearchScreen(
     fun dismissKeyboard() {
         focusManager.clearFocus()
         keyboard?.hide()
+    }
+
+    fun moveFocusBelowSearch() {
+        keyboard?.hide()
+        val jumped = runCatching {
+            belowSearchRequester.requestFocus()
+            true
+        }.getOrDefault(false)
+        if (!jumped) {
+            focusManager.moveFocus(FocusDirection.Down)
+        }
     }
 
     LaunchedEffect(browseGridState.isScrollInProgress, resultsGridState.isScrollInProgress, usersListState.isScrollInProgress) {
@@ -263,20 +286,48 @@ fun SearchScreen(
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
-                    dismissKeyboard()
                     if (term.isNotBlank() && (isDebouncing || searchFailed)) submitCount++
+                    if (isTheaterMode || isDesktopDevice()) {
+                        moveFocusBelowSearch()
+                    } else {
+                        dismissKeyboard()
+                    }
                 }),
                 singleLine = true,
                 modifier = Modifier
                     .widthIn(max = 840.dp)
                     .fillMaxWidth()
                     .padding(top = 8.dp)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.0f)
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (keyEvent.key) {
+                            Key.DirectionDown -> {
+                                moveFocusBelowSearch()
+                                true
+                            }
+                            Key.DirectionUp -> {
+                                keyboard?.hide()
+                                focusManager.moveFocus(FocusDirection.Up)
+                                true
+                            }
+                            Key.Enter, Key.NumPadEnter -> {
+                                if (term.isNotBlank() && (isDebouncing || searchFailed)) submitCount++
+                                if (isTheaterMode || isDesktopDevice()) {
+                                    moveFocusBelowSearch()
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    }
             )
 
             // Search Mode (Anime vs AniList Users) + Dubbed Filter Chips (always visible!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusGroup()
                     .nanamiDragScroll(searchChipScroll, Orientation.Horizontal)
                     .horizontalScroll(searchChipScroll)
                     .padding(vertical = 8.dp),
@@ -286,6 +337,7 @@ fun SearchScreen(
                 CrunchyChip(
                     label = "Anime",
                     selected = !searchUsers,
+                    modifier = Modifier.focusRequester(belowSearchRequester),
                     onClick = {
                         resetHentaiConfirmStreak()
                         searchUsers = false
@@ -336,6 +388,7 @@ fun SearchScreen(
                                 state = browseCatRowState,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusGroup()
                                     .nanamiDragScroll(browseCatRowState, Orientation.Horizontal),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -571,6 +624,7 @@ private fun CrunchyChip(
     label: String,
     selected: Boolean,
     accent: Color = CrunchyOrange,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
@@ -578,7 +632,7 @@ private fun CrunchyChip(
         shape = RoundedCornerShape(6.dp),
         color = if (selected) accent else CrunchyCardBg,
         border = BorderStroke(1.dp, if (selected) accent else CrunchyBorder),
-        modifier = Modifier.nanamiFocusHighlight(accent, cornerRadius = 6.dp)
+        modifier = modifier.nanamiFocusHighlight(accent, cornerRadius = 6.dp)
     ) {
         Text(
             text = label,

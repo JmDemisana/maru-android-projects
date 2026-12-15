@@ -592,12 +592,12 @@ fun DashboardScreen(
                                             .then(if (isWidescreen) Modifier.widthIn(max = 680.dp) else Modifier.fillMaxWidth())
                                             .padding(
                                                 start = when {
-                                                    isWidescreen && showShelfArrows -> 68.dp
+                                                    isWidescreen && showHeroArrows -> 68.dp
                                                     isWidescreen -> 28.dp
                                                     else -> 16.dp
                                                 },
                                                 end = when {
-                                                    isWidescreen && showShelfArrows -> 68.dp
+                                                    isWidescreen && showHeroArrows -> 68.dp
                                                     isWidescreen -> 28.dp
                                                     else -> 16.dp
                                                 },
@@ -661,16 +661,15 @@ fun DashboardScreen(
                                         val target = (pagerState.currentPage - 1 + spotlightItems.size) % spotlightItems.size
                                         scope.launch { pagerState.animateScrollToPage(target) }
                                     },
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xAA0C0D12),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0x99000000),
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
                                         .padding(start = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
                                         .then(
-                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
                                             else Modifier.focusProperties { canFocus = false }
                                         )
                                 ) {
@@ -683,16 +682,15 @@ fun DashboardScreen(
                                         val target = (pagerState.currentPage + 1) % spotlightItems.size
                                         scope.launch { pagerState.animateScrollToPage(target) }
                                     },
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xAA0C0D12),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0x99000000),
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .padding(end = 12.dp)
                                         .width(36.dp)
                                         .height(54.dp)
                                         .then(
-                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                            if (isTheaterMode) Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, focusedScale = 1.0f)
                                             else Modifier.focusProperties { canFocus = false }
                                         )
                                 ) {

@@ -405,6 +405,7 @@ internal fun NetflixChip(
     accent: Color = NetflixRed,
     leadingIcon: ImageVector? = null,
     pill: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val selectedTextColor = if (accent == NetflixWhite || accent == NetflixGold || accent == NetflixMatchGreen) Color.Black else Color.White
@@ -413,7 +414,7 @@ internal fun NetflixChip(
         shape = shape,
         color = if (selected) accent else Color(0xFF191920),
         border = BorderStroke(1.dp, if (selected) accent else Color(0xFF32323E)),
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .pressableClick(
                 pressedScale = 0.94f,

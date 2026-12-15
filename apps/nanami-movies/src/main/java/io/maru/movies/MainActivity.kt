@@ -27,6 +27,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -901,186 +902,159 @@ private fun MoviesApp(
                             label = "android_movies_topbar_theater",
                         ) { theater ->
                         if (theater) {
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0f to Color(0xFF120E12),
-                                            1f to NetflixBlack,
-                                        )
-                                    )
-                                    .statusBarsPadding(),
+                                    .background(NetflixBlack)
+                                    .statusBarsPadding()
+                                    .height(60.dp)
+                                    .focusGroup()
+                                    .padding(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(64.dp)
-                                        .focusGroup()
-                                        .padding(horizontal = 20.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.ic_nanami_movies_logo),
-                                            contentDescription = "Nanami Movies",
-                                            modifier = Modifier.size(30.dp),
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_nanami_movies_logo),
+                                        contentDescription = "Nanami Movies",
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("nanami", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = NetflixRed)
+                                        Text("movies", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState())
+                                        .focusGroup(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    MoviesNavTab.entries.forEach { navItem ->
+                                        val isSelected = selectedTab == navItem
+                                        val indicatorWidth by animateDpAsState(
+                                            targetValue = if (isSelected) 26.dp else 0.dp,
+                                            animationSpec = tween(180),
+                                            label = "tv_movies_tab_underline",
                                         )
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("nanami", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = NetflixRed)
-                                            Text("movies", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .horizontalScroll(rememberScrollState())
-                                            .focusGroup(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        MoviesNavTab.entries.forEach { navItem ->
-                                            val isSelected = selectedTab == navItem
-                                            val pillBg by animateColorAsState(
-                                                targetValue = if (isSelected) NetflixRed.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f),
-                                                animationSpec = tween(180),
-                                                label = "tv_movies_tab_bg",
-                                            )
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = pillBg,
-                                                border = BorderStroke(1.dp, if (isSelected) NetflixRed.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.08f)),
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 999.dp, focusedScale = 1.05f)
-                                                    .clickable { selectedTab = navItem },
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = navItem.icon,
-                                                        contentDescription = navItem.title,
-                                                        tint = if (isSelected) NetflixRed else Color(0xFFE0E3EC),
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                    Text(
-                                                        text = navItem.title,
-                                                        color = if (isSelected) Color.White else Color(0xFFD5D8E4),
-                                                        fontSize = 13.sp,
-                                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        val miniPlaying = playback?.takeIf { isPlayerMinimized }
-                                        if (miniPlaying != null) {
-                                            val miniLabel = miniPlaying.episode?.let { ep ->
-                                                "${miniPlaying.title.title} • S${ep.season}:E${ep.episode}"
-                                            } ?: miniPlaying.title.title
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = NetflixRed.copy(alpha = 0.18f),
-                                                border = BorderStroke(1.2.dp, NetflixRed.copy(alpha = 0.85f)),
-                                                modifier = Modifier
-                                                    .widthIn(max = 220.dp)
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 999.dp, focusedScale = 1.05f)
-                                                    .clickable { isPlayerMinimized = false },
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Icon(Icons.Default.PlayArrow, contentDescription = "Open Now Playing", tint = NetflixRed, modifier = Modifier.size(16.dp))
-                                                    Text(
-                                                        text = miniLabel,
-                                                        color = Color.White,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if (savedSimklAccounts.isNotEmpty()) {
-                                        Surface(
-                                            onClick = { selectedTab = MoviesNavTab.ACCOUNT },
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = NetflixCardBg,
-                                            border = BorderStroke(1.dp, if (accountKey != null) NetflixRed else NetflixBorder),
-                                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 18.dp),
+                                        Box(
+                                            modifier = Modifier
+                                                .height(42.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                                .clickable { selectedTab = navItem },
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.Center)
+                                                    .padding(horizontal = 12.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                                             ) {
-                                                if (activeSimklAccount?.avatarUrl != null && accountKey != null) {
-                                                    CrossfadeArtwork(
-                                                        model = activeSimklAccount?.avatarUrl,
-                                                        contentDescription = activeSimklAccount?.label,
-                                                        modifier = Modifier.size(20.dp).clip(CircleShape),
-                                                    )
-                                                } else {
-                                                    Icon(Icons.Default.PersonOutline, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(18.dp))
-                                                }
+                                                Icon(
+                                                    imageVector = navItem.icon,
+                                                    contentDescription = navItem.title,
+                                                    tint = if (isSelected) NetflixRed else Color(0xFF9EA3B2),
+                                                    modifier = Modifier.size(17.dp),
+                                                )
                                                 Text(
-                                                    text = if (accountKey != null) {
-                                                        activeSimklAccount?.username ?: activeSimklAccount?.label?.removePrefix("@") ?: "SIMKL"
-                                                    } else "Guest",
-                                                    color = Color.White,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
+                                                    text = navItem.title,
+                                                    color = if (isSelected) Color.White else Color(0xFFAEB3C2),
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
                                                     maxLines = 1,
                                                 )
                                             }
-                                        }
-                                    } else {
-                                        Surface(
-                                            onClick = { openSimklWebAuth(false) },
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = NetflixCardBg,
-                                            border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.7f)),
-                                            modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 18.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                Icon(Icons.Default.PersonOutline, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
-                                                Text("Sign In", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            if (indicatorWidth > 0.dp) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .width(indicatorWidth)
+                                                        .height(2.5.dp)
+                                                        .background(NetflixRed),
+                                                )
                                             }
                                         }
                                     }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(1.dp)
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                0f to Color.Transparent,
-                                                0.2f to NetflixRed.copy(alpha = 0.42f),
-                                                0.8f to NetflixRed.copy(alpha = 0.25f),
-                                                1f to Color.Transparent,
+
+                                    val miniPlaying = playback?.takeIf { isPlayerMinimized }
+                                    if (miniPlaying != null) {
+                                        val miniLabel = miniPlaying.episode?.let { ep ->
+                                            "${miniPlaying.title.title} • S${ep.season}:E${ep.episode}"
+                                        } ?: miniPlaying.title.title
+                                        Row(
+                                            modifier = Modifier
+                                                .widthIn(max = 220.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                                .background(Color(0xFF171820))
+                                                .clickable { isPlayerMinimized = false }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = "Open Now Playing", tint = NetflixRed, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = miniLabel,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
-                                        ),
-                                )
+                                        }
+                                    }
+                                }
+
+                                if (savedSimklAccounts.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                            .clickable { selectedTab = MoviesNavTab.ACCOUNT }
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (activeSimklAccount?.avatarUrl != null && accountKey != null) {
+                                            CrossfadeArtwork(
+                                                model = activeSimklAccount?.avatarUrl,
+                                                contentDescription = activeSimklAccount?.label,
+                                                modifier = Modifier.size(20.dp).clip(CircleShape),
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.PersonOutline, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(18.dp))
+                                        }
+                                        Text(
+                                            text = if (accountKey != null) {
+                                                activeSimklAccount?.username ?: activeSimklAccount?.label?.removePrefix("@") ?: "SIMKL"
+                                            } else "Guest",
+                                            color = Color.White,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                                            .clickable { openSimklWebAuth(false) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(Icons.Default.PersonOutline, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(16.dp))
+                                        Text("Sign In", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         } else {
                         TopAppBar(

@@ -4,6 +4,7 @@ import android.widget.DesktopToastBus
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -761,370 +762,357 @@ internal fun MoviesTheaterTopBar(
         }
     }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color(0xFF120E12),
-                    1f to NetflixBlack
-                )
-            )
+            .background(NetflixBlack)
+            .height(if (isSubScreen) 54.dp else 60.dp)
+            .focusGroup()
+            .padding(horizontal = 22.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (isSubScreen) 58.dp else 66.dp)
-                .focusGroup()
-                .padding(horizontal = 22.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                .clickable(onClick = onHomeClick)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 10.dp, focusedScale = 1.04f)
-                    .clickable(onClick = onHomeClick)
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-            ) {
-                if (brandIcon != null) {
-                    Image(
-                        bitmap = brandIcon,
-                        contentDescription = "Nanami Movies",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = NetflixRed, fontWeight = FontWeight.ExtraBold)) { append("nanami") }
-                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) { append("movies") }
-                    },
-                    fontSize = 17.sp,
-                    maxLines = 1
+            if (brandIcon != null) {
+                Image(
+                    bitmap = brandIcon,
+                    contentDescription = "Nanami Movies",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(28.dp)
                 )
             }
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = NetflixRed, fontWeight = FontWeight.ExtraBold)) { append("nanami") }
+                    withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) { append("movies") }
+                },
+                fontSize = 17.sp,
+                maxLines = 1
+            )
+        }
 
-            if (isSubScreen) {
-                MoviesTheaterTopActionPill(
-                    label = "Back",
-                    accentColor = NetflixRed,
-                    onClick = onBackClick,
-                    leadingIcon = { MoviesTheaterBackTriangleIcon(tint = Color.White) }
-                )
-                MoviesTheaterTopActionPill(
-                    label = "Home",
-                    accentColor = NetflixRed,
-                    onClick = onHomeClick,
-                    leadingIcon = { Icon(Icons.Filled.Home, contentDescription = null, tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp)) }
-                )
-            } else {
-                Row(
-                    modifier = Modifier.focusGroup(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MoviesDesktopTab.entries.forEach { tab ->
-                        val selected = tab == activeTab
-                        val pillBg by animateColorAsState(
-                            targetValue = if (selected) NetflixRed.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f),
-                            animationSpec = tween(180),
-                            label = "movies_theater_tab_bg"
-                        )
-                        val contentTint by animateColorAsState(
-                            targetValue = if (selected) NetflixRed else Color(0xFFE0E3EC),
-                            animationSpec = tween(180),
-                            label = "movies_theater_tab_tint"
-                        )
-                        val badge = if (tab == MoviesDesktopTab.LIST) activeDownloadCount else 0
-
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = pillBg,
-                            border = BorderStroke(1.dp, if (selected) NetflixRed.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.07f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 999.dp, focusedScale = 1.05f)
-                                .clickable { onSelectTab(tab) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.label,
-                                    tint = contentTint,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = tab.label,
-                                    color = if (selected) Color.White else Color(0xFFD5D8E4),
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                                if (badge > 0) {
-                                    Surface(shape = CircleShape, color = NetflixRed) {
-                                        Text(
-                                            text = if (badge > 99) "99+" else badge.toString(),
-                                            color = Color.White,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Black,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = !nowPlayingLabel.isNullOrBlank(),
-                enter = fadeIn(tween(180)) + slideInHorizontally(tween(200)) { -it / 3 },
-                exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -it / 3 }
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = NetflixRed.copy(alpha = 0.18f),
-                    border = BorderStroke(1.2.dp, NetflixRed.copy(alpha = 0.85f)),
-                    modifier = Modifier
-                        .widthIn(max = 240.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 999.dp, focusedScale = 1.05f)
-                        .clickable(onClick = onExpandNowPlaying)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (nowPlayingPaused) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = "Open Now Playing",
-                            tint = NetflixRed,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = nowPlayingLabel.orEmpty(),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.weight(1f))
-
+        if (isSubScreen) {
+            MoviesTheaterTopFlatAction(
+                label = "Back",
+                accentColor = NetflixRed,
+                onClick = onBackClick,
+                leadingIcon = { MoviesTheaterBackTriangleIcon(tint = Color.White) }
+            )
+            MoviesTheaterTopFlatAction(
+                label = "Home",
+                accentColor = NetflixRed,
+                onClick = onHomeClick,
+                leadingIcon = { Icon(Icons.Filled.Home, contentDescription = null, tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp)) }
+            )
+        } else {
             Row(
                 modifier = Modifier.focusGroup(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (!isSubScreen && onRefreshClick != null) {
-                    MoviesTheaterTopIconButton(
-                        contentDescription = "Refresh",
-                        accentColor = NetflixRed,
-                        enabled = !isRefreshing,
-                        onClick = onRefreshClick
-                    ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(color = NetflixRed, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Color(0xFFDCE0EC), modifier = Modifier.size(17.dp))
-                        }
-                    }
-                }
-
-                if (!isSubScreen && (activeTab != MoviesDesktopTab.ACCOUNT || isLoggedIn || savedAccounts.isNotEmpty())) {
-                    Box {
-                        Surface(
-                            shape = CircleShape,
-                            color = NetflixCardBg,
-                            border = BorderStroke(1.dp, if (isLoggedIn) NetflixRed.copy(alpha = 0.8f) else NetflixBorder),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 999.dp, focusedScale = 1.04f)
-                                .clickable {
-                                    if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
-                                    else menuExpanded = true
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (activeAccount?.avatarUrl != null && isLoggedIn) {
-                                    CrossfadeArtwork(
-                                        model = activeAccount.avatarUrl,
-                                        contentDescription = activeAccount.label,
-                                        modifier = Modifier.size(19.dp).clip(CircleShape)
-                                    )
-                                } else {
-                                    Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(18.dp))
-                                }
-                                Text(
-                                    text = if (isLoggedIn) {
-                                        activeAccount?.username ?: activeAccount?.label?.removePrefix("@") ?: "SIMKL"
-                                    } else if (savedAccounts.isNotEmpty()) "Guest" else "Sign In",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                            modifier = Modifier.background(NetflixSurface).widthIn(min = 215.dp)
-                        ) {
-                            savedAccounts.forEach { acc ->
-                                val isActive = isLoggedIn && activeAccount?.id == acc.id
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (isActive) "${acc.label} (Active)" else acc.label,
-                                            color = if (isActive) NetflixRed else Color.White,
-                                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
-                                            fontSize = 13.sp
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        if (!isActive) onSwitchAccount(acc)
-                                    }
-                                )
-                            }
-                            HorizontalDivider(color = NetflixBorder)
-                            DropdownMenuItem(
-                                text = { Text("Add SIMKL Account", color = NetflixMatchGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onSignInClick()
-                                }
-                            )
-                            if (isLoggedIn) {
-                                DropdownMenuItem(
-                                    text = { Text("Switch to Guest Mode", color = NetflixTextMuted, fontSize = 13.sp) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onUseGuest()
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(modifier = Modifier.width(1.dp).height(22.dp).background(Color.White.copy(alpha = 0.14f)))
-
-                MoviesTheaterTopIconButton(
-                    contentDescription = "Volume Down",
-                    accentColor = NetflixRed,
-                    onClick = onSystemVolumeDown
-                ) {
-                    Icon(Icons.Filled.Remove, contentDescription = "Volume Down", tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp))
-                }
-                MoviesTheaterTopIconButton(
-                    contentDescription = "Volume Up",
-                    accentColor = NetflixRed,
-                    onClick = onSystemVolumeUp
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = "Volume Up", tint = Color(0xFFDCE0EC), modifier = Modifier.size(16.dp))
-                }
-                if (!isSubScreen) {
-                    MoviesTheaterTopIconButton(
-                        contentDescription = "Back",
-                        accentColor = NetflixRed,
-                        onClick = onBackClick
-                    ) {
-                        MoviesTheaterBackTriangleIcon(tint = Color(0xFFDCE0EC))
-                    }
-                }
-                if (canEnterPip) {
-                    MoviesTheaterTopIconButton(
-                        contentDescription = "Picture in Picture",
-                        accentColor = NetflixMatchGreen,
-                        onClick = onPipClick
-                    ) {
-                        Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = NetflixMatchGreen, modifier = Modifier.size(16.dp))
-                    }
-                }
-                MoviesTheaterTopIconButton(
-                    contentDescription = if (exitArmed) "Press X again to close" else "Close App",
-                    accentColor = if (exitArmed) Color(0xFFFF6B6B) else NetflixRed,
-                    highlighted = exitArmed,
-                    onClick = {
-                        if (exitArmed) {
-                            exitArmed = false
-                            onExitClick()
-                        } else {
-                            exitArmed = true
-                            DesktopToastBus.emit("Press X again to close the app")
-                        }
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close App",
-                        tint = if (exitArmed) Color(0xFFFF6B6B) else Color(0xFFDCE0EC),
-                        modifier = Modifier.size(16.dp)
+                MoviesDesktopTab.entries.forEach { tab ->
+                    val selected = tab == activeTab
+                    val interaction = remember { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    val contentTint by animateColorAsState(
+                        targetValue = if (selected) NetflixRed else if (hovered) Color.White else Color(0xFF9EA3B2),
+                        animationSpec = tween(140),
+                        label = "movies_theater_tab_tint"
                     )
+                    val indicatorWidth by animateDpAsState(
+                        targetValue = if (selected) 26.dp else 0.dp,
+                        animationSpec = tween(180),
+                        label = "movies_theater_tab_underline"
+                    )
+                    val badge = if (tab == MoviesDesktopTab.LIST) activeDownloadCount else 0
+
+                    Box(
+                        modifier = Modifier
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                            .background(if (hovered) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+                            .clickable(interactionSource = interaction, indication = null) { onSelectTab(tab) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = contentTint,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = tab.label,
+                                color = if (selected) Color.White else if (hovered) Color.White else Color(0xFFAEB3C2),
+                                fontSize = 13.5.sp,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            if (badge > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(NetflixRed)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = if (badge > 99) "99+" else badge.toString(),
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+                        }
+                        if (indicatorWidth > 0.dp) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .width(indicatorWidth)
+                                    .height(2.5.dp)
+                                    .background(NetflixRed)
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        0.2f to NetflixRed.copy(alpha = 0.42f),
-                        0.8f to NetflixRed.copy(alpha = 0.25f),
-                        1f to Color.Transparent
-                    )
+        AnimatedVisibility(
+            visible = !nowPlayingLabel.isNullOrBlank(),
+            enter = fadeIn(tween(180)) + slideInHorizontally(tween(200)) { -it / 3 },
+            exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -it / 3 }
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 240.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                    .background(Color(0xFF171820))
+                    .clickable(onClick = onExpandNowPlaying)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = if (nowPlayingPaused) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = "Open Now Playing",
+                    tint = NetflixRed,
+                    modifier = Modifier.size(16.dp)
                 )
-        )
+                Text(
+                    text = nowPlayingLabel.orEmpty(),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Row(
+            modifier = Modifier.focusGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (!isSubScreen && onRefreshClick != null) {
+                MoviesTheaterTopIconButton(
+                    contentDescription = "Refresh",
+                    accentColor = NetflixRed,
+                    enabled = !isRefreshing,
+                    onClick = onRefreshClick
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(color = NetflixRed, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                    } else {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Color(0xFFDCE0EC), modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+
+            if (!isSubScreen && (activeTab != MoviesDesktopTab.ACCOUNT || isLoggedIn || savedAccounts.isNotEmpty())) {
+                Box {
+                    val accountInteraction = remember { MutableInteractionSource() }
+                    val accountHovered by accountInteraction.collectIsHoveredAsState()
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp, focusedScale = 1.0f)
+                            .background(if (accountHovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+                            .clickable(interactionSource = accountInteraction, indication = null) {
+                                if (!isLoggedIn && savedAccounts.isEmpty()) onSignInClick()
+                                else menuExpanded = true
+                            }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (activeAccount?.avatarUrl != null && isLoggedIn) {
+                            CrossfadeArtwork(
+                                model = activeAccount.avatarUrl,
+                                contentDescription = activeAccount.label,
+                                modifier = Modifier.size(19.dp).clip(CircleShape)
+                            )
+                        } else {
+                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = if (isLoggedIn) {
+                                activeAccount?.username ?: activeAccount?.label?.removePrefix("@") ?: "SIMKL"
+                            } else if (savedAccounts.isNotEmpty()) "Guest" else "Sign In",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.background(NetflixSurface).widthIn(min = 215.dp)
+                    ) {
+                        savedAccounts.forEach { acc ->
+                            val isActive = isLoggedIn && activeAccount?.id == acc.id
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isActive) "${acc.label} (Active)" else acc.label,
+                                        color = if (isActive) NetflixRed else Color.White,
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    if (!isActive) onSwitchAccount(acc)
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = NetflixBorder)
+                        DropdownMenuItem(
+                            text = { Text("Add SIMKL Account", color = NetflixMatchGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
+                            onClick = {
+                                menuExpanded = false
+                                onSignInClick()
+                            }
+                        )
+                        if (isLoggedIn) {
+                            DropdownMenuItem(
+                                text = { Text("Switch to Guest Mode", color = NetflixTextMuted, fontSize = 13.sp) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onUseGuest()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(Color.White.copy(alpha = 0.12f))
+            )
+
+            MoviesTheaterTopIconButton(
+                contentDescription = "Volume Down",
+                accentColor = NetflixRed,
+                onClick = onSystemVolumeDown
+            ) {
+                Icon(Icons.Filled.Remove, contentDescription = "Volume Down", tint = Color(0xFFD5D8E4), modifier = Modifier.size(17.dp))
+            }
+            MoviesTheaterTopIconButton(
+                contentDescription = "Volume Up",
+                accentColor = NetflixRed,
+                onClick = onSystemVolumeUp
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "Volume Up", tint = Color(0xFFD5D8E4), modifier = Modifier.size(17.dp))
+            }
+            if (!isSubScreen) {
+                MoviesTheaterTopIconButton(
+                    contentDescription = "Back",
+                    accentColor = NetflixRed,
+                    onClick = onBackClick
+                ) {
+                    MoviesTheaterBackTriangleIcon(tint = Color(0xFFD5D8E4))
+                }
+            }
+            if (canEnterPip) {
+                MoviesTheaterTopIconButton(
+                    contentDescription = "Picture in Picture",
+                    accentColor = NetflixMatchGreen,
+                    onClick = onPipClick
+                ) {
+                    Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = NetflixMatchGreen, modifier = Modifier.size(16.dp))
+                }
+            }
+            MoviesTheaterTopIconButton(
+                contentDescription = if (exitArmed) "Press X again to close" else "Close App",
+                accentColor = NetflixRed,
+                highlighted = exitArmed,
+                onClick = {
+                    if (exitArmed) {
+                        exitArmed = false
+                        onExitClick()
+                    } else {
+                        exitArmed = true
+                        DesktopToastBus.emit("Press X again to close the app")
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Close App",
+                    tint = if (exitArmed) Color.White else Color(0xFFD5D8E4),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun MoviesTheaterTopActionPill(
+private fun MoviesTheaterTopFlatAction(
     label: String,
     accentColor: Color,
     onClick: () -> Unit,
     leadingIcon: @Composable () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = Color.White.copy(alpha = 0.06f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .nanamiFocusHighlight(accentColor, cornerRadius = 999.dp, focusedScale = 1.05f)
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(4.dp))
+            .nanamiFocusHighlight(accentColor, cornerRadius = 4.dp, focusedScale = 1.0f)
+            .background(if (hovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            leadingIcon()
-            Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-        }
+        leadingIcon()
+        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1137,19 +1125,24 @@ private fun MoviesTheaterTopIconButton(
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
-    Surface(
-        shape = CircleShape,
-        color = if (highlighted) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f),
-        border = BorderStroke(1.dp, if (highlighted) accentColor else Color.White.copy(alpha = 0.10f)),
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Box(
         modifier = Modifier
             .size(34.dp)
-            .clip(CircleShape)
-            .nanamiFocusHighlight(accentColor, cornerRadius = 17.dp, focusedScale = 1.06f)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clip(RoundedCornerShape(4.dp))
+            .nanamiFocusHighlight(accentColor, cornerRadius = 4.dp, focusedScale = 1.0f)
+            .background(
+                when {
+                    highlighted -> accentColor
+                    hovered -> Color.White.copy(alpha = 0.09f)
+                    else -> Color.Transparent
+                }
+            )
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            icon()
-        }
+        icon()
     }
 }
 
