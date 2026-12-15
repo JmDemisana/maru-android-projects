@@ -49,11 +49,11 @@ internal fun MoviesSupportActions(context: Context) {
             downloadingUpdate = true
             downloadedApk = null
             downloadedLabel = null
-            updateStatus = "Downloading & verifying ${update.name}…"
+            updateStatus = "Downloading & verifying ${formatMoviesVersionLabel(update.name)}…"
             try {
                 val apk = MoviesUpdater.download(context, update, allowSameCode = allowSameCode)
                 downloadedApk = apk
-                downloadedLabel = update.name
+                downloadedLabel = formatMoviesVersionLabel(update.name)
                 installApk(apk)
             } catch (e: CancellationException) {
                 throw e
@@ -71,7 +71,11 @@ internal fun MoviesSupportActions(context: Context) {
             containerColor = NetflixSurface,
             title = {
                 Text(
-                    text = if (availableIsRotatorPrompt) "Install Rotator ${release.name}?" else "Nanami Movies ${release.name}",
+                    text = if (availableIsRotatorPrompt) {
+                        "Install ${formatMoviesVersionLabel(release.name)}?"
+                    } else {
+                        "Nanami Movies ${formatMoviesVersionLabel(release.name)}"
+                    },
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                 )
@@ -124,17 +128,19 @@ internal fun MoviesSupportActions(context: Context) {
                     }
                     scope.launch {
                         checkingUpdate = true
-                        updateStatus = if (MoviesUpdater.isRotatorChannel(context)) {
-                            "Checking Rotator & Stable updates…"
-                        } else {
-                            "Checking for updates…"
-                        }
+                        updateStatus = "Checking for updates…"
                         try {
-                            val next = MoviesUpdater.checkUpdate(context)
+                            val next = MoviesUpdater.checkStableUpdate()
                             val currentCode = MoviesUpdater.installedCode(context)
                             when {
-                                next == null -> updateStatus = "No update has been published yet."
-                                next.code <= currentCode -> updateStatus = "You're on the latest version."
+                                next == null -> updateStatus = "No release update has been published yet."
+                                next.code <= currentCode -> {
+                                    updateStatus = if (MoviesUpdater.isRotatorChannel(context)) {
+                                        "You're on ${formatMoviesVersionLabel(MoviesUpdater.installedVersionName(context))} (ahead of ${formatMoviesVersionLabel(next.name)})."
+                                    } else {
+                                        "You're on the latest version (${formatMoviesVersionLabel(next.name)})."
+                                    }
+                                }
                                 else -> {
                                     availableAllowSameCode = false
                                     availableIsRotatorPrompt = false
@@ -203,10 +209,12 @@ internal fun MoviesSupportActions(context: Context) {
                         val currentCode = MoviesUpdater.installedCode(context)
                         when {
                             release == null -> updateStatus = "No Rotator build has been published yet."
+                            release.code == currentCode ->
+                                updateStatus = "Already on latest ${formatMoviesVersionLabel(release.name)}."
                             release.code < currentCode ->
                                 updateStatus = "Installed build (#$currentCode) is already newer than latest ${formatMoviesVersionLabel(release.name)} (#${release.code})."
                             else -> {
-                                availableAllowSameCode = true
+                                availableAllowSameCode = false
                                 availableIsRotatorPrompt = true
                                 availableUpdate = release
                                 updateStatus = "${formatMoviesVersionLabel(release.name)} is ready to install."

@@ -1465,13 +1465,14 @@ private fun MoviesApp(
                         if (release == null || release.code <= installedVersionCode) {
                             remoteUpdateStatus = "No newer APK published yet. You can check the Releases page."
                         } else {
-                            remoteUpdateStatus = "Downloading v${release.name}…"
+                            val releaseLabel = formatMoviesVersionLabel(release.name)
+                            remoteUpdateStatus = "Downloading $releaseLabel…"
                             val apk = MoviesUpdater.download(activity, release)
                             remoteUpdateStatus = "Opening Android installer…"
                             if (!MoviesUpdater.install(activity, apk)) {
                                 remoteUpdateStatus = "Allow unknown app installs, then tap Update again."
                             } else {
-                                remoteUpdateStatus = "Installer opened for v${release.name}."
+                                remoteUpdateStatus = "Installer opened for $releaseLabel."
                             }
                         }
                     } catch (e: CancellationException) {

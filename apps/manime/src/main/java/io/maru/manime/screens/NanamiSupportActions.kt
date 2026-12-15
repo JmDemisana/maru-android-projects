@@ -69,12 +69,12 @@ internal fun NanamiSupportActions() {
         updateBusy = true
         downloadedApk = null
         downloadedLabel = null
-        updateText = "Downloading and verifying ${release.version}…"
+        updateText = "Downloading and verifying ${formatNanamiVersionLabel(release.version)}…"
         scope.launch {
             try {
                 val apk = NanamiUpdater.download(context, release, allowSameCode = allowSameCode)
                 downloadedApk = apk
-                downloadedLabel = release.version
+                downloadedLabel = formatNanamiVersionLabel(release.version)
                 install(apk)
             } catch (e: CancellationException) {
                 throw e
@@ -156,17 +156,20 @@ internal fun NanamiSupportActions() {
                     downloadedApk = null
                     downloadedLabel = null
                     updateBusy = true
-                    updateText = if (NanamiUpdater.isRotatorChannel(context)) {
-                        "Checking Rotator & Stable updates…"
-                    } else {
-                        "Checking for updates…"
-                    }
+                    updateText = "Checking for updates…"
                     scope.launch {
                         try {
-                            val release = NanamiUpdater.checkUpdate(context)
+                            val release = NanamiUpdater.checkStableUpdate()
+                            val currentCode = NanamiUpdater.installedCode(context)
                             updateText = when {
-                                release == null -> "No in-app update has been published yet."
-                                release.code <= NanamiUpdater.installedCode(context) -> "Nanami Anime is up to date."
+                                release == null -> "No release update has been published yet."
+                                release.code <= currentCode -> {
+                                    if (NanamiUpdater.isRotatorChannel(context)) {
+                                        "You're on ${formatNanamiVersionLabel(NanamiUpdater.installedVersionName(context))} (ahead of ${formatNanamiVersionLabel(release.version)})."
+                                    } else {
+                                        "Nanami Anime is up to date (${formatNanamiVersionLabel(release.version)})."
+                                    }
+                                }
                                 else -> {
                                     availableAllowSameCode = false
                                     availableIsRotatorPrompt = false
@@ -210,11 +213,14 @@ internal fun NanamiSupportActions() {
                             release == null -> {
                                 updateText = "No Rotator build has been published yet."
                             }
+                            release.code == currentCode -> {
+                                updateText = "Already on latest ${formatNanamiVersionLabel(release.version)}."
+                            }
                             release.code < currentCode -> {
                                 updateText = "Installed build (#$currentCode) is already newer than latest ${formatNanamiVersionLabel(release.version)} (#${release.code})."
                             }
                             else -> {
-                                availableAllowSameCode = true
+                                availableAllowSameCode = false
                                 availableIsRotatorPrompt = true
                                 availableUpdate = release
                                 updateText = "${formatNanamiVersionLabel(release.version)} is ready to install."
@@ -272,8 +278,8 @@ internal fun NanamiSupportActions() {
             onDismissRequest = { availableUpdate = null },
             title = {
                 Text(
-                    if (availableIsRotatorPrompt) "Install Rotator ${release.version}?"
-                    else "Nanami Anime ${release.version}"
+                    if (availableIsRotatorPrompt) "Install ${formatNanamiVersionLabel(release.version)}?"
+                    else "Nanami Anime ${formatNanamiVersionLabel(release.version)}"
                 )
             },
             text = {

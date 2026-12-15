@@ -1516,7 +1516,7 @@ fun AppNavigation(
                         if (release == null || release.code <= installedVersionCode) {
                             remoteUpdateStatus = "No newer APK published yet. You can check the Releases page."
                         } else {
-                            remoteUpdateStatus = "Downloading v${release.version}…"
+                            remoteUpdateStatus = "Downloading ${formatNanamiVersionLabel(release.version)}…"
                             val apk = NanamiUpdater.download(context, release)
                             remoteUpdateStatus = "Opening installer…"
                             val opened = NanamiUpdater.openInstaller(context, apk)
