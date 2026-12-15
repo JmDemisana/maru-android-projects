@@ -20,12 +20,16 @@ class AniListErrorHandlingTest {
     fun describeAniListSearchFailureReportsExactCauses() {
         val rateLimited = AniListRequestException(429, "Too Many Requests", retryAfterSeconds = 90)
         assertEquals(
-            "AniList API rate limits were triggered. Trying again after 90 seconds.",
+            ANILIST_RATE_LIMIT_MESSAGE,
             describeAniListSearchFailure(rateLimited)
         )
         assertEquals(
-            "AniList API rate limits were triggered. Trying again in 42s…",
+            "$ANILIST_RATE_LIMIT_MESSAGE\nTrying again in 42s…",
             describeAniListSearchFailure(rateLimited, countdownSeconds = 42)
+        )
+        assertEquals(
+            ANILIST_RATE_LIMIT_MESSAGE,
+            describeAniListFailure(rateLimited, "Couldn't load Home right now.")
         )
 
         val slowNet = describeAniListSearchFailure(SocketTimeoutException("timeout"))

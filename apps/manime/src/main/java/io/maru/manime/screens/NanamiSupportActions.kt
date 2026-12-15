@@ -30,6 +30,7 @@ import io.maru.manime.CrunchyTeal
 import io.maru.manime.MaruTextMuted
 import io.maru.manime.NanamiRelease
 import io.maru.manime.NanamiUpdater
+import io.maru.manime.formatNanamiVersionLabel
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.tv.nanamiFocusHighlight
 import kotlinx.coroutines.CancellationException

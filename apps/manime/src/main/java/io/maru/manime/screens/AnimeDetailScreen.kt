@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -479,12 +480,15 @@ fun AnimeDetailScreen(
     var castList by remember(currentMedia.mediaId) { mutableStateOf<List<CastMember>>(emptyList()) }
     var isCastLoading by remember(currentMedia.mediaId) { mutableStateOf(true) }
     var castLoadFailed by remember(currentMedia.mediaId) { mutableStateOf(false) }
+    var castLoadError by remember(currentMedia.mediaId) { mutableStateOf<Throwable?>(null) }
     var retryCast by remember(currentMedia.mediaId) { mutableIntStateOf(0) }
     var fetchedSimilarAnime by remember { mutableStateOf<List<AnimeMedia>>(emptyList()) }
     val similarAnime = remember(fetchedSimilarAnime, hideNsfwContent) {
         fetchedSimilarAnime.filterNsfw(hideNsfwContent)
     }
     var isSimilarLoading by remember { mutableStateOf(true) }
+    var similarLoadError by remember(currentMedia.mediaId) { mutableStateOf<Throwable?>(null) }
+    var retrySimilar by remember(currentMedia.mediaId) { mutableIntStateOf(0) }
     var friendsStatus by remember { mutableStateOf<List<FriendAnimeStatus>>(emptyList()) }
     var isFriendsLoading by remember { mutableStateOf(true) }
     var isEpisodeInfoLoading by remember { mutableStateOf(true) }
@@ -493,6 +497,7 @@ fun AnimeDetailScreen(
     var activeStaffWorks by remember { mutableStateOf<StaffWorks?>(null) }
     var isStaffLoading by remember { mutableStateOf(false) }
     var staffLoadFailed by remember { mutableStateOf(false) }
+    var staffLoadError by remember { mutableStateOf<Throwable?>(null) }
     var retryStaff by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(currentMedia.mediaId) {
@@ -532,29 +537,53 @@ fun AnimeDetailScreen(
             isEpisodeInfoLoading = false
         }
         launch {
+            similarLoadError = null
             try {
                 fetchedSimilarAnime = withContext(Dispatchers.IO) {
                     AniListClient.getSimilarAnime(currentMedia.mediaId)
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 fetchedSimilarAnime = emptyList()
+                similarLoadError = e
             } finally {
                 isSimilarLoading = false
             }
         }
     }
 
+    LaunchedEffect(currentMedia.mediaId, retrySimilar) {
+        if (retrySimilar == 0) return@LaunchedEffect
+        isSimilarLoading = true
+        similarLoadError = null
+        try {
+            fetchedSimilarAnime = withContext(Dispatchers.IO) {
+                AniListClient.getSimilarAnime(currentMedia.mediaId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fetchedSimilarAnime = emptyList()
+            similarLoadError = e
+        } finally {
+            isSimilarLoading = false
+        }
+    }
+
     LaunchedEffect(currentMedia.mediaId, retryCast, anilistToken) {
         isCastLoading = true
         castLoadFailed = false
+        castLoadError = null
         try {
             castList = withContext(Dispatchers.IO) {
                 AniListClient.getCast(currentMedia.mediaId, anilistToken.ifBlank { null })
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             castLoadFailed = true
+            castLoadError = e
         }
         isCastLoading = false
     }
@@ -713,12 +742,14 @@ fun AnimeDetailScreen(
         activeStaffWorks = null
         isStaffLoading = true
         staffLoadFailed = false
+        staffLoadError = null
         try {
             activeStaffWorks = withContext(Dispatchers.IO) { AniListClient.getStaffWorks(actor.id) }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             staffLoadFailed = true
+            staffLoadError = e
         }
         isStaffLoading = false
     }
@@ -1897,8 +1928,28 @@ fun AnimeDetailScreen(
                                         }
                                     } else if (castList.isEmpty()) {
                                         item(key = "wide_cast_empty") {
-                                            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                                                Text("No voice cast listed yet.", color = MaruTextMuted, fontSize = 13.sp)
+                                            Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp), contentAlignment = Alignment.Center) {
+                                                Column(
+                                                    modifier = Modifier.widthIn(max = 520.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (castLoadFailed) {
+                                                            describeAniListFailure(castLoadError, "Couldn't load voice cast right now.")
+                                                        } else {
+                                                            "No voice cast listed yet."
+                                                        },
+                                                        color = MaruTextMuted,
+                                                        fontSize = 13.sp,
+                                                        textAlign = TextAlign.Center
+                                                    )
+                                                    if (castLoadFailed) {
+                                                        TextButton(onClick = { retryCast++ }) {
+                                                            Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     } else {
@@ -2007,8 +2058,28 @@ fun AnimeDetailScreen(
                                         CircularProgressIndicator(color = CrunchyOrange)
                                     }
                                 } else if (similarAnime.isEmpty()) {
-                                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                        Text("No similar anime listed yet.", color = MaruTextMuted, fontSize = 13.sp)
+                                    Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                        Column(
+                                            modifier = Modifier.widthIn(max = 520.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (similarLoadError != null) {
+                                                    describeAniListFailure(similarLoadError, "Couldn't load similar anime right now.")
+                                                } else {
+                                                    "No similar anime listed yet."
+                                                },
+                                                color = MaruTextMuted,
+                                                fontSize = 13.sp,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            if (similarLoadError != null) {
+                                                TextButton(onClick = { retrySimilar++ }) {
+                                                    Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
                                     }
                                 } else {
                                     LazyVerticalGrid(
@@ -2693,15 +2764,30 @@ fun AnimeDetailScreen(
                     }
                     HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
                     if (castLoadFailed || (isCastLoading && retryCast > 0)) {
-                        TextButton(
-                            onClick = { retryCast++ },
-                            enabled = !isCastLoading,
-                            modifier = Modifier.align(Alignment.End)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.End
                         ) {
-                            Text(
-                                text = if (isCastLoading) "Retrying cast…" else "Retry cast lookup",
-                                color = CrunchyOrange
-                            )
+                            if (castLoadFailed && (isAniListRateLimitError(castLoadError) || AniListClient.isRateLimited)) {
+                                Text(
+                                    text = ANILIST_RATE_LIMIT_MESSAGE,
+                                    color = MaruTextMuted,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                )
+                            }
+                            TextButton(
+                                onClick = { retryCast++ },
+                                enabled = !isCastLoading
+                            ) {
+                                Text(
+                                    text = if (isCastLoading) "Retrying cast…" else "Retry cast lookup",
+                                    color = CrunchyOrange
+                                )
+                            }
                         }
                     }
                 }
@@ -3721,11 +3807,19 @@ fun AnimeDetailScreen(
                         } else {
                             val works = activeStaffWorks?.works.orEmpty().filterNsfw(hideNsfwContent)
                             if (works.isEmpty()) {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                    Column(
+                                        modifier = Modifier.widthIn(max = 520.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
                                         Text(
-                                            if (staffLoadFailed) "Couldn't load anime credits." else "No anime credits to show.",
-                                            color = MaruTextMuted
+                                            text = if (staffLoadFailed) {
+                                                describeAniListFailure(staffLoadError, "Couldn't load anime credits.")
+                                            } else {
+                                                "No anime credits to show."
+                                            },
+                                            color = MaruTextMuted,
+                                            textAlign = TextAlign.Center
                                         )
                                         if (staffLoadFailed) {
                                             TextButton(onClick = { retryStaff++ }) { Text("Try again", color = CrunchyOrange) }

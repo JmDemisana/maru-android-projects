@@ -773,14 +773,14 @@ private fun NanamiRealAndroidDesktopApp(
             playbackController.minimize()
             return true
         }
-        if (showWhatsNewDialog) {
-            showWhatsNewDialog = false
+        if (showWhatsNew) {
+            showWhatsNew = false
             return true
         }
         val notice = activeRemoteNotice
         if (notice != null && notice.dismissible) {
             activeRemoteNotice = null
-            if (notice.showOnce) scope.launch { prefs.markRemoteNoticeDismissed(notice.id) }
+            if (notice.showOnce) scope.launch { prefs.dismissNoticeId(notice.id) }
             return true
         }
         if (showQrAuthDialog) {

@@ -818,8 +818,8 @@ private fun NanamiMoviesDesktopApp(
             playbackController.minimize()
             return true
         }
-        if (showWhatsNewDialog) {
-            showWhatsNewDialog = false
+        if (showWhatsNew) {
+            showWhatsNew = false
             return true
         }
         val notice = activeRemoteNotice

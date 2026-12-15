@@ -436,7 +436,11 @@ fun SearchScreen(
                             }
                         } else if (browseLoadFailed) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "browse_error") {
-                                SearchMessage("Couldn't load this category.", "Try again", onRetryBrowse)
+                                SearchMessage(
+                                    describeAniListFailure(null, "Couldn't load this category."),
+                                    "Try again",
+                                    onRetryBrowse
+                                )
                             }
                         } else if (filteredBrowseItems.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "browse_empty") {
@@ -586,7 +590,9 @@ private fun CrunchyChip(
 private fun SearchMessage(message: String, action: String? = null, onAction: () -> Unit = {}) {
     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(message, color = MaruTextMuted, textAlign = TextAlign.Center)

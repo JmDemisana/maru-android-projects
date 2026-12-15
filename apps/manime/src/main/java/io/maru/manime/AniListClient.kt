@@ -1,16 +1,29 @@
 ﻿package io.maru.manime
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 internal fun aniListVariables(variables: Map<String, Any?>): JSONObject = JSONObject().apply {
     for ((key, value) in variables) if (value != null) put(key, JSONObject.wrap(value))
@@ -78,23 +91,26 @@ internal fun parseAniListRetryAfterSeconds(
     return defaultSeconds
 }
 
-internal fun describeAniListSearchFailure(
+internal const val ANILIST_RATE_LIMIT_MESSAGE =
+    "Results cannot be loaded at the moment. That's not your internet, that is AniList hitting rate limits. There's probably a lot of people currently using the app. This doesn't happen often."
+
+internal fun isAniListRateLimitError(error: Throwable?): Boolean =
+    (error as? AniListRequestException)?.status == 429
+
+internal fun describeAniListFailure(
     error: Throwable?,
+    fallback: String,
     countdownSeconds: Int? = null
 ): String {
-    if (error == null) return "Couldn't load search results."
-    if (error is AniListRequestException) {
-        if (error.status == 429) {
-            val secs = (countdownSeconds ?: error.retryAfterSeconds ?: 90).coerceAtLeast(1)
-            return if (countdownSeconds != null && countdownSeconds > 0) {
-                "AniList API rate limits were triggered. Trying again in ${secs}s…"
-            } else {
-                "AniList API rate limits were triggered. Trying again after ${secs} seconds."
-            }
+    if (isAniListRateLimitError(error) || (error == null && AniListClient.isRateLimited)) {
+        return if (countdownSeconds != null && countdownSeconds > 0) {
+            "$ANILIST_RATE_LIMIT_MESSAGE\nTrying again in ${countdownSeconds}s…"
+        } else {
+            ANILIST_RATE_LIMIT_MESSAGE
         }
-        if (error.status in 500..599) {
-            return "AniList servers are temporarily unavailable (HTTP ${error.status})."
-        }
+    }
+    if (error is AniListRequestException && error.status in 500..599) {
+        return "AniList servers are temporarily unavailable (HTTP ${error.status})."
     }
     return when (error) {
         is java.net.SocketTimeoutException,
@@ -102,8 +118,20 @@ internal fun describeAniListSearchFailure(
         is java.net.UnknownHostException,
         is java.net.ConnectException,
         is java.net.NoRouteToHostException -> "Couldn't connect to AniList. Check your internet connection."
-        else -> "Couldn't load search results. Your network might be too slow."
+        else -> fallback
     }
+}
+
+internal fun describeAniListSearchFailure(
+    error: Throwable?,
+    countdownSeconds: Int? = null
+): String {
+    if (error == null && !AniListClient.isRateLimited) return "Couldn't load search results."
+    return describeAniListFailure(
+        error = error,
+        fallback = "Couldn't load search results. Your network might be too slow.",
+        countdownSeconds = countdownSeconds
+    )
 }
 
 data class AnimeMedia(
@@ -444,6 +472,79 @@ object AniListClient {
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val dubCastCache = ConcurrentHashMap<Int, Boolean>()
 
+    // Rate-limit proofing: bounded LRU TTL cache + 6h stale-if-error + in-flight dedup + adaptive pacer.
+    private data class CachedGraphQL(
+        val dataJson: String,
+        val storedAtMs: Long,
+        val freshTtlMs: Long
+    )
+
+    private data class NetworkQueryResult(
+        val dataJson: String,
+        val fromStaleFallback: Boolean
+    )
+
+    private const val MAX_QUERY_CACHE_ENTRIES = 240
+    private const val PUBLIC_CACHE_TTL_MS = 5 * 60_000L
+    private const val AUTH_CACHE_TTL_MS = 90_000L
+    private const val STALE_IF_ERROR_TTL_MS = 6 * 60 * 60_000L
+
+    private val cacheLock = Any()
+    private val queryCache = object : LinkedHashMap<String, CachedGraphQL>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedGraphQL>?): Boolean {
+            return size > MAX_QUERY_CACHE_ENTRIES
+        }
+    }
+    private val inFlightLock = Any()
+    private val inFlightQueries = HashMap<String, CompletableDeferred<String>>()
+    private val clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val requestSemaphore = Semaphore(2)
+    private val pacerMutex = Mutex()
+    private var lastRequestAtMs = 0L
+    private val rateLimitRemaining = AtomicInteger(30)
+    private val rateLimitResetEpochSec = AtomicLong(0L)
+    private val rateLimitedUntilMs = AtomicLong(0L)
+
+    val isRateLimited: Boolean
+        get() = System.currentTimeMillis() < rateLimitedUntilMs.get()
+
+    fun rateLimitCooldownRemainingSec(): Int {
+        val leftMs = rateLimitedUntilMs.get() - System.currentTimeMillis()
+        return if (leftMs <= 0L) 0 else ((leftMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+    }
+
+    private fun buildQueryCacheKey(gql: String, varsJson: JSONObject, token: String?): String {
+        val authScope = if (token.isNullOrBlank()) "anon" else "tok:${token.hashCode()}"
+        val normalizedGql = gql.replace(Regex("\\s+"), " ").trim()
+        return "$authScope|$normalizedGql|$varsJson"
+    }
+
+    private fun getCachedEntry(key: String): CachedGraphQL? = synchronized(cacheLock) {
+        queryCache[key]
+    }
+
+    private fun putCachedEntry(key: String, entry: CachedGraphQL) = synchronized(cacheLock) {
+        queryCache[key] = entry
+    }
+
+    private fun invalidateCacheAfterMutation() = synchronized(cacheLock) {
+        val it = queryCache.entries.iterator()
+        while (it.hasNext()) {
+            val k = it.next().key
+            if (k.startsWith("tok:") || k.contains("Activity") || k.contains("MediaList") || k.contains("Viewer")) {
+                it.remove()
+            }
+        }
+    }
+
+    internal fun resetRateLimitAndCacheForTests() {
+        synchronized(cacheLock) { queryCache.clear() }
+        rateLimitRemaining.set(30)
+        rateLimitResetEpochSec.set(0L)
+        rateLimitedUntilMs.set(0L)
+    }
+
     suspend fun exchangeAuthCode(code: String): String? {
         val payload = JSONObject().apply {
             put("code", code)
@@ -478,12 +579,47 @@ object AniListClient {
         return if (s.isEmpty() || s.equals("null", ignoreCase = true)) null else s
     }
 
-    private suspend fun query(
+    private suspend fun paceNextRequest(isMutation: Boolean) {
+        val now = System.currentTimeMillis()
+        val cooldownLeftMs = rateLimitedUntilMs.get() - now
+        if (cooldownLeftMs > 0L) {
+            if (!isMutation && cooldownLeftMs > 8_000L) {
+                val secs = ((cooldownLeftMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                throw AniListRequestException(429, ANILIST_RATE_LIMIT_MESSAGE, secs)
+            }
+            delay(cooldownLeftMs + 250L)
+        }
+
+        val waitMs = pacerMutex.withLock {
+            val current = System.currentTimeMillis()
+            val remaining = rateLimitRemaining.get()
+            val resetEpoch = rateLimitResetEpochSec.get()
+            val nowSec = current / 1000L
+            val targetGapMs = when {
+                remaining <= 3 -> {
+                    val secsToReset = (resetEpoch - nowSec).coerceIn(2L, 65L)
+                    ((secsToReset * 1000L) / remaining.coerceAtLeast(1)).coerceIn(1_800L, 3_500L)
+                }
+                remaining <= 10 -> {
+                    val secsToReset = (resetEpoch - nowSec).coerceIn(1L, 65L)
+                    ((secsToReset * 1000L) / remaining.coerceAtLeast(1)).coerceIn(450L, 2_200L)
+                }
+                else -> 150L
+            }
+            val scheduledAt = maxOf(current, lastRequestAtMs + targetGapMs)
+            lastRequestAtMs = scheduledAt
+            (scheduledAt - current).coerceAtLeast(0L)
+        }
+        if (waitMs > 0L) delay(waitMs)
+    }
+
+    private suspend fun executeNetworkQuery(
         gql: String,
-        variables: Map<String, Any?> = emptyMap(),
-        token: String? = null
-    ): JSONObject {
-        val varsJson = aniListVariables(variables)
+        varsJson: JSONObject,
+        token: String?,
+        isMutation: Boolean,
+        staleFallback: String?
+    ): NetworkQueryResult {
         val body = JSONObject().apply {
             put("query", gql)
             put("variables", varsJson)
@@ -500,48 +636,163 @@ object AniListClient {
         var lastException: Exception? = null
         for (attempt in 0..1) {
             try {
-                val payload = client.newCall(request).readResponse { response ->
-                    val raw = response.body?.string()
-                    if (!response.isSuccessful) {
-                        val retryAfter = if (response.code == 429) {
-                            parseAniListRetryAfterSeconds(
-                                retryAfterHeader = response.header("Retry-After"),
-                                resetEpochHeader = response.header("X-RateLimit-Reset")
+                paceNextRequest(isMutation = isMutation)
+                val payload = requestSemaphore.withPermit {
+                    client.newCall(request).readResponse { response ->
+                        response.header("X-RateLimit-Remaining")?.trim()?.toIntOrNull()?.let { rem ->
+                            rateLimitRemaining.set(rem.coerceAtLeast(0))
+                        }
+                        response.header("X-RateLimit-Reset")?.trim()?.toLongOrNull()?.let { reset ->
+                            rateLimitResetEpochSec.set(reset)
+                        }
+                        val raw = response.body?.string()
+                        if (!response.isSuccessful) {
+                            val retryAfter = if (response.code == 429) {
+                                parseAniListRetryAfterSeconds(
+                                    retryAfterHeader = response.header("Retry-After"),
+                                    resetEpochHeader = response.header("X-RateLimit-Reset")
+                                )
+                            } else null
+                            if (response.code == 429 && retryAfter != null) {
+                                rateLimitRemaining.set(0)
+                                rateLimitedUntilMs.set(System.currentTimeMillis() + retryAfter * 1000L)
+                            }
+                            val error = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                                ?.optJSONArray("errors")?.optJSONObject(0)?.optNullableString("message")
+                            throw AniListRequestException(
+                                status = response.code,
+                                message = if (response.code == 429) ANILIST_RATE_LIMIT_MESSAGE else (error ?: "AniList HTTP ${response.code}"),
+                                retryAfterSeconds = retryAfter
                             )
-                        } else null
-                        val error = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
-                            ?.optJSONArray("errors")?.optJSONObject(0)?.optNullableString("message")
-                        throw AniListRequestException(
-                            status = response.code,
-                            message = error ?: "AniList HTTP ${response.code}",
-                            retryAfterSeconds = retryAfter
-                        )
+                        }
+                        if (rateLimitedUntilMs.get() in 1L..System.currentTimeMillis()) {
+                            rateLimitedUntilMs.set(0L)
+                        }
+                        raw ?: throw IllegalStateException("AniList returned an empty response")
                     }
-                    raw ?: throw IllegalStateException("AniList returned an empty response")
                 }
                 val json = JSONObject(payload)
                 val error = json.optJSONArray("errors")?.optJSONObject(0)
                 if (error != null) {
                     val status = error.optInt("status")
+                    if (status == 429) {
+                        rateLimitRemaining.set(0)
+                        rateLimitedUntilMs.set(System.currentTimeMillis() + 60_000L)
+                    }
                     throw AniListRequestException(
                         status = status,
-                        message = error.optString("message", "AniList request failed"),
-                        retryAfterSeconds = if (status == 429) 90 else null
+                        message = if (status == 429) ANILIST_RATE_LIMIT_MESSAGE else error.optString("message", "AniList request failed"),
+                        retryAfterSeconds = if (status == 429) 60 else null
                     )
                 }
-                return json.getJSONObject("data")
+                val dataObj = json.getJSONObject("data")
+                return NetworkQueryResult(dataObj.toString(), fromStaleFallback = false)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: AniListRequestException) {
                 lastException = e
                 val shouldRetry = attempt == 0 && (
                     e.status in setOf(502, 503, 504) ||
-                        (e.status == 429 && (e.retryAfterSeconds ?: 90) <= 3)
+                        (e.status == 429 && (e.retryAfterSeconds ?: 90) <= 10)
                     )
-                if (!shouldRetry) throw e
-                val waitMs = if (e.status == 429) ((e.retryAfterSeconds ?: 2) * 1000L) else 1_200L
-                kotlinx.coroutines.delay(waitMs)
+                if (shouldRetry) {
+                    val waitMs = if (e.status == 429) ((e.retryAfterSeconds ?: 3) * 1000L + 300L) else 1_200L
+                    delay(waitMs)
+                    continue
+                }
+                if (staleFallback != null && (e.status == 429 || e.status in 500..599)) {
+                    return NetworkQueryResult(staleFallback, fromStaleFallback = true)
+                }
+                throw e
+            } catch (e: IOException) {
+                lastException = e
+                if (staleFallback != null) {
+                    return NetworkQueryResult(staleFallback, fromStaleFallback = true)
+                }
+                throw e
             }
         }
+        if (staleFallback != null) {
+            return NetworkQueryResult(staleFallback, fromStaleFallback = true)
+        }
         throw lastException ?: IllegalStateException("AniList request failed")
+    }
+
+    private suspend fun query(
+        gql: String,
+        variables: Map<String, Any?> = emptyMap(),
+        token: String? = null
+    ): JSONObject {
+        val varsJson = aniListVariables(variables)
+        val isMutation = gql.trimStart().startsWith("mutation", ignoreCase = true)
+        if (isMutation) {
+            val result = executeNetworkQuery(
+                gql = gql,
+                varsJson = varsJson,
+                token = token,
+                isMutation = true,
+                staleFallback = null
+            )
+            invalidateCacheAfterMutation()
+            return JSONObject(result.dataJson)
+        }
+
+        val now = System.currentTimeMillis()
+        val cacheKey = buildQueryCacheKey(gql, varsJson, token)
+        val cached = getCachedEntry(cacheKey)
+        if (cached != null) {
+            val ageMs = now - cached.storedAtMs
+            if (ageMs in 0L..cached.freshTtlMs) {
+                return JSONObject(cached.dataJson)
+            }
+            if (isRateLimited && ageMs in 0L..STALE_IF_ERROR_TTL_MS) {
+                return JSONObject(cached.dataJson)
+            }
+        }
+
+        val staleEntry = cached?.takeIf { (now - it.storedAtMs) in 0L..STALE_IF_ERROR_TTL_MS }
+        val freshTtlMs = if (token.isNullOrBlank()) PUBLIC_CACHE_TTL_MS else AUTH_CACHE_TTL_MS
+
+        var ownedDeferred: CompletableDeferred<String>? = null
+        val sharedDeferred = synchronized(inFlightLock) {
+            inFlightQueries[cacheKey] ?: CompletableDeferred<String>().also {
+                inFlightQueries[cacheKey] = it
+                ownedDeferred = it
+            }
+        }
+
+        if (ownedDeferred != null) {
+            val owned = ownedDeferred!!
+            clientScope.launch {
+                try {
+                    val result = executeNetworkQuery(
+                        gql = gql,
+                        varsJson = varsJson,
+                        token = token,
+                        isMutation = false,
+                        staleFallback = staleEntry?.dataJson
+                    )
+                    val completedAt = System.currentTimeMillis()
+                    if (result.fromStaleFallback && staleEntry != null) {
+                        val graceTtl = ((completedAt - staleEntry.storedAtMs) + 30_000L).coerceAtMost(STALE_IF_ERROR_TTL_MS)
+                        putCachedEntry(cacheKey, staleEntry.copy(freshTtlMs = graceTtl))
+                    } else {
+                        putCachedEntry(cacheKey, CachedGraphQL(result.dataJson, completedAt, freshTtlMs))
+                    }
+                    owned.complete(result.dataJson)
+                } catch (t: Throwable) {
+                    owned.completeExceptionally(t)
+                } finally {
+                    synchronized(inFlightLock) {
+                        if (inFlightQueries[cacheKey] === owned) {
+                            inFlightQueries.remove(cacheKey)
+                        }
+                    }
+                }
+            }
+        }
+
+        return JSONObject(sharedDeferred.await())
     }
 
     fun isMangaOrNovel(obj: JSONObject): Boolean {
@@ -694,53 +945,55 @@ object AniListClient {
         mediaListEntry { id status score progress private notes updatedAt createdAt }
     """.trimIndent()
 
-    private suspend fun hydrateDubCastMap(mediaIds: Collection<Int>): Map<Int, Boolean> = coroutineScope {
-        val uncached = mediaIds.filter { it > 0 && !dubCastCache.containsKey(it) }.distinct()
+    private suspend fun hydrateDubCastMap(mediaIds: Collection<Int>): Map<Int, Boolean> {
+        if (isRateLimited || rateLimitRemaining.get() <= 12) return dubCastCache
+        val uncached = mediaIds
+            .filter { it > 0 && !dubCastCache.containsKey(it) && !KnownDubRegistry.isKnownDub(it) }
+            .distinct()
+            .take(50)
         if (uncached.isNotEmpty()) {
-            uncached.chunked(50).take(6).map { chunk ->
-                async {
-                    try {
-                        val data = query(
-                            """
-                            query (${'$'}ids: [Int]) {
-                              Page(page: 1, perPage: 50) {
-                                media(id_in: ${'$'}ids, type: ANIME) {
-                                  id
-                                  characters(perPage: 15, sort: [ROLE, RELEVANCE, ID]) {
-                                    edges { voiceActors(language: ENGLISH) { id } }
-                                  }
-                                }
-                              }
-                            }
-                            """.trimIndent(),
-                            mapOf("ids" to chunk)
-                        )
-                        val arr = data.optJSONObject("Page")?.optJSONArray("media") ?: return@async
-                        for (i in 0 until arr.length()) {
-                            val m = arr.optJSONObject(i) ?: continue
-                            val id = m.optInt("id")
-                            if (id <= 0) continue
-                            val edges = m.optJSONObject("characters")?.optJSONArray("edges")
-                            var found = false
-                            if (edges != null) {
-                                for (j in 0 until edges.length()) {
-                                    val vas = edges.optJSONObject(j)?.optJSONArray("voiceActors")
-                                    if (vas != null && vas.length() > 0) {
-                                        found = true
-                                        break
-                                    }
-                                }
-                            }
-                            dubCastCache[id] = found
-                            if (found) KnownDubRegistry.recordKnownDub(id)
+            try {
+                val data = query(
+                    """
+                    query (${'$'}ids: [Int]) {
+                      Page(page: 1, perPage: 50) {
+                        media(id_in: ${'$'}ids, type: ANIME) {
+                          id
+                          characters(perPage: 15, sort: [ROLE, RELEVANCE, ID]) {
+                            edges { voiceActors(language: ENGLISH) { id } }
+                          }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {}
+                      }
+                    }
+                    """.trimIndent(),
+                    mapOf("ids" to uncached)
+                )
+                val arr = data.optJSONObject("Page")?.optJSONArray("media")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val id = m.optInt("id")
+                        if (id <= 0) continue
+                        val edges = m.optJSONObject("characters")?.optJSONArray("edges")
+                        var found = false
+                        if (edges != null) {
+                            for (j in 0 until edges.length()) {
+                                val vas = edges.optJSONObject(j)?.optJSONArray("voiceActors")
+                                if (vas != null && vas.length() > 0) {
+                                    found = true
+                                    break
+                                }
+                            }
+                        }
+                        dubCastCache[id] = found
+                        if (found) KnownDubRegistry.recordKnownDub(id)
+                    }
                 }
-            }.awaitAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
         }
-        dubCastCache
+        return dubCastCache
     }
 
     private suspend fun hydrateDubCast(items: List<AnimeMedia>): List<AnimeMedia> {

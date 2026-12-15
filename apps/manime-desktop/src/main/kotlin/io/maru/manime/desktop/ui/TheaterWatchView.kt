@@ -726,28 +726,6 @@ private fun PlayerControlDeck(
                         .border(1.5.dp, Color.White, CircleShape)
                 )
             }
-
-            val hf = dragFraction ?: hoverFraction
-            if (hf != null && duration > 0.0) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color(0xE816181D),
-                    border = BorderStroke(1.dp, CrunchyOrange.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset {
-                            IntOffset(((barWidthPx * hf) - 26f).roundToInt().coerceIn(0, (barWidthPx - 54f).roundToInt().coerceAtLeast(0)), -26)
-                        }
-                ) {
-                    Text(
-                        text = formatClockSec(duration * hf),
-                        color = Color.White,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
         }
 
         // TRANSPORT ROW (Zero redundant internal volume slider; 100% 6-button remote navigable!)

@@ -1,9 +1,13 @@
 package io.maru.manime.desktop
 
 import android.content.Context
+import io.maru.manime.ANILIST_RATE_LIMIT_MESSAGE
+import io.maru.manime.AniListRequestException
 import io.maru.manime.AniListUser
 import io.maru.manime.MAnimePrefs
 import io.maru.manime.RemoteNoticeManager
+import io.maru.manime.describeAniListFailure
+import io.maru.manime.describeAniListSearchFailure
 import io.maru.manime.formatNanamiVersionLabel
 import io.maru.manime.desktop.engine.DesktopUpdater
 import io.maru.manime.desktop.engine.LibMpvPlayer
@@ -100,5 +104,22 @@ class DesktopCoreTest {
         assertFalse(parsedGasm.isRaw)
         val (_, cityEp) = HentaiCityResolver.parseTitleAndEpisode("Overflow Episode 2")
         assertEquals(2, cityEp)
+    }
+
+    @Test
+    fun aniListRateLimitMessagesAreFriendlyAndConsistent() {
+        val rateLimitErr = AniListRequestException(429, "Too Many Requests", retryAfterSeconds = 45)
+        assertEquals(
+            ANILIST_RATE_LIMIT_MESSAGE,
+            describeAniListFailure(rateLimitErr, "Fallback")
+        )
+        assertEquals(
+            ANILIST_RATE_LIMIT_MESSAGE,
+            describeAniListSearchFailure(rateLimitErr)
+        )
+        assertEquals(
+            "$ANILIST_RATE_LIMIT_MESSAGE\nTrying again in 30s…",
+            describeAniListSearchFailure(rateLimitErr, countdownSeconds = 30)
+        )
     }
 }

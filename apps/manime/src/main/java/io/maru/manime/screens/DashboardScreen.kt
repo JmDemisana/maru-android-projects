@@ -304,10 +304,12 @@ fun DashboardScreen(
     val curatedShelves = remember(selectedFilter) { curatedShelvesForFilter(selectedFilter) }
     val loadedShelves = remember(selectedFilter, hideNsfwContent) { mutableStateMapOf<String, List<AnimeMedia>>() }
     var isLoadingShelves by remember(selectedFilter, hideNsfwContent) { mutableStateOf(true) }
+    var shelfLoadError by remember(selectedFilter, hideNsfwContent) { mutableStateOf<Throwable?>(null) }
     var recommendedForYou by remember(librarySeeds, hideNsfwContent) { mutableStateOf<List<AnimeMedia>>(emptyList()) }
 
     LaunchedEffect(selectedFilter, hideNsfwContent, shelvesRefreshTick) {
         isLoadingShelves = true
+        shelfLoadError = null
         val nsfwTag = if (hideNsfwContent) "safe" else "all"
         val missing = mutableListOf<AnimeHomeShelf>()
         for (shelf in curatedShelves) {
@@ -341,7 +343,10 @@ fun DashboardScreen(
                         )
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        if (shelfLoadError == null || isAniListRateLimitError(e)) {
+                            shelfLoadError = e
+                        }
                         emptyMap()
                     }
                 }
@@ -819,10 +824,19 @@ fun DashboardScreen(
                             .padding(horizontal = 16.dp, vertical = 28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        val message = if (loadFailed) "Couldn't load Home right now." else "No anime to show yet."
-                        Text(message, color = MaruTextMuted)
+                        val message = when {
+                            isAniListRateLimitError(shelfLoadError) || AniListClient.isRateLimited -> ANILIST_RATE_LIMIT_MESSAGE
+                            loadFailed -> describeAniListFailure(shelfLoadError, "Couldn't load Home right now.")
+                            shelfLoadError != null -> describeAniListFailure(shelfLoadError, "Couldn't load Home right now.")
+                            else -> "No anime to show yet."
+                        }
+                        Text(
+                            text = message,
+                            color = MaruTextMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 520.dp)
+                        )
                         TextButton(onClick = {
-                            AnimeHomeShelfCache.clear()
                             shelvesRefreshTick++
                             onRefresh()
                         }, enabled = !isLoading) {
@@ -950,9 +964,16 @@ fun DashboardScreen(
                             .padding(horizontal = 16.dp, vertical = 28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("Couldn't load ${selectedFilter.label} anime right now.", color = MaruTextMuted)
+                        Text(
+                            text = describeAniListFailure(
+                                error = shelfLoadError,
+                                fallback = "Couldn't load ${selectedFilter.label} anime right now."
+                            ),
+                            color = MaruTextMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 520.dp)
+                        )
                         TextButton(onClick = {
-                            AnimeHomeShelfCache.clear()
                             shelvesRefreshTick++
                         }) {
                             Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
@@ -1171,6 +1192,7 @@ private fun AnimeHomeCollectionScreen(
     var requestTick by remember(shelf, hideNsfwContent) { mutableIntStateOf(0) }
     var loading by remember(shelf, hideNsfwContent) { mutableStateOf(true) }
     var error by remember(shelf, hideNsfwContent) { mutableStateOf(false) }
+    var loadError by remember(shelf, hideNsfwContent) { mutableStateOf<Throwable?>(null) }
 
     val formFactor = rememberDeviceFormFactor()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -1184,6 +1206,7 @@ private fun AnimeHomeCollectionScreen(
         if (!hasNextPage && titles.isNotEmpty()) return@LaunchedEffect
         loading = true
         error = false
+        loadError = null
         try {
             val pageResult = withContext(Dispatchers.IO) {
                 AniListClient.browseHomeShelf(
@@ -1204,8 +1227,9 @@ private fun AnimeHomeCollectionScreen(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             error = true
+            loadError = e
         }
         loading = false
     }
@@ -1244,8 +1268,16 @@ private fun AnimeHomeCollectionScreen(
             }
             error && titles.isEmpty() -> {
                 Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Couldn't load this collection.", color = MaruTextMuted, textAlign = TextAlign.Center)
+                    Column(
+                        modifier = Modifier.widthIn(max = 520.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = describeAniListFailure(loadError, "Couldn't load this collection."),
+                            color = MaruTextMuted,
+                            textAlign = TextAlign.Center
+                        )
                         TextButton(onClick = { requestTick++ }) {
                             Text("Try again", color = CrunchyOrange, fontWeight = FontWeight.Bold)
                         }

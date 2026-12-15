@@ -56,6 +56,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -1302,7 +1303,11 @@ fun AniListActivityCard(
                         }
                     }
                     if (repliesLoadFailed) {
-                        Text("Couldn't load replies.", color = MaruTextMuted, fontSize = 12.sp)
+                        Text(
+                            text = describeAniListFailure(null, "Couldn't load replies."),
+                            color = MaruTextMuted,
+                            fontSize = 12.sp
+                        )
                         TextButton(onClick = onRetryReplies) {
                             Text("Try again", color = CrunchyOrange)
                         }
@@ -1390,6 +1395,7 @@ fun AniListSocialScreen(
     var loadMoreJob by remember { mutableStateOf<Job?>(null) }
     var hasMore by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<Throwable?>(null) }
 
     var showPostComposer by remember { mutableStateOf(false) }
     var richReplyTarget by remember { mutableStateOf<AniListActivity?>(null) }
@@ -1413,6 +1419,7 @@ fun AniListSocialScreen(
         isLoadingMore = false
         isLoading = true
         loadFailed = false
+        loadError = null
         page = 1
         try {
             val fresh = withContext(Dispatchers.IO) {
@@ -1428,8 +1435,9 @@ fun AniListSocialScreen(
             hasMore = fresh.size >= 15
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             loadFailed = true
+            loadError = e
         } finally {
             isLoading = false
         }
@@ -1739,11 +1747,17 @@ fun AniListSocialScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 32.dp),
+                            .padding(horizontal = 16.dp, vertical = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Couldn't load AniList Social right now.", color = MaruTextMuted, fontSize = 13.sp)
+                        Text(
+                            text = describeAniListFailure(loadError, "Couldn't load AniList Social right now."),
+                            color = MaruTextMuted,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 520.dp)
+                        )
                         Button(
                             onClick = { reloadNonce++ },
                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black)

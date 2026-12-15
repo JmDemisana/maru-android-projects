@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
@@ -67,12 +68,14 @@ fun UserProfileScreen(
     var profile by remember(username, anilistToken) { mutableStateOf<AniListProfile?>(null) }
     var isLoading by remember(username, anilistToken) { mutableStateOf(true) }
     var profileLoadFailed by remember(username, anilistToken) { mutableStateOf(false) }
+    var profileLoadError by remember(username, anilistToken) { mutableStateOf<Throwable?>(null) }
     var retryProfile by remember { mutableIntStateOf(0) }
     var isTogglingFollow by remember { mutableStateOf(false) }
 
     var selectedTab by rememberSaveable(username) { mutableIntStateOf(0) }
     var watchlist by remember(username, token) { mutableStateOf<Map<String, List<AnimeMedia>>?>(null) }
     var watchlistLoadFailed by remember(username, token) { mutableStateOf(false) }
+    var watchlistLoadError by remember(username, token) { mutableStateOf<Throwable?>(null) }
     var retryWatchlist by remember { mutableIntStateOf(0) }
     var followersRevision by remember { mutableIntStateOf(0) }
     val showPeople = isActive && selectedTab != 0
@@ -86,14 +89,16 @@ fun UserProfileScreen(
     LaunchedEffect(username, anilistToken, retryProfile) {
         isLoading = true
         profileLoadFailed = false
+        profileLoadError = null
         try {
             profile = withContext(Dispatchers.IO) {
                 AniListClient.getUserProfile(username, token)
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             profileLoadFailed = true
+            profileLoadError = e
         }
         isLoading = false
     }
@@ -102,14 +107,16 @@ fun UserProfileScreen(
     val profileName = profile?.name
     LaunchedEffect(profileName, showWatchlist, token, retryWatchlist) {
         if (profileName == null || !showWatchlist || watchlist != null || watchlistLoadFailed) return@LaunchedEffect
+        watchlistLoadError = null
         try {
             watchlist = withContext(Dispatchers.IO) {
                 AniListClient.getUserList(profileName, token)
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             watchlistLoadFailed = true
+            watchlistLoadError = e
         }
     }
 
@@ -137,10 +144,21 @@ fun UserProfileScreen(
             IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 520.dp)
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    if (profileLoadFailed) "Couldn't load this AniList profile." else "User not found or profile is private.",
-                    color = MaruTextMuted
+                    text = if (profileLoadFailed) {
+                        describeAniListFailure(profileLoadError, "Couldn't load this AniList profile.")
+                    } else {
+                        "User not found or profile is private."
+                    },
+                    color = MaruTextMuted,
+                    textAlign = TextAlign.Center
                 )
                 if (profileLoadFailed) {
                     TextButton(onClick = { retryProfile++ }) {
@@ -399,8 +417,9 @@ fun UserProfileScreen(
                     }
 
                     if (watchlistLoadFailed) {
-                        ProfileListError("Couldn't load this watchlist.") {
+                        ProfileListError(describeAniListFailure(watchlistLoadError, "Couldn't load this watchlist.")) {
                             watchlistLoadFailed = false
+                            watchlistLoadError = null
                             retryWatchlist++
                         }
                     } else if (watchlist == null) {
@@ -444,7 +463,7 @@ fun UserProfileScreen(
                     }
 
                     if (people == null && list.loadFailed) {
-                        ProfileListError("Couldn't load this list.", list::loadNextPage)
+                        ProfileListError(describeAniListFailure(list.loadError, "Couldn't load this list."), list::loadNextPage)
                     } else if (people == null) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = CrunchyOrange)
@@ -499,9 +518,12 @@ fun UserProfileScreen(
 
 @Composable
 private fun ProfileListError(message: String, onRetry: () -> Unit) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(message, color = MaruTextMuted)
+    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.widthIn(max = 520.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(message, color = MaruTextMuted, textAlign = TextAlign.Center)
             TextButton(onClick = onRetry) { Text("Try again", color = CrunchyOrange) }
         }
     }
@@ -512,10 +534,12 @@ private class ProfilePeopleState {
     var nextPage by mutableStateOf<Int?>(1)
     var requestedPage by mutableStateOf<Int?>(1)
     var loadFailed by mutableStateOf(false)
+    var loadError by mutableStateOf<Throwable?>(null)
 
     fun loadNextPage() {
         if (requestedPage != null) return
         loadFailed = false
+        loadError = null
         requestedPage = nextPage
     }
 }
@@ -540,8 +564,9 @@ private fun rememberProfilePeople(
             state.nextPage = (requestedPage + 1).takeIf { result.hasNextPage }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             state.loadFailed = true
+            state.loadError = e
         }
         state.requestedPage = null
     }
