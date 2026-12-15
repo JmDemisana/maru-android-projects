@@ -771,150 +771,151 @@ internal fun MovieDetails(
     if (isWidescreen) {
         val leftColScroll = rememberScrollState()
         val rightListState = rememberLazyListState()
-        val leftColWidth = if (screenWidthDp >= 1240) 392.dp else 340.dp
+        val leftPaneWidth = if (screenWidthDp >= 1240) 432.dp else 376.dp
 
-        Column(
+        // 2-Column Widescreen Split: Hero backdrop stays crisp inside the Left Pane;
+        // Right Pane starts cleanly at the top with full height for Episodes / More Like This / Cast!
+        Row(
             modifier = modifier
                 .fillMaxSize()
                 .background(NetflixBlack)
                 .navigationBarsPadding(),
         ) {
-            // Compact Widescreen Hero Header (matching Nanami Anime's 2-column split!)
-            Box(Modifier.fillMaxWidth().height(234.dp)) {
-                if (!blocked) {
-                    CrossfadeArtwork(
-                        model = title.backdrop ?: title.poster,
-                        contentDescription = title.title,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0.0f to Color(0xC0000000),
-                                0.52f to Color(0x44000000),
-                                1.0f to Color(0x22000000),
-                            ),
-                        ),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color(0x55000000),
-                                0.52f to Color(0xA8000000),
-                                1f to NetflixBlack,
-                            ),
-                        ),
-                )
-                if (!isDesktop) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .statusBarsPadding()
-                            .padding(start = 12.dp, top = 6.dp)
-                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)
-                            .background(Color(0xB8101014), CircleShape),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            Column(
+                modifier = Modifier
+                    .width(leftPaneWidth)
+                    .fillMaxHeight()
+                    .focusGroup()
+                    .nanamiDragScroll(leftColScroll, Orientation.Vertical)
+                    .verticalScroll(leftColScroll)
+                    .padding(bottom = 44.dp + miniBottom),
+            ) {
+                Box(Modifier.fillMaxWidth().height(248.dp)) {
+                    if (!blocked) {
+                        CrossfadeArtwork(
+                            model = title.backdrop ?: title.poster,
+                            contentDescription = title.title,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
-                }
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(start = 26.dp, end = 26.dp, top = 40.dp, bottom = 14.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    if (!blocked && !title.poster.isNullOrBlank()) {
-                        Box(
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color(0x4D000000),
+                                    0.54f to Color(0xB4000000),
+                                    1f to NetflixBlack,
+                                ),
+                            ),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to Color.Transparent,
+                                    0.76f to Color.Transparent,
+                                    1f to NetflixBlack,
+                                ),
+                            ),
+                    )
+                    if (!isDesktop) {
+                        IconButton(
+                            onClick = onBack,
                             modifier = Modifier
-                                .width(108.dp)
-                                .aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(NetflixCardBg),
+                                .statusBarsPadding()
+                                .padding(start = 12.dp, top = 6.dp)
+                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp)
+                                .background(Color(0xB8101014), CircleShape),
                         ) {
-                            CrossfadeArtwork(
-                                model = title.poster,
-                                contentDescription = title.title,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                         }
                     }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(start = 22.dp, end = 22.dp, top = 40.dp, bottom = 14.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text(
-                            text = title.title,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color.White,
-                            lineHeight = 28.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val metaParts = remember(title, seasons, hasEnglishAudio) {
-                            buildList {
-                                title.rating?.takeIf { it > 0 }?.let { score ->
-                                    add("★ " + String.format(Locale.US, "%.1f", score))
-                                }
-                                title.year?.takeIf(String::isNotBlank)?.let(::add)
-                                if (title.kind == MovieKind.MOVIE) {
-                                    title.runtime?.takeIf(String::isNotBlank)?.let(::add)
-                                } else if (seasons.any { it > 0 }) {
-                                    val count = seasons.count { it > 0 }
-                                    add("$count " + if (count == 1) "Season" else "Seasons")
-                                }
-                                if (hasEnglishAudio == true) add("English")
+                        if (!blocked && !title.poster.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .width(98.dp)
+                                    .aspectRatio(2f / 3f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(NetflixCardBg),
+                            ) {
+                                CrossfadeArtwork(
+                                    model = title.poster,
+                                    contentDescription = title.title,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
                         }
-                        if (metaParts.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                             Text(
-                                text = metaParts.joinToString("  •  "),
-                                color = Color(0xFFD5D7E0),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
+                                text = title.title,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                lineHeight = 24.sp,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val metaParts = remember(title, seasons, hasEnglishAudio) {
+                                buildList {
+                                    title.rating?.takeIf { it > 0 }?.let { score ->
+                                        add("★ " + String.format(Locale.US, "%.1f", score))
+                                    }
+                                    title.year?.takeIf(String::isNotBlank)?.let(::add)
+                                    if (title.kind == MovieKind.MOVIE) {
+                                        title.runtime?.takeIf(String::isNotBlank)?.let(::add)
+                                    } else if (seasons.any { it > 0 }) {
+                                        val count = seasons.count { it > 0 }
+                                        add("$count " + if (count == 1) "Season" else "Seasons")
+                                    }
+                                    if (hasEnglishAudio == true) add("English")
+                                }
+                            }
+                            if (metaParts.isNotEmpty()) {
+                                Text(
+                                    text = metaParts.joinToString(" • "),
+                                    color = Color(0xFFD5D7E0),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            NetflixAdvisoryRow(advisory = advisory, compact = true)
                         }
-                        NetflixAdvisoryRow(advisory = advisory, compact = true)
                     }
                 }
-            }
 
-            // 2-Column Widescreen Split (Desktop, Tablet & Android TV)
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(26.dp),
-            ) {
                 Column(
                     modifier = Modifier
-                        .width(leftColWidth)
-                        .fillMaxHeight()
-                        .focusGroup()
-                        .nanamiDragScroll(leftColScroll, Orientation.Vertical)
-                        .verticalScroll(leftColScroll)
-                        .padding(top = 8.dp, bottom = 44.dp + miniBottom),
+                        .fillMaxWidth()
+                        .padding(start = 22.dp, end = 22.dp, top = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     metaSectionContent()
                 }
+            }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .focusGroup(),
-                ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+                    .padding(start = 10.dp, end = 24.dp, top = 12.dp)
+                    .focusGroup(),
+            ) {
                     if ((verified != null || hasOfflineMetadata) && !blocked) {
                         val visibleTabs = DetailsTab.entries.filter {
                             when (it) {
@@ -1100,7 +1101,6 @@ internal fun MovieDetails(
                             }
                         }
                     }
-                }
             }
         }
         return

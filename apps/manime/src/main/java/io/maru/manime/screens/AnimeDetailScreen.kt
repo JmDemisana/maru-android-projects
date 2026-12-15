@@ -928,142 +928,146 @@ fun AnimeDetailScreen(
             val leftColScroll = rememberScrollState()
             val rightEpListState = rememberLazyListState()
             val rightSimilarGridState = rememberLazyGridState()
-            val leftColWidth = if (screenWidthDp >= 1240) 392.dp else 340.dp
+            val leftPaneWidth = if (screenWidthDp >= 1240) 432.dp else 376.dp
 
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Widescreen Compact Hero Header (Desktop, Tablet & Android TV)
-                Box(
+            // 2-Column Widescreen Split: Hero backdrop stays crisp inside the Left Pane;
+            // Right Pane starts cleanly at the top with full height for Episodes / Cast / Related!
+            Row(modifier = Modifier.fillMaxSize()) {
+                // LEFT PINNED PANE (Independently scrollable, hero backdrop confined to pane width!)
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(234.dp)
+                        .width(leftPaneWidth)
+                        .fillMaxHeight()
+                        .focusGroup()
+                        .nanamiDragScroll(leftColScroll, Orientation.Vertical)
+                        .verticalScroll(leftColScroll)
+                        .padding(bottom = 44.dp + miniBottom)
                 ) {
-                    CrossfadeImage(
-                        model = currentMedia.bannerUrl ?: currentMedia.coverUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize()
-                    )
                     Box(
                         modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    0.0f to Color(0xC0000000),
-                                    0.52f to Color(0x44000000),
-                                    1.0f to Color(0x22000000)
-                                )
-                            )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color(0x55000000), Color(0xB8000000), CrunchyBgBlack)
-                                )
-                            )
-                    )
-
-                    if (!isDesktop) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .statusBarsPadding()
-                                .padding(10.dp)
-                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
-                                .background(Color(0x99000000), CircleShape)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .padding(start = 26.dp, end = 26.dp, top = 40.dp, bottom = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                        verticalAlignment = Alignment.Bottom
+                            .height(248.dp)
                     ) {
                         CrossfadeImage(
-                            model = currentMedia.coverUrl,
-                            contentDescription = currentMedia.title,
+                            model = currentMedia.bannerUrl ?: currentMedia.coverUrl,
+                            contentDescription = null,
                             contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize()
+                        )
+                        Box(
                             modifier = Modifier
-                                .width(108.dp)
-                                .aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(5.dp))
+                                .matchParentSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color(0x4D000000),
+                                        0.56f to Color(0xB8000000),
+                                        1.0f to CrunchyBgBlack
+                                    )
+                                )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.76f to Color.Transparent,
+                                        1.0f to CrunchyBgBlack
+                                    )
+                                )
                         )
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        if (!isDesktop) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .statusBarsPadding()
+                                    .padding(10.dp)
+                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                                    .background(Color(0x99000000), CircleShape)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(start = 22.dp, end = 22.dp, top = 40.dp, bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.Bottom
                         ) {
-                            Text(
-                                text = currentMedia.title,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 24.sp,
-                                color = Color.White,
-                                lineHeight = 28.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                            CrossfadeImage(
+                                model = currentMedia.coverUrl,
+                                contentDescription = currentMedia.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .width(98.dp)
+                                    .aspectRatio(2f / 3f)
+                                    .clip(RoundedCornerShape(5.dp))
                             )
 
-                            val metaPieces = buildList {
-                                if (currentMedia.averageScore != null && currentMedia.averageScore!! > 0) add("★ ${currentMedia.averageScore}%")
-                                if (!isSingleStandalone) {
-                                    if (isReleasing && latestAiredEp != null) add("$latestAiredEp Released")
-                                    else if (currentMedia.episodes != null) add("${currentMedia.episodes} Eps")
-                                }
-                                if (!currentMedia.format.isNullOrBlank()) add(currentMedia.format!!)
-                                val yr = currentMedia.seasonYear ?: currentMedia.startDateYear
-                                if (yr != null && yr > 0) add(yr.toString())
-                            }
-                            if (metaPieces.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
                                 Text(
-                                    text = metaPieces.joinToString("  •  "),
-                                    fontSize = 13.sp,
-                                    color = Color(0xFFD0D3DC),
-                                    fontWeight = FontWeight.Medium
+                                    text = currentMedia.title,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 20.sp,
+                                    color = Color.White,
+                                    lineHeight = 24.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            }
 
-                            if (currentMedia.listStatus != null) {
-                                val scoreStr = currentMedia.score?.let { formatScoreDisplay(it, userScoreFormat) }
-                                Text(
-                                    text = buildString {
-                                        append(formatListStatusName(currentMedia.listStatus!!))
-                                        if (!isSingleStandalone || currentMedia.progress > 0) {
-                                            append(" • Ep ${currentMedia.progress}")
-                                        }
-                                        if (scoreStr != null) append(" • $scoreStr")
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CrunchyTeal
-                                )
+                                val metaPieces = buildList {
+                                    if (currentMedia.averageScore != null && currentMedia.averageScore!! > 0) add("★ ${currentMedia.averageScore}%")
+                                    if (!isSingleStandalone) {
+                                        if (isReleasing && latestAiredEp != null) add("$latestAiredEp Released")
+                                        else if (currentMedia.episodes != null) add("${currentMedia.episodes} Eps")
+                                    }
+                                    if (!currentMedia.format.isNullOrBlank()) add(currentMedia.format!!)
+                                    val yr = currentMedia.seasonYear ?: currentMedia.startDateYear
+                                    if (yr != null && yr > 0) add(yr.toString())
+                                }
+                                if (metaPieces.isNotEmpty()) {
+                                    Text(
+                                        text = metaPieces.joinToString(" • "),
+                                        fontSize = 12.sp,
+                                        color = Color(0xFFD0D3DC),
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (currentMedia.listStatus != null) {
+                                    val scoreStr = currentMedia.score?.let { formatScoreDisplay(it, userScoreFormat) }
+                                    Text(
+                                        text = buildString {
+                                            append(formatListStatusName(currentMedia.listStatus!!))
+                                            if (!isSingleStandalone || currentMedia.progress > 0) {
+                                                append(" • Ep ${currentMedia.progress}")
+                                            }
+                                            if (scoreStr != null) append(" • $scoreStr")
+                                        },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CrunchyTeal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                // 2-Column Widescreen Split: Left Pinned Actions & Overview, Right Scrollable Episodes / Cast / Related
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(26.dp)
-                ) {
-                    // LEFT PINNED COLUMN (Comfortable 340-392dp width, independently scrollable)
                     Column(
                         modifier = Modifier
-                            .width(leftColWidth)
-                            .fillMaxHeight()
-                            .focusGroup()
-                            .nanamiDragScroll(leftColScroll, Orientation.Vertical)
-                            .verticalScroll(leftColScroll)
-                            .padding(top = 8.dp, bottom = 44.dp + miniBottom),
+                            .fillMaxWidth()
+                            .padding(start = 22.dp, end = 22.dp, top = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // Primary Play + Standalone Download/Cast + My List Row
@@ -1461,14 +1465,17 @@ fun AnimeDetailScreen(
                             }
                         }
                     }
+                }
 
-                    // RIGHT COLUMN (Underline Tabs + Scrollable Episodes / 2-Column Cast / Related Grid)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .focusGroup()
-                    ) {
+                // RIGHT COLUMN (Starts right at the top! Full viewport height for Episodes / Cast / Related)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .statusBarsPadding()
+                        .padding(start = 10.dp, end = 24.dp, top = 12.dp)
+                        .focusGroup()
+                ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2023,7 +2030,6 @@ fun AnimeDetailScreen(
                             }
                         }
                     }
-                }
             }
         } else {
         // Phone / Compact Vertical Layout (100% preserved!)

@@ -124,8 +124,23 @@ fun main() {
     }
 
     SingletonImageLoader.setSafe { ctx ->
+        val imgHttp = okhttp3.OkHttpClient.Builder()
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            })
+            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("User-Agent", io.maru.manime.extensions.StremioAddonClient.BROWSER_UA)
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
         ImageLoader.Builder(ctx)
-            .components { add(OkHttpNetworkFetcherFactory()) }
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { imgHttp })) }
             .crossfade(true)
             .build()
     }
