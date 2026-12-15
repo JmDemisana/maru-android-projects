@@ -33,10 +33,10 @@ class MoviesDesktopCoreTest {
         assertEquals(1.25f, prefs.getFloat("float_key", 0f), 0.001f)
         assertEquals(setOf("sub", "dub"), prefs.getStringSet("set_key", emptySet()))
 
-        MoviesPreferences.setPlaybackSpeed(ctx, 1.5f)
-        assertEquals(1.5f, MoviesPreferences.playbackSpeed(ctx), 0.001f)
-        MoviesPreferences.setSubtitleBlackFill(ctx, true)
-        assertTrue(MoviesPreferences.subtitleBlackFill(ctx))
+        MoviesPreferences.setPreferredQuality(ctx, "4K")
+        assertEquals("4K", MoviesPreferences.preferredQuality(ctx))
+        MoviesPreferences.setCompletion(ctx, 85)
+        assertEquals(85, MoviesPreferences.completion(ctx))
     }
 
     @Test
