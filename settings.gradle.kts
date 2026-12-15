@@ -19,22 +19,29 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "maru-android-projects"
+rootProject.name = "maru-multiplatform-projects"
 
-// Native Android apps
-include(":apps:lastnotif")
-include(":apps:marucast")
-include(":apps:marucast-gaming")
-include(":apps:tup-ers")
-include(":apps:nami-space")
-include(":apps:manime")
-include(":apps:nanami-movies")
-include(":apps:maru-study")
-include(":apps:maru-cam")
+fun includeIfPresent(path: String) {
+    val dir = path.removePrefix(":").replace(':', '/')
+    if (file(dir).isDirectory) include(path)
+}
+
+// Native Android & Multiplatform apps
+includeIfPresent(":apps:lastnotif")
+includeIfPresent(":apps:marucast")
+includeIfPresent(":apps:marucast-gaming")
+includeIfPresent(":apps:tup-ers")
+includeIfPresent(":apps:nami-space")
+includeIfPresent(":apps:manime")
+includeIfPresent(":apps:manime-desktop")
+includeIfPresent(":apps:nanami-movies")
+includeIfPresent(":apps:marumusic")
+includeIfPresent(":apps:maru-adbhost")
+includeIfPresent(":apps:maru-study")
+includeIfPresent(":apps:maru-cam")
 
 
 // Shared libraries
-include(":libs:shared-ui")
-include(":libs:shared-utils")
-include(":libs:shared-network")
-
+includeIfPresent(":libs:shared-ui")
+includeIfPresent(":libs:shared-utils")
+includeIfPresent(":libs:shared-network")

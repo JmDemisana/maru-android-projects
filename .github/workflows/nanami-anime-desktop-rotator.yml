@@ -1,0 +1,153 @@
+name: Nanami Anime Desktop Rotator
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/manime-desktop/**"
+      - "apps/manime/src/main/java/io/maru/manime/AniListClient.kt"
+      - "apps/manime/src/main/java/io/maru/manime/HttpRequests.kt"
+      - "apps/manime/src/main/java/io/maru/manime/PlaybackPolicy.kt"
+      - "apps/manime/src/main/java/io/maru/manime/ReleaseNotes.kt"
+      - "apps/manime/src/main/java/io/maru/manime/extensions/**"
+      - "apps/manime/src/main/java/io/maru/manime/torrent/StreamSafety.kt"
+      - "settings.gradle.kts"
+      - "build.gradle.kts"
+      - ".github/workflows/nanami-anime-desktop-rotator.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nanami-anime-desktop-rotator
+  cancel-in-progress: false
+
+jobs:
+  windows-rotator:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check the rolling tag
+        shell: bash
+        run: |
+          if git show-ref --verify --quiet refs/tags/nanami-anime-desktop-rotator &&
+             ! git merge-base --is-ancestor refs/tags/nanami-anime-desktop-rotator HEAD; then
+            echo "::error::This run is older than the published Rotator. Run the workflow from main."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Resolve Desktop Rotator version
+        shell: pwsh
+        run: |
+          $baseVer = "2.3.0"
+          $rotatorVer = "$baseVer-rotator.$env:GITHUB_RUN_NUMBER"
+          "NANAMI_ANIME_DESKTOP_VERSION=$rotatorVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NA_BASE_VERSION=$baseVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Building Nanami Anime Desktop (KMP) Rotator $rotatorVer"
+
+      - name: Download libmpv-2.dll (Windows x64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $release = gh release view -R shinchiro/mpv-winbuild-cmake --json assets | ConvertFrom-Json
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-[0-9].*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "Could not locate mpv-dev-x86_64 .7z asset from shinchiro/mpv-winbuild-cmake" }
+          $tmpDir = Join-Path $env:RUNNER_TEMP "libmpv-dl"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $archive = Join-Path $tmpDir $asset.name
+          Invoke-WebRequest -Uri $asset.url -OutFile $archive
+          7z e $archive "libmpv-2.dll" "-o$tmpDir" -y | Out-Null
+          $dll = Join-Path $tmpDir "libmpv-2.dll"
+          if (-not (Test-Path $dll)) { throw "libmpv-2.dll missing from archive" }
+          $destDir = "apps/manime-desktop/resources/windows"
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Copy-Item $dll (Join-Path $destDir "libmpv-2.dll") -Force
+          Get-Item (Join-Path $destDir "libmpv-2.dll") | Select-Object Name, Length
+
+      - name: Run Desktop unit tests and build Windows distributable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\gradlew.bat :apps:manime-desktop:test :apps:manime-desktop:createDistributable --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build NSIS Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          $distDir = (Resolve-Path "apps\manime-desktop\build\compose\binaries\main\app\Nanami Anime").Path
+          if (-not (Test-Path (Join-Path $distDir "Nanami Anime.exe"))) {
+            throw "Nanami Anime.exe missing in $distDir"
+          }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $outExe = (Resolve-Path "out").Path + "\NanamiAnime-rotator-x64-setup.exe"
+          & $makensis "/DAPP_VERSION=$env:NANAMI_ANIME_DESKTOP_VERSION" "/DDIST_DIR=$distDir" "/DOUT_FILE=$outExe" "apps\manime-desktop\installer\nanami-anime.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exeHash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$exeHash  NanamiAnime-rotator-x64-setup.exe" | Set-Content -Path "out\SHA256SUMS.txt" -Encoding utf8
+          $meta = [ordered]@{
+            version = $env:NANAMI_ANIME_DESKTOP_VERSION
+            baseVersion = $env:NA_BASE_VERSION
+            runNumber = [int]$env:GITHUB_RUN_NUMBER
+            commit = $env:GITHUB_SHA
+            sha256 = $exeHash
+            exeSize = (Get-Item $outExe).Length
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "out\update.json" -Encoding utf8
+          Get-ChildItem out | Select-Object Name, Length
+
+      - name: Upload Rotator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nanami-anime-desktop-rotator-${{ env.NANAMI_ANIME_DESKTOP_VERSION }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Publish rolling Rotator prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nanami-anime-desktop-rotator
+          target_commitish: ${{ github.sha }}
+          name: Nanami Anime Desktop Rotator (${{ env.NANAMI_ANIME_DESKTOP_VERSION }})
+          draft: false
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            out/NanamiAnime-rotator-x64-setup.exe
+            out/SHA256SUMS.txt
+            out/update.json
+          body: |
+            Rolling Kotlin Multiplatform Desktop build for **Nanami Anime** (`${{ env.NANAMI_ANIME_DESKTOP_VERSION }}`).
+
+            [GitHub Actions run ${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) built and tested commit `${{ github.sha }}`.
+
+      - name: Point rolling tag at published commit
+        shell: bash
+        run: git push origin "+HEAD:refs/tags/nanami-anime-desktop-rotator"
