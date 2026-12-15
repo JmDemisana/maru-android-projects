@@ -1,10 +1,10 @@
 package io.maru.manime.tv
 
 import android.content.Context
+import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.Orientation
@@ -86,7 +86,7 @@ internal fun Modifier.nanamiDragScroll(
 
     this.pointerInput(state, orientation) {
         val slop = 7f
-        val decay = exponentialDecay<Float>(frictionMultiplier = 1.65f)
+        val decay = FloatExponentialDecaySpec(frictionMultiplier = 1.65f)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (down.type != PointerType.Mouse) return@awaitEachGesture
