@@ -1475,13 +1475,6 @@ private fun NanamiRealAndroidDesktopApp(
     if (showWhatsNew && activeRemoteNotice == null) {
         WhatsNewDialog(
             versionName = DesktopBuildInfo.VERSION_NAME,
-            headline = "Unified Multiplatform Desktop Edition",
-            highlights = listOf(
-                "Shares the exact same screens, OLED theme, AniList social feed, and watch features as Nanami Anime on mobile.",
-                "True borderless fullscreen shell with Phone-Simulated Sidebar Dock (+ / - Volume, Back, PiP, and Exit) and smooth drag-to-scroll.",
-                "Responsive 2-column widescreen Series Details layout with seamless keyboard, TV remote, and gamepad navigation.",
-                "Smooth seekbar scrubbing, clean source switching, expanded subtitle support, and resilient offline downloads."
-            ),
             onDismiss = {
                 showWhatsNew = false
                 scope.launch { prefs.setLastSeenVersionCode(DesktopBuildInfo.VERSION_CODE) }

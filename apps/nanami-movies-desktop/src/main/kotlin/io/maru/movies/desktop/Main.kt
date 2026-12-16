@@ -1452,13 +1452,6 @@ private fun NanamiMoviesDesktopApp(
     if (showWhatsNew && activeRemoteNotice == null) {
         MoviesWhatsNewDialog(
             versionName = MoviesDesktopBuildInfo.VERSION_NAME,
-            headline = "Unified Multiplatform Desktop Edition",
-            highlights = listOf(
-                "Shares the exact same cinema screens, OLED Netflix Red theme, SIMKL tracking, and watch features as Nanami Movies on mobile.",
-                "True borderless fullscreen shell with Phone-Simulated Sidebar Dock (+ / - Device Volume HUD, Back, PiP, and Exit) and smooth drag-to-scroll.",
-                "Responsive 2-column widescreen Details layout with full 6-button TV remote, gamepad, and keyboard navigation.",
-                "1:1 Mobile Playback Settings (subtitle fill, size, sync, speed, Fit/Crop/Stretch), IntroDB skip, Clip Studio, and resilient offline downloads."
-            ),
             onDismiss = {
                 showWhatsNew = false
                 MoviesPreferences.setLastSeenVersionCode(context, MoviesDesktopBuildInfo.VERSION_CODE)

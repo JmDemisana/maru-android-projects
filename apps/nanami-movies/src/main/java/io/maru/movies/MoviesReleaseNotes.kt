@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.maru.manime.tv.nanamiFocusHighlight
 
 internal fun formatMoviesVersionLabel(rawVersion: String): String {
     val v = rawVersion.trim()
@@ -38,14 +39,14 @@ internal fun formatMoviesVersionLabel(rawVersion: String): String {
  * and always re-readable from Account -> About -> What's New.
  */
 internal object MoviesReleaseNotes {
-    const val HEADLINE = "Release 21: Strict Release-only updater, universal Desktop Esc back, and cleaner seekbar"
+    const val HEADLINE = "Release 23: Animated TV Theater Mode, smart remote focus navigation, and Desktop subtitle fill"
 
     val HIGHLIGHTS: List<String> = listOf(
-        "Check for Updates now strictly updates to official Releases only, while Install Latest Rotator skips redundant re-downloads when you are already on the latest testing build.",
-        "Desktop polish: universal Esc key acting as the sidebar Back button everywhere and a cleaner video seekbar with the clipped hover tooltip removed.",
-        "Unified Release numbering across Nanami Movies and Nanami Anime on Android and Desktop (Release N for stable, Rotator N-01 for testing builds).",
-        "Kotlin Multiplatform Windows Desktop app sharing 1:1 Android UI, SIMKL sync, offline downloads, Clip Studio, borderless fullscreen, draggable PiP, and native Windows volume HUD.",
-        "Widescreen Home & Detail layout with crisp left-pane hero backdrop, full 6-button Android TV remote navigation, icon-only 4K Android TV launcher cards, and unified QR + Browser SIMKL sign-in.",
+        "New animated Theater Mode: automatically active on Android TV, or press any arrow/remote/gamepad key twice on Desktop and Tablets to switch into a flat 10-foot UI with top navigation tabs (click with a mouse anytime to exit).",
+        "Smart remote cursor everywhere: high-contrast flat focus frames that adapt to card size, poster-only artwork frames, column-locked vertical grid scrolling, remembered row/column focus, and smooth slider navigation.",
+        "Theater Mode fullscreen player: opens directly into fullscreen with a slide-over Episodes drawer, clean Back/Esc exit, no distracting miniplayer, and no phone dock overlap.",
+        "Cleaner Account & Settings remote navigation: permanently mounted scrollable settings, clean account switching/removal controls, and deterministic top-tab Down entry.",
+        "Desktop libmpv subtitle fill fix: enforces crisp translucent black fill behind styled ASS/SSA and embedded subtitles whenever Black fill behind subtitles is turned on, plus cleaner TV UI without download clutter.",
     )
 }
 
@@ -145,7 +146,10 @@ internal fun MoviesWhatsNewDialog(
 
                 Button(
                     onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                     shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NetflixRed,

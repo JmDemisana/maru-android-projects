@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.maru.manime.tv.nanamiFocusHighlight
 
 internal fun formatNanamiVersionLabel(rawVersion: String): String {
     val v = rawVersion.trim()
@@ -38,14 +39,14 @@ internal fun formatNanamiVersionLabel(rawVersion: String): String {
  * and always re-readable from Settings -> About -> What's New.
  */
 internal object NanamiReleaseNotes {
-    const val HEADLINE = "Release 22: Cleaner non-clickable Cast cards, rate-limit proof AniList, and Release-only updater"
+    const val HEADLINE = "Release 23: Animated TV Theater Mode, smart remote focus navigation, and Desktop subtitle fill"
 
     val HIGHLIGHTS: List<String> = listOf(
-        "Cast cards on Anime Detail pages (Android and Desktop) are now clean display-only cards and no longer open an empty voice actor page when tapped.",
-        "Check for Updates strictly updates to official Releases only, while Install Latest Rotator skips redundant re-downloads when already up to date.",
-        "Rate-limit proof AniList client with bounded TTL caching, 6-hour stale-if-error fallback, in-flight deduplication, adaptive pacing, and clear friendly messaging.",
-        "Desktop polish: universal Esc acting as the sidebar Back button everywhere and a cleaner seekbar with the hover tooltip removed.",
-        "Widescreen Detail view with crisp left-pane hero backdrop, full 6-button Android TV remote navigation, unified QR + Browser sign-in, and icon-only 4K Android TV cards."
+        "New animated Theater Mode: automatically active on Android TV, or press any arrow/remote/gamepad key twice on Desktop and Tablets to switch into a flat 10-foot UI with top navigation tabs (click with a mouse anytime to exit).",
+        "Smart remote cursor everywhere: high-contrast flat focus frames that adapt to card size, poster-only artwork frames, column-locked vertical grid scrolling, remembered row/column focus, and smooth slider navigation.",
+        "Theater Mode fullscreen player: opens directly into fullscreen with a slide-over Episodes drawer, clean Back/Esc exit, no distracting miniplayer, and no phone dock overlap.",
+        "Complete Social and Account remote overhaul: predictable top-to-bottom navigation across headers, filters, posts, markdown media, and settings with zero focus traps.",
+        "Desktop libmpv subtitle fill fix: enforces crisp translucent black fill behind styled ASS/SSA and embedded subtitles whenever Black fill behind subtitles is turned on, plus cleaner TV UI without download clutter."
     )
 }
 
@@ -145,7 +146,10 @@ internal fun WhatsNewDialog(
 
                 Button(
                     onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                     shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CrunchyOrange,
