@@ -78,13 +78,16 @@ import io.maru.manime.player.PlayerScreen
 import io.maru.manime.screens.*
 import io.maru.manime.torrent.OfflineEpisodeEntry
 import io.maru.manime.torrent.TorrentStreamService
+import io.maru.manime.tv.LocalTheaterContentEntryBridge
 import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.NanamiTheaterConfirmBanner
 import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterContentEntryBridge
 import io.maru.manime.tv.TheaterNavAction
 import io.maru.manime.tv.isAndroidTv
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
 import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
@@ -804,6 +807,7 @@ fun AppNavigation(
 
     val isTheaterMode = rememberIsTheaterMode()
     val theaterTopActiveRequester = remember { FocusRequester() }
+    val theaterContentEntryBridge = remember { TheaterContentEntryBridge() }
     LaunchedEffect(isTheaterMode, isPlayerMinimized) {
         if (isTheaterMode && isPlayerMinimized) {
             activePlayback = null
@@ -813,12 +817,13 @@ fun AppNavigation(
     SideEffect {
         MainActivity.theaterBypassForPlayer = activePlayback != null && !isPlayerMinimized
         MainActivity.theaterBypassForTextInput = currentRoute is ScreenRoute.Tab &&
-            (selectedScreen == NavigationScreen.SEARCH || selectedScreen == NavigationScreen.SOCIAL)
+            selectedScreen == NavigationScreen.SEARCH
     }
 
     CompositionLocalProvider(
         LocalAniListComposerHost provides composerHost,
-        LocalTheaterTopBarActiveRequester provides if (isTheaterMode && showNavigationBars) theaterTopActiveRequester else null
+        LocalTheaterTopBarActiveRequester provides if (isTheaterMode && showNavigationBars) theaterTopActiveRequester else null,
+        LocalTheaterContentEntryBridge provides if (isTheaterMode && showNavigationBars) theaterContentEntryBridge else null
     ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -903,6 +908,9 @@ fun AppNavigation(
                                 .background(CrunchyBgBlack)
                                 .statusBarsPadding()
                                 .height(60.dp)
+                                .nanamiVerticalNav(
+                                    onDown = { theaterContentEntryBridge.onEnterFromTopBar?.invoke() == true }
+                                )
                                 .padding(horizontal = 20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)

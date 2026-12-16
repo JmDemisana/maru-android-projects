@@ -93,7 +93,8 @@ internal fun NanamiSupportActions() {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedButton(
             onClick = { confirmDiagnostics = true },
-            enabled = !diagnostics.isRunning && !updateBusy
+            enabled = !diagnostics.isRunning && !updateBusy,
+            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
         ) {
             Text("Generate Log Dump")
         }
@@ -120,7 +121,10 @@ internal fun NanamiSupportActions() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaruTextMuted
             )
-            TextButton(onClick = { TorrentStreamService.cancelLogDump(context) }) { Text("Cancel checks") }
+            TextButton(
+                onClick = { TorrentStreamService.cancelLogDump(context) },
+                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+            ) { Text("Cancel checks") }
         } else {
             (clipboardStatus ?: diagnostics.status)?.let { Text(it, color = MaruTextMuted) }
         }
@@ -142,7 +146,8 @@ internal fun NanamiSupportActions() {
                     "Couldn't copy the log dump. Try again."
                 }
             },
-            enabled = diagnostics.report != null && !diagnostics.isRunning
+            enabled = diagnostics.report != null && !diagnostics.isRunning,
+            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
         ) {
             Text("Copy Generated Log Dump to Clipboard")
         }
@@ -263,13 +268,21 @@ internal fun NanamiSupportActions() {
                 Text("Nanami collects device details and checks app services. The report stays on your device and excludes account names and tokens.")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmDiagnostics = false
-                    clipboardStatus = null
-                    TorrentStreamService.generateLogDump(context)
-                }) { Text("Generate") }
+                TextButton(
+                    onClick = {
+                        confirmDiagnostics = false
+                        clipboardStatus = null
+                        TorrentStreamService.generateLogDump(context)
+                    },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) { Text("Generate") }
             },
-            dismissButton = { TextButton(onClick = { confirmDiagnostics = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDiagnostics = false },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) { Text("Cancel") }
+            }
         )
     }
 
@@ -292,16 +305,22 @@ internal fun NanamiSupportActions() {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val allowSame = availableAllowSameCode
-                    availableUpdate = null
-                    startDownloadAndInstall(release, allowSameCode = allowSame)
-                }) {
+                TextButton(
+                    onClick = {
+                        val allowSame = availableAllowSameCode
+                        availableUpdate = null
+                        startDownloadAndInstall(release, allowSameCode = allowSame)
+                    },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) {
                     Text(if (availableIsRotatorPrompt) "Install Rotator" else "Download Update")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { availableUpdate = null }) {
+                TextButton(
+                    onClick = { availableUpdate = null },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) {
                     Text(if (availableIsRotatorPrompt) "Cancel" else "Later")
                 }
             }

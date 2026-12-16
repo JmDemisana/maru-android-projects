@@ -67,9 +67,11 @@ import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.screens.*
 import io.maru.manime.torrent.TorrentStreamService
 import io.maru.manime.tv.DesktopNavFocusState
+import io.maru.manime.tv.LocalTheaterContentEntryBridge
 import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiTheaterConfirmBanner
 import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterContentEntryBridge
 import io.maru.manime.tv.TheaterNavAction
 import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.*
@@ -850,11 +852,25 @@ private fun NanamiRealAndroidDesktopApp(
     }
 
     val routeFocusManager = LocalFocusManager.current
+    val isTheaterMode = rememberIsTheaterMode()
+    val theaterTopActiveRequester = remember { FocusRequester() }
+    val theaterContentEntryBridge = remember { TheaterContentEntryBridge() }
+    var shellHasFocus by remember { mutableStateOf(false) }
     LaunchedEffect(currentRoute) {
         if (DesktopNavFocusState.isNavMode.value) {
             delay(60L)
             if (DesktopNavFocusState.isNavMode.value) {
-                routeFocusManager.moveFocus(FocusDirection.Next)
+                if (currentRoute is DesktopScreenRoute.Tab) {
+                    if (!shellHasFocus) {
+                        if (isTheaterMode) {
+                            runCatching { theaterTopActiveRequester.requestFocus() }
+                        } else {
+                            routeFocusManager.moveFocus(FocusDirection.Next)
+                        }
+                    }
+                } else {
+                    routeFocusManager.moveFocus(FocusDirection.Next)
+                }
             }
         }
     }
@@ -864,7 +880,7 @@ private fun NanamiRealAndroidDesktopApp(
         onRegisterTabHandlers(::selectTab, ::cycleTab)
         onTextInputActiveChanged(
             composerHost.activeRequest != null ||
-                (currentRoute is DesktopScreenRoute.Tab && (activeTab == MainTab.SEARCH || activeTab == MainTab.SOCIAL))
+                (currentRoute is DesktopScreenRoute.Tab && activeTab == MainTab.SEARCH)
         )
     }
 
@@ -996,8 +1012,6 @@ private fun NanamiRealAndroidDesktopApp(
         if (fetched != null) activeRemoteNotice = fetched
     }
 
-    val isTheaterMode = rememberIsTheaterMode()
-    val theaterTopActiveRequester = remember { FocusRequester() }
     LaunchedEffect(isTheaterMode, watchSession?.isMinimized) {
         if (isTheaterMode && watchSession?.isMinimized == true) {
             playbackController.closeSession()
@@ -1018,9 +1032,15 @@ private fun NanamiRealAndroidDesktopApp(
     CompositionLocalProvider(
         LocalNanamiMiniplayerBottomPadding provides miniPad,
         LocalAniListComposerHost provides composerHost,
-        LocalTheaterTopBarActiveRequester provides if (isTheaterMode) theaterTopActiveRequester else null
+        LocalTheaterTopBarActiveRequester provides if (isTheaterMode) theaterTopActiveRequester else null,
+        LocalTheaterContentEntryBridge provides if (isTheaterMode) theaterContentEntryBridge else null
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(CrunchyBgBlack)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrunchyBgBlack)
+                .onFocusChanged { shellHasFocus = it.hasFocus }
+        ) {
             Row(modifier = Modifier.fillMaxSize()) {
                 // Left NavigationRail + Desktop-only Phone-Simulated Sidebar Dock (slides out in Video Fullscreen OR Theater Mode!)
                 AnimatedVisibility(

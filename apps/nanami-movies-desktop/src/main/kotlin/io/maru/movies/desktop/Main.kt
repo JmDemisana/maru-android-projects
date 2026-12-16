@@ -61,9 +61,11 @@ import io.maru.manime.desktop.engine.GamepadAction
 import io.maru.manime.desktop.engine.LibMpvPlayer
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.tv.DesktopNavFocusState
+import io.maru.manime.tv.LocalTheaterContentEntryBridge
 import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiTheaterConfirmBanner
 import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterContentEntryBridge
 import io.maru.manime.tv.TheaterNavAction
 import io.maru.manime.tv.rememberIsTheaterMode
 import io.maru.movies.*
@@ -986,10 +988,26 @@ private fun NanamiMoviesDesktopApp(
     }
 
     val routeFocusManager = LocalFocusManager.current
+    val isTheaterMode = rememberIsTheaterMode()
+    val theaterTopActiveRequester = remember { FocusRequester() }
+    val theaterContentEntryBridge = remember { TheaterContentEntryBridge() }
+    var shellHasFocus by remember { mutableStateOf(false) }
     LaunchedEffect(currentRoute) {
         if (DesktopNavFocusState.isNavMode.value) {
             delay(60L)
-            if (DesktopNavFocusState.isNavMode.value) routeFocusManager.moveFocus(FocusDirection.Next)
+            if (DesktopNavFocusState.isNavMode.value) {
+                if (currentRoute is MoviesDesktopRoute.Tab) {
+                    if (!shellHasFocus) {
+                        if (isTheaterMode) {
+                            runCatching { theaterTopActiveRequester.requestFocus() }
+                        } else {
+                            routeFocusManager.moveFocus(FocusDirection.Next)
+                        }
+                    }
+                } else {
+                    routeFocusManager.moveFocus(FocusDirection.Next)
+                }
+            }
         }
     }
 
@@ -1012,8 +1030,6 @@ private fun NanamiMoviesDesktopApp(
         onTextInputActiveChanged(currentRoute is MoviesDesktopRoute.Tab && activeTab == MoviesDesktopTab.SEARCH)
     }
 
-    val isTheaterMode = rememberIsTheaterMode()
-    val theaterTopActiveRequester = remember { FocusRequester() }
     LaunchedEffect(isTheaterMode, watchSession?.isMinimized) {
         if (isTheaterMode && watchSession?.isMinimized == true) {
             playbackController.closeSession()
@@ -1033,9 +1049,15 @@ private fun NanamiMoviesDesktopApp(
 
     CompositionLocalProvider(
         LocalNanamiMiniplayerBottomPadding provides miniPad,
-        LocalTheaterTopBarActiveRequester provides if (isTheaterMode) theaterTopActiveRequester else null
+        LocalTheaterTopBarActiveRequester provides if (isTheaterMode) theaterTopActiveRequester else null,
+        LocalTheaterContentEntryBridge provides if (isTheaterMode) theaterContentEntryBridge else null
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(NetflixBlack)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NetflixBlack)
+                .onFocusChanged { shellHasFocus = it.hasFocus }
+        ) {
             Row(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = !isVideoFs && !isTheaterMode,

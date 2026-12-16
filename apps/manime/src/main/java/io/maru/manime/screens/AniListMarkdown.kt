@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.CrossfadeImage
 import io.maru.manime.CrunchyBorder
+import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.CrunchyCardBg
 import io.maru.manime.CrunchyOrange
 import io.maru.manime.CrunchySurface
@@ -749,7 +750,9 @@ private fun RenderAniListMdBlock(
                 shape = RoundedCornerShape(6.dp),
                 color = if (revealed) CrunchySurface else Color(0xFF1A1E28),
                 border = BorderStroke(1.dp, if (revealed) CrunchyTeal.copy(alpha = 0.55f) else CrunchyBorder),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -803,6 +806,7 @@ private fun RenderAniListMdBlock(
                 Box(
                     modifier = imgModifier
                         .clip(RoundedCornerShape(8.dp))
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
                         .background(CrunchyCardBg)
                         .clickable { showLightbox = true }
                 ) {
@@ -849,7 +853,9 @@ private fun RenderAniListMdBlock(
                 shape = RoundedCornerShape(8.dp),
                 color = CrunchyCardBg,
                 border = BorderStroke(1.dp, CrunchyBorder),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -908,7 +914,9 @@ private fun RenderAniListMdBlock(
                 shape = RoundedCornerShape(6.dp),
                 color = CrunchySurface,
                 border = BorderStroke(1.dp, CrunchyBorder),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1140,6 +1148,7 @@ private fun AniListPhotoLightboxDialog(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 24.dp)
                     .background(Color(0xAA14161C), CircleShape)
             ) {
                 Icon(Icons.Default.Close, contentDescription = "Close photo", tint = Color.White)
@@ -1155,7 +1164,8 @@ private fun AniListPhotoLightboxDialog(
                     Surface(
                         onClick = { onOpenUrl(linkUrl) },
                         shape = RoundedCornerShape(20.dp),
-                        color = CrunchyOrange
+                        color = CrunchyOrange,
+                        modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 20.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1171,7 +1181,8 @@ private fun AniListPhotoLightboxDialog(
                     onClick = { onOpenUrl(imageUrl) },
                     shape = RoundedCornerShape(20.dp),
                     color = Color(0xCC16181F),
-                    border = BorderStroke(1.dp, CrunchyBorder)
+                    border = BorderStroke(1.dp, CrunchyBorder),
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

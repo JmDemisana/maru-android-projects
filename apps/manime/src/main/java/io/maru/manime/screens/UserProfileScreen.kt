@@ -131,7 +131,13 @@ fun UserProfileScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.Center
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 24.dp)
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
             CircularProgressIndicator(color = CrunchyOrange)
@@ -144,7 +150,13 @@ fun UserProfileScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.Center
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 24.dp)
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
             Column(
@@ -240,6 +252,7 @@ fun UserProfileScreen(
                         modifier = Modifier
                             .statusBarsPadding()
                             .padding(8.dp)
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 24.dp)
                             .background(Color(0x99000000), CircleShape)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
@@ -335,7 +348,8 @@ fun UserProfileScreen(
                             enabled = !isTogglingFollow,
                             shape = RoundedCornerShape(4.dp),
                             color = if (u.isFollowing) CrunchyCardBg else CrunchyOrange,
-                            border = BorderStroke(1.dp, CrunchyOrange)
+                            border = BorderStroke(1.dp, CrunchyOrange),
+                            modifier = Modifier.nanamiFocusHighlight(if (u.isFollowing) CrunchyOrange else Color.White, cornerRadius = 4.dp)
                         ) {
                             Text(
                                 text = if (u.isFollowing) "Following" else "Follow",
@@ -406,7 +420,8 @@ fun UserProfileScreen(
                                         onClick = { selectedCategory = listName },
                                         shape = MaruPillShape,
                                         color = if (isSelected) CrunchyOrange.copy(alpha = 0.2f) else CrunchyCardBg,
-                                        border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder)
+                                        border = BorderStroke(1.dp, if (isSelected) CrunchyOrange else CrunchyBorder),
+                                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
                                     ) {
                                         Text(
                                             text = if (count > 0) "$listName ($count)" else listName,

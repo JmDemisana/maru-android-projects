@@ -59,7 +59,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.maru.manime.tv.LocalTheaterContentEntryBridge
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.movies.*
 import io.maru.movies.desktop.engine.MoviesDeviceVolumeState
 import kotlinx.coroutines.delay
@@ -756,6 +758,7 @@ internal fun MoviesTheaterTopBar(
     brandIcon: ImageBitmap?,
     activeFocusRequester: FocusRequester? = null,
 ) {
+    val contentEntryBridge = LocalTheaterContentEntryBridge.current
     var menuExpanded by remember { mutableStateOf(false) }
     var exitArmed by remember { mutableStateOf(false) }
     LaunchedEffect(exitArmed) {
@@ -770,6 +773,9 @@ internal fun MoviesTheaterTopBar(
             .fillMaxWidth()
             .background(NetflixBlack)
             .height(if (isSubScreen) 54.dp else 60.dp)
+            .nanamiVerticalNav(
+                onDown = { !menuExpanded && contentEntryBridge?.onEnterFromTopBar?.invoke() == true }
+            )
             .padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)

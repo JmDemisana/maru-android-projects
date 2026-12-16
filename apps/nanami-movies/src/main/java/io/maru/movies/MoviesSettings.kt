@@ -5,12 +5,14 @@ import android.content.SharedPreferences
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
@@ -20,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
@@ -29,12 +33,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.RegisterTheaterContentEntry
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.nanamiRemoteSlider
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -141,12 +148,16 @@ internal fun MoviesSettings(
                             Toast.makeText(context, "Removed $label", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
                 ) {
                     Text("Remove", color = NetflixRed, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRemoveAccount = null }) {
+                TextButton(
+                    onClick = { pendingRemoveAccount = null },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                ) {
                     Text("Cancel", color = Color.White)
                 }
             },
@@ -173,12 +184,16 @@ internal fun MoviesSettings(
                             onAccountChanged()
                         }
                     },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
                 ) {
                     Text("Remove", color = NetflixRed, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDisconnectActive = false }) {
+                TextButton(
+                    onClick = { confirmDisconnectActive = false },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                ) {
                     Text("Cancel", color = Color.White)
                 }
             },
@@ -190,18 +205,30 @@ internal fun MoviesSettings(
     val isLoggedIn = account != null
 
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LazyColumn(
-        state = listState,
+    val scrollState = rememberScrollState()
+    val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+    val firstAccountRequester = remember { FocusRequester() }
+    RegisterTheaterContentEntry {
+        runCatching {
+            firstAccountRequester.requestFocus()
+            true
+        }.getOrDefault(false)
+    }
+    val upToAccountTab = Modifier.nanamiVerticalNav(
+        onUp = { topBarActiveRequester?.let { runCatching { it.requestFocus(); true }.getOrDefault(false) } == true },
+    )
+    val syncBtnShown = pendingSyncCount > 0 && !isSyncingQueue && isLoggedIn
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .nanamiDragScroll(listState, Orientation.Vertical),
+            .nanamiDragScroll(scrollState, Orientation.Vertical)
+            .verticalScroll(scrollState)
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         horizontalAlignment = Alignment.CenterHorizontally,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // 1. SIMKL Accounts & Sync
-        item(key = "simkl_accounts_card") {
+        run {
             NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -286,7 +313,13 @@ internal fun MoviesSettings(
                                     )
                                 }
                                 if (!isSyncingQueue && isLoggedIn) {
-                                    TextButton(onClick = onSync) {
+                                    TextButton(
+                                        onClick = onSync,
+                                        modifier = Modifier
+                                            .focusRequester(firstAccountRequester)
+                                            .then(upToAccountTab)
+                                            .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                                    ) {
                                         Text("Sync Now", color = NetflixRed, fontWeight = FontWeight.ExtraBold)
                                     }
                                 }
@@ -304,59 +337,74 @@ internal fun MoviesSettings(
                             letterSpacing = 0.8.sp,
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            savedAccounts.forEach { acc ->
+                            savedAccounts.forEachIndexed { accIdx, acc ->
                                 val isCurrent = isLoggedIn && acc.id == account
+                                val isTopEntry = !syncBtnShown && accIdx == 0
+                                val topRowMod = if (isTopEntry) upToAccountTab else Modifier
                                 Surface(
-                                    onClick = {
-                                        if (!isCurrent) {
-                                            scope.launch {
-                                                runCatching { simkl.selectAccount(acc.id) }
-                                                onAccountChanged()
-                                                Toast.makeText(context, "Switched to ${acc.label}", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    },
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (isCurrent) NetflixRed.copy(alpha = 0.16f) else NetflixSurface,
                                     border = BorderStroke(1.dp, if (isCurrent) NetflixRed else NetflixBorder),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.015f),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        if (acc.avatarUrl != null) {
-                                            CrossfadeArtwork(
-                                                model = acc.avatarUrl,
-                                                contentDescription = acc.label,
-                                                modifier = Modifier.size(36.dp).clip(CircleShape),
-                                            )
-                                        } else {
-                                            Icon(Icons.Default.Person, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(36.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(text = acc.label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                            Text(
-                                                text = if (isCurrent) "Active account" else "Tap to switch",
-                                                fontSize = 11.sp,
-                                                color = if (isCurrent) NetflixRed else NetflixTextMuted,
-                                            )
-                                        }
-                                        if (isCurrent) {
-                                            Surface(shape = RoundedCornerShape(4.dp), color = NetflixRed) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .then(if (isTopEntry) Modifier.focusRequester(firstAccountRequester) else Modifier)
+                                                .then(topRowMod)
+                                                .nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp, focusedScale = 1.0f)
+                                                .clickable {
+                                                    if (!isCurrent) {
+                                                        scope.launch {
+                                                            runCatching { simkl.selectAccount(acc.id) }
+                                                            onAccountChanged()
+                                                            Toast.makeText(context, "Switched to ${acc.label}", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            if (acc.avatarUrl != null) {
+                                                CrossfadeArtwork(
+                                                    model = acc.avatarUrl,
+                                                    contentDescription = acc.label,
+                                                    modifier = Modifier.size(36.dp).clip(CircleShape),
+                                                )
+                                            } else {
+                                                Icon(Icons.Default.Person, contentDescription = null, tint = NetflixRed, modifier = Modifier.size(36.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(text = acc.label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                                 Text(
-                                                    text = "ACTIVE",
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    text = if (isCurrent) "Active account" else "Tap to switch",
+                                                    fontSize = 11.sp,
+                                                    color = if (isCurrent) NetflixRed else NetflixTextMuted,
                                                 )
                                             }
+                                            if (isCurrent) {
+                                                Surface(shape = RoundedCornerShape(4.dp), color = NetflixRed) {
+                                                    Text(
+                                                        text = "ACTIVE",
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    )
+                                                }
+                                            }
                                         }
-                                        IconButton(onClick = { pendingRemoveAccount = acc }) {
+                                        IconButton(
+                                            onClick = { pendingRemoveAccount = acc },
+                                            modifier = topRowMod.nanamiFocusHighlight(NetflixRed, cornerRadius = 20.dp),
+                                        ) {
                                             Icon(
                                                 Icons.Default.DeleteOutline,
                                                 contentDescription = "Remove ${acc.label}",
@@ -372,6 +420,8 @@ internal fun MoviesSettings(
 
                     HorizontalDivider(color = NetflixBorder, thickness = 1.dp)
 
+                    val isActionRowTop = !syncBtnShown && savedAccounts.isEmpty()
+                    val actionRowTopMod = if (isActionRowTop) upToAccountTab else Modifier
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -380,6 +430,8 @@ internal fun MoviesSettings(
                             onClick = { if (usesUnifiedSignIn) onOpenQrAuth() else onOpenWebAuth(savedAccounts.isNotEmpty()) },
                             modifier = Modifier
                                 .weight(1f)
+                                .then(if (isActionRowTop) Modifier.focusRequester(firstAccountRequester) else Modifier)
+                                .then(actionRowTopMod)
                                 .nanamiFocusHighlight(Color.White, cornerRadius = 4.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = NetflixRed, contentColor = Color.White),
                             shape = RoundedCornerShape(4.dp),
@@ -401,6 +453,7 @@ internal fun MoviesSettings(
                                 onClick = onOpenQrAuth,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .then(actionRowTopMod)
                                     .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                                 border = BorderStroke(1.dp, NetflixBorder),
                                 shape = RoundedCornerShape(4.dp),
@@ -420,6 +473,7 @@ internal fun MoviesSettings(
                                 },
                                 modifier = Modifier
                                     .weight(1f)
+                                    .then(actionRowTopMod)
                                     .nanamiFocusHighlight(NetflixRed, cornerRadius = 4.dp),
                                 border = BorderStroke(1.dp, NetflixBorder),
                                 shape = RoundedCornerShape(4.dp),
@@ -461,7 +515,7 @@ internal fun MoviesSettings(
         }
 
         // 2. Playback & Gestures
-        item(key = "streaming_playback_card") {
+        run {
             NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -582,7 +636,7 @@ internal fun MoviesSettings(
         }
 
         // 3. Watch Tracking & Maturity
-        item(key = "watch_tracking_card") {
+        run {
             NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -690,7 +744,7 @@ internal fun MoviesSettings(
         }
 
         // 4. Offline Downloads & About (App Disguise removed!)
-        item(key = "downloads_about_card") {
+        run {
             NetflixCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),

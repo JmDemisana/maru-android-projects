@@ -408,6 +408,29 @@ internal fun enforceStreamCacheBudget(rootDir: File, maxBytes: Long) {
 internal val LocalTheaterTopBarActiveRequester = staticCompositionLocalOf<FocusRequester?> { null }
 
 @Stable
+internal class TheaterContentEntryBridge {
+    var onEnterFromTopBar: (() -> Boolean)? = null
+}
+
+internal val LocalTheaterContentEntryBridge = staticCompositionLocalOf<TheaterContentEntryBridge?> { null }
+
+@Composable
+internal fun RegisterTheaterContentEntry(handler: () -> Boolean) {
+    val bridge = LocalTheaterContentEntryBridge.current
+    val latestHandler by rememberUpdatedState(handler)
+    DisposableEffect(bridge) {
+        if (bridge == null) return@DisposableEffect onDispose {}
+        val fn: () -> Boolean = { latestHandler() }
+        bridge.onEnterFromTopBar = fn
+        onDispose {
+            if (bridge.onEnterFromTopBar === fn) {
+                bridge.onEnterFromTopBar = null
+            }
+        }
+    }
+}
+
+@Stable
 internal class NanamiFocusMemory {
     private val requesters = mutableMapOf<Any, FocusRequester>()
     private var lastRequester: FocusRequester? = null
@@ -580,7 +603,7 @@ internal fun Modifier.nanamiRemoteSlider(
     val curOnChange by rememberUpdatedState(onStepChange)
     val curOnCommit by rememberUpdatedState(onStepCommit)
     this
-        .nanamiFocusHighlight(accentColor, cornerRadius = 8.dp, focusedScale = 1f)
+        .nanamiFocusHighlight(accentColor, cornerRadius = 8.dp, focusedScale = 1f, matchDescendants = true)
         .onPreviewKeyEvent { ev ->
             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             when (ev.key) {
@@ -688,6 +711,7 @@ internal fun Modifier.nanamiFocusHighlight(
     cornerRadius: Dp = 8.dp,
     @Suppress("UNUSED_PARAMETER") focusedScale: Float = 1.0f,
     strokeWidth: Dp = 1.8.dp,
+    matchDescendants: Boolean = false,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val isTheater by NanamiTheaterModeState.isTheaterMode.collectAsState()
@@ -707,7 +731,7 @@ internal fun Modifier.nanamiFocusHighlight(
     )
     this
         .zIndex(if (showRing) 1f else 0f)
-        .onFocusChanged { focused = it.isFocused }
+        .onFocusChanged { focused = if (matchDescendants) it.hasFocus else it.isFocused }
         .drawWithContent {
             drawContent()
             if (ringAlpha > 0.01f) {

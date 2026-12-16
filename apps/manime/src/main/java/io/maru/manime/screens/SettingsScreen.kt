@@ -5,14 +5,15 @@ import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
@@ -26,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -37,12 +40,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
+import io.maru.manime.tv.RegisterTheaterContentEntry
 import io.maru.manime.tv.computeTvStreamCacheLimitBytes
 import io.maru.manime.tv.isDesktopDevice
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
 import io.maru.manime.tv.nanamiRemoteSlider
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
 
 @Composable
@@ -119,18 +125,30 @@ fun SettingsScreen(
 
     val miniBottom = LocalNanamiMiniplayerBottomPadding.current
     val cardMod = Modifier.widthIn(max = 760.dp).fillMaxWidth()
-    val listState = rememberLazyListState()
-    LazyColumn(
-        state = listState,
+    val scrollState = rememberScrollState()
+    val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+    val firstAccountRequester = remember { FocusRequester() }
+    RegisterTheaterContentEntry {
+        runCatching {
+            firstAccountRequester.requestFocus()
+            true
+        }.getOrDefault(false)
+    }
+    val upToAccountTab = Modifier.nanamiVerticalNav(
+        onUp = { topBarActiveRequester?.let { runCatching { it.requestFocus(); true }.getOrDefault(false) } == true }
+    )
+    val syncBtnShown = pendingSyncCount > 0 && !isSyncingQueue && isLoggedIn
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .nanamiDragScroll(listState, Orientation.Vertical),
+            .nanamiDragScroll(scrollState, Orientation.Vertical)
+            .verticalScroll(scrollState)
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         horizontalAlignment = Alignment.CenterHorizontally,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + miniBottom),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Multi-Account AniList & Guest Mode Section
-        item(key = "account_card") {
+        run {
             GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -218,7 +236,13 @@ fun SettingsScreen(
                                     )
                                 }
                                 if (!isSyncingQueue && isLoggedIn) {
-                                    TextButton(onClick = onSyncNow) {
+                                    TextButton(
+                                        onClick = onSyncNow,
+                                        modifier = Modifier
+                                            .focusRequester(firstAccountRequester)
+                                            .then(upToAccountTab)
+                                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                                    ) {
                                         Text("Sync Now", color = CrunchyOrange, fontWeight = FontWeight.ExtraBold)
                                     }
                                 }
@@ -238,70 +262,85 @@ fun SettingsScreen(
                         )
 
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            savedAccounts.forEach { acc ->
+                            savedAccounts.forEachIndexed { accIdx, acc ->
                                 val isCurrent = isLoggedIn && acc.username.equals(anilistUsername, ignoreCase = true)
+                                val isTopEntry = !syncBtnShown && accIdx == 0
+                                val topRowMod = if (isTopEntry) upToAccountTab else Modifier
                                 Surface(
-                                    onClick = { if (!isCurrent) onSwitchAccount(acc) },
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (isCurrent) CrunchyOrange.copy(alpha = 0.16f) else CrunchySurface,
                                     border = BorderStroke(1.dp, if (isCurrent) CrunchyOrange else CrunchyBorder),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.015f)
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        if (acc.avatarUrl != null) {
-                                            CrossfadeImage(
-                                                model = acc.avatarUrl,
-                                                contentDescription = acc.username,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape)
-                                            )
-                                        } else {
-                                            Icon(
-                                                Icons.Default.Person,
-                                                contentDescription = null,
-                                                tint = CrunchyOrange,
-                                                modifier = Modifier.size(36.dp)
-                                            )
-                                        }
-
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "@${acc.username}",
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White
-                                            )
-                                            Text(
-                                                text = if (isCurrent) "Active account" else "Tap to switch",
-                                                fontSize = 11.sp,
-                                                color = if (isCurrent) CrunchyOrange else MaruTextMuted
-                                            )
-                                        }
-
-                                        if (isCurrent) {
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = CrunchyOrange
-                                            ) {
-                                                Text(
-                                                    text = "ACTIVE",
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = Color.Black,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .then(if (isTopEntry) Modifier.focusRequester(firstAccountRequester) else Modifier)
+                                                .then(topRowMod)
+                                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.0f)
+                                                .clickable { if (!isCurrent) onSwitchAccount(acc) }
+                                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            if (acc.avatarUrl != null) {
+                                                CrossfadeImage(
+                                                    model = acc.avatarUrl,
+                                                    contentDescription = acc.username,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .clip(CircleShape)
                                                 )
+                                            } else {
+                                                Icon(
+                                                    Icons.Default.Person,
+                                                    contentDescription = null,
+                                                    tint = CrunchyOrange,
+                                                    modifier = Modifier.size(36.dp)
+                                                )
+                                            }
+
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "@${acc.username}",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                                Text(
+                                                    text = if (isCurrent) "Active account" else "Tap to switch",
+                                                    fontSize = 11.sp,
+                                                    color = if (isCurrent) CrunchyOrange else MaruTextMuted
+                                                )
+                                            }
+
+                                            if (isCurrent) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = CrunchyOrange
+                                                ) {
+                                                    Text(
+                                                        text = "ACTIVE",
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color.Black,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
                                             }
                                         }
 
-                                        IconButton(onClick = { pendingRemoveAccount = acc }) {
+                                        IconButton(
+                                            onClick = { pendingRemoveAccount = acc },
+                                            modifier = topRowMod.nanamiFocusHighlight(MaruDanger, cornerRadius = 20.dp)
+                                        ) {
                                             Icon(
                                                 Icons.Default.DeleteOutline,
                                                 contentDescription = "Remove @${acc.username}",
@@ -317,6 +356,8 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = CrunchyBorder, thickness = 1.dp)
 
+                    val isActionRowTop = !syncBtnShown && savedAccounts.isEmpty()
+                    val actionRowTopMod = if (isActionRowTop) upToAccountTab else Modifier
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -331,6 +372,8 @@ fun SettingsScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
+                                .then(if (isActionRowTop) Modifier.focusRequester(firstAccountRequester) else Modifier)
+                                .then(actionRowTopMod)
                                 .nanamiFocusHighlight(Color.White, cornerRadius = 4.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
                             shape = RoundedCornerShape(4.dp)
@@ -356,6 +399,7 @@ fun SettingsScreen(
                                 onClick = onOpenQrAuth,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .then(actionRowTopMod)
                                     .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp),
                                 border = BorderStroke(1.dp, CrunchyBorder),
                                 shape = RoundedCornerShape(4.dp)
@@ -374,6 +418,7 @@ fun SettingsScreen(
                                 onClick = onGuestModeClick,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .then(actionRowTopMod)
                                     .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp),
                                 border = BorderStroke(1.dp, CrunchyBorder),
                                 shape = RoundedCornerShape(4.dp)
@@ -409,7 +454,9 @@ fun SettingsScreen(
                     if (isLoggedIn) {
                         TextButton(
                             onClick = { confirmRemoveActiveAccount = true },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nanamiFocusHighlight(MaruDanger, cornerRadius = 6.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = MaruDanger, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
@@ -420,23 +467,21 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "nsfw_content") {
-            NsfwContentSettings(
-                modifier = cardMod,
-                isLoggedIn = isLoggedIn,
-                savedAccounts = savedAccounts,
-                hideNsfwContent = hideNsfwContent,
-                canShowNsfwContent = canShowNsfwContent,
-                onToggleHideNsfwContent = onToggleHideNsfwContent,
-                doNotTrackNsfw = doNotTrackNsfw,
-                onToggleDoNotTrackNsfw = onToggleDoNotTrackNsfw,
-                nsfwAnilistAccountId = nsfwAnilistAccountId,
-                onSelectNsfwAnilistAccount = onSelectNsfwAnilistAccount
-            )
-        }
+        NsfwContentSettings(
+            modifier = cardMod,
+            isLoggedIn = isLoggedIn,
+            savedAccounts = savedAccounts,
+            hideNsfwContent = hideNsfwContent,
+            canShowNsfwContent = canShowNsfwContent,
+            onToggleHideNsfwContent = onToggleHideNsfwContent,
+            doNotTrackNsfw = doNotTrackNsfw,
+            onToggleDoNotTrackNsfw = onToggleDoNotTrackNsfw,
+            nsfwAnilistAccountId = nsfwAnilistAccountId,
+            onSelectNsfwAnilistAccount = onSelectNsfwAnilistAccount
+        )
 
         // 2. Stream & Audio Preferences
-        item(key = "stream_prefs") {
+        run {
             GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -490,7 +535,7 @@ fun SettingsScreen(
         }
 
         // 3. Playback, Gestures & Scrobbling Settings
-        item(key = "player_settings") {
+        run {
             GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -663,7 +708,7 @@ fun SettingsScreen(
         }
 
         // 4. Private Offline Vault / TV Streaming Cache & App Information
-        item(key = "app_info") {
+        run {
             GlassCard(modifier = cardMod) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -750,7 +795,8 @@ fun SettingsScreen(
                         if (onShowWhatsNew != null) {
                             TextButton(
                                 onClick = onShowWhatsNew,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                             ) {
                                 Icon(
                                     Icons.Default.AutoAwesome,
@@ -793,13 +839,17 @@ fun SettingsScreen(
                         val target = acc
                         pendingRemoveAccount = null
                         onRemoveAccount(target)
-                    }
+                    },
+                    modifier = Modifier.nanamiFocusHighlight(MaruDanger, cornerRadius = 6.dp)
                 ) {
                     Text("Remove", color = MaruDanger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRemoveAccount = null }) {
+                TextButton(
+                    onClick = { pendingRemoveAccount = null },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) {
                     Text("Cancel", color = Color.White)
                 }
             }
@@ -830,13 +880,17 @@ fun SettingsScreen(
                     onClick = {
                         confirmRemoveActiveAccount = false
                         onLogoutClick()
-                    }
+                    },
+                    modifier = Modifier.nanamiFocusHighlight(MaruDanger, cornerRadius = 6.dp)
                 ) {
                     Text("Remove", color = MaruDanger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRemoveActiveAccount = false }) {
+                TextButton(
+                    onClick = { confirmRemoveActiveAccount = false },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) {
                     Text("Cancel", color = Color.White)
                 }
             }
@@ -878,13 +932,15 @@ private fun NsfwContentSettings(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp, focusedScale = 1.0f)
                     .toggleable(
                         value = hideContent,
                         enabled = canShowNsfwContent,
                         role = Role.Switch,
                         onValueChange = onToggleHideNsfwContent
                     )
-                    .padding(vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -934,7 +990,9 @@ private fun NsfwContentSettings(
                 OutlinedButton(
                     onClick = { accountMenuExpanded = true },
                     enabled = canSelectTrackingAccount,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp),
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
@@ -950,7 +1008,9 @@ private fun NsfwContentSettings(
                 DropdownMenu(expanded = accountMenuExpanded, onDismissRequest = { accountMenuExpanded = false }) {
                     DropdownMenuItem(
                         text = { Text("Use active account") },
-                        modifier = Modifier.semantics { selected = selectedAccount == null },
+                        modifier = Modifier
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                            .semantics { selected = selectedAccount == null },
                         onClick = {
                             accountMenuExpanded = false
                             onSelectNsfwAnilistAccount(null)
@@ -959,7 +1019,9 @@ private fun NsfwContentSettings(
                     trackingAccounts.forEach { account ->
                         DropdownMenuItem(
                             text = { Text("@${account.username}") },
-                            modifier = Modifier.semantics { selected = selectedAccount == account },
+                            modifier = Modifier
+                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                .semantics { selected = selectedAccount == account },
                             onClick = {
                                 accountMenuExpanded = false
                                 onSelectNsfwAnilistAccount(account.id)

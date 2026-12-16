@@ -97,6 +97,7 @@ internal fun MoviesSupportActions(context: Context) {
                         availableUpdate = null
                         startDownload(release, allowSameCode = allowSame)
                     },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
                 ) {
                     Text(
                         text = if (availableIsRotatorPrompt) "Install Rotator" else "Download Update",
@@ -106,7 +107,10 @@ internal fun MoviesSupportActions(context: Context) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { availableUpdate = null }) {
+                TextButton(
+                    onClick = { availableUpdate = null },
+                    modifier = Modifier.nanamiFocusHighlight(NetflixRed, cornerRadius = 6.dp),
+                ) {
                     Text(if (availableIsRotatorPrompt) "Cancel" else "Later", color = Color.White)
                 }
             },

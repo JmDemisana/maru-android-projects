@@ -75,13 +75,16 @@ import io.maru.manime.cast.rememberNanamiDownloadedCastController
 import io.maru.manime.player.LocalNanamiMiniplayerBottomPadding
 import io.maru.manime.player.LocalNanamiPipController
 import io.maru.manime.player.NanamiPipController
+import io.maru.manime.tv.LocalTheaterContentEntryBridge
 import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
 import io.maru.manime.tv.NanamiDeviceFormFactor
 import io.maru.manime.tv.NanamiTheaterConfirmBanner
 import io.maru.manime.tv.NanamiTheaterModeState
+import io.maru.manime.tv.TheaterContentEntryBridge
 import io.maru.manime.tv.TheaterNavAction
 import io.maru.manime.tv.isAndroidTv
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiVerticalNav
 import io.maru.manime.tv.rememberDeviceFormFactor
 import io.maru.manime.tv.rememberIsTheaterMode
 import kotlinx.coroutines.CancellationException
@@ -822,6 +825,7 @@ private fun MoviesApp(
 
     val isTheaterMode = rememberIsTheaterMode()
     val theaterTopActiveRequester = remember { FocusRequester() }
+    val theaterContentEntryBridge = remember { TheaterContentEntryBridge() }
     LaunchedEffect(isTheaterMode, isPlayerMinimized) {
         if (isTheaterMode && isPlayerMinimized) {
             playback = null
@@ -918,6 +922,9 @@ private fun MoviesApp(
                                     .background(NetflixBlack)
                                     .statusBarsPadding()
                                     .height(60.dp)
+                                    .nanamiVerticalNav(
+                                        onDown = { theaterContentEntryBridge.onEnterFromTopBar?.invoke() == true }
+                                    )
                                     .padding(horizontal = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1271,6 +1278,7 @@ private fun MoviesApp(
             CompositionLocalProvider(
                 LocalNanamiMiniplayerBottomPadding provides miniplayerScrollPadding,
                 LocalTheaterTopBarActiveRequester provides if (isTheaterMode && showNavigationChrome) theaterTopActiveRequester else null,
+                LocalTheaterContentEntryBridge provides if (isTheaterMode && showNavigationChrome) theaterContentEntryBridge else null,
             ) {
             Box(
                 modifier = Modifier

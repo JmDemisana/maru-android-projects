@@ -29,6 +29,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -69,8 +71,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.maru.manime.*
+import io.maru.manime.tv.LocalTheaterTopBarActiveRequester
+import io.maru.manime.tv.RegisterTheaterContentEntry
 import io.maru.manime.tv.nanamiDragScroll
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiRememberFocus
+import io.maru.manime.tv.nanamiVerticalNav
+import io.maru.manime.tv.rememberNanamiFocusMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -407,7 +414,8 @@ fun AniListPostComposerOverlay(
                     ) {
                         IconButton(
                             onClick = { if (!isSubmitting) onDismiss() },
-                            enabled = !isSubmitting
+                            enabled = !isSubmitting,
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close composer", tint = Color.White)
                         }
@@ -437,6 +445,7 @@ fun AniListPostComposerOverlay(
                             }
                         },
                         enabled = canSubmit,
+                        modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CrunchyOrange,
                             contentColor = Color.Black,
@@ -533,7 +542,8 @@ fun AniListPostComposerOverlay(
                         onClick = { previewMode = !previewMode },
                         shape = RoundedCornerShape(18.dp),
                         color = if (previewMode) CrunchyTeal.copy(alpha = 0.22f) else CrunchyCardBg,
-                        border = BorderStroke(1.dp, if (previewMode) CrunchyTeal else CrunchyBorder)
+                        border = BorderStroke(1.dp, if (previewMode) CrunchyTeal else CrunchyBorder),
+                        modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -701,7 +711,8 @@ fun AniListPostComposerOverlay(
                                 },
                                 shape = RoundedCornerShape(6.dp),
                                 color = CrunchyCardBg,
-                                border = BorderStroke(1.dp, CrunchyBorder)
+                                border = BorderStroke(1.dp, CrunchyBorder),
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                             ) {
                                 Text(
                                     text = tool.label,
@@ -747,7 +758,8 @@ fun AniListPostComposerOverlay(
                                     mediaPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
-                                }
+                                },
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.PhotoLibrary,
@@ -761,7 +773,8 @@ fun AniListPostComposerOverlay(
                                 onClick = {
                                     previewMode = false
                                     draft = applyAniListMarkdownFormat(draft, "~!", "!~", "spoiler")
-                                }
+                                },
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.VisibilityOff,
@@ -775,7 +788,8 @@ fun AniListPostComposerOverlay(
                                 onClick = {
                                     youtubeInput = ""
                                     showYouTubeDialog = true
-                                }
+                                },
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.SmartDisplay,
@@ -789,7 +803,8 @@ fun AniListPostComposerOverlay(
                                 onClick = {
                                     previewMode = false
                                     showFormatBar = !showFormatBar
-                                }
+                                },
+                                modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.TextFields,
@@ -838,13 +853,17 @@ fun AniListPostComposerOverlay(
                         } else {
                             Toast.makeText(context, "Paste a valid YouTube link or ID.", Toast.LENGTH_SHORT).show()
                         }
-                    }
+                    },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                 ) {
                     Text("Embed", color = CrunchyOrange, fontWeight = FontWeight.ExtraBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showYouTubeDialog = false }) {
+                TextButton(
+                    onClick = { showYouTubeDialog = false },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) {
                     Text("Cancel", color = Color.White)
                 }
             }
@@ -944,6 +963,7 @@ private fun ComposerPhotoTile(
                 .align(Alignment.TopEnd)
                 .padding(6.dp)
                 .size(28.dp)
+                .nanamiFocusHighlight(MaruDanger, cornerRadius = 14.dp)
                 .background(Color(0xCC0B0C0F), CircleShape)
         ) {
             Icon(
@@ -980,6 +1000,8 @@ fun AniListActivityCard(
     onDeleteOwnPost: (() -> Unit)? = null,
     onAnimeClick: (AnimeMedia) -> Unit,
     onUserClick: (String) -> Unit,
+    topUpEscape: (() -> Boolean)? = null,
+    topFocusModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -990,6 +1012,7 @@ fun AniListActivityCard(
         viewerUsername.isNotBlank() &&
         act.userName.equals(viewerUsername, ignoreCase = true) &&
         onDeleteOwnPost != null
+    val topUpMod = if (topUpEscape != null) Modifier.nanamiVerticalNav(onUp = topUpEscape) else Modifier
 
     GlassCard(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -999,80 +1022,89 @@ fun AniListActivityCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (act.userAvatar != null) {
-                    CrossfadeImage(
-                        model = act.userAvatar,
-                        contentDescription = act.userName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .border(BorderStroke(1.dp, CrunchyOrange), CircleShape)
-                            .clickable { onUserClick(act.userName) }
-                    )
-                } else {
-                    Surface(
-                        shape = CircleShape,
-                        color = CrunchyCardBg,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clickable { onUserClick(act.userName) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = MaruTextMuted)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(topFocusModifier)
+                        .then(topUpMod)
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                        .clickable { onUserClick(act.userName) }
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (act.userAvatar != null) {
+                        CrossfadeImage(
+                            model = act.userAvatar,
+                            contentDescription = act.userName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .border(BorderStroke(1.dp, CrunchyOrange), CircleShape)
+                        )
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = CrunchyCardBg,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = MaruTextMuted)
+                            }
                         }
                     }
-                }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = act.userName,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onUserClick(act.userName) }
+                            color = Color.White
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (act.createdAt > 0L) {
-                                Text(
-                                    text = formatSocialRelativeTime(act.createdAt),
-                                    fontSize = 11.sp,
-                                    color = MaruTextMuted
-                                )
-                            }
-                            if (isOwnTextPost) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "Delete post",
-                                    tint = MaruTextMuted,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onDeleteOwnPost?.invoke() }
-                                )
-                            }
+                        if (act.type == "ANIME_LIST" && act.status != null) {
+                            val prog = act.progress?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                            val statusStr = if (prog != null) "${act.status} $prog" else act.status
+                            Text(
+                                text = statusStr.replaceFirstChar { it.uppercase() },
+                                fontSize = 11.5.sp,
+                                color = CrunchyOrange
+                            )
                         }
                     }
-                    if (act.type == "ANIME_LIST" && act.status != null) {
-                        val prog = act.progress?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                        val statusStr = if (prog != null) "${act.status} $prog" else act.status
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (act.createdAt > 0L) {
                         Text(
-                            text = statusStr.replaceFirstChar { it.uppercase() },
-                            fontSize = 11.5.sp,
-                            color = CrunchyOrange
+                            text = formatSocialRelativeTime(act.createdAt),
+                            fontSize = 11.sp,
+                            color = MaruTextMuted
                         )
+                    }
+                    if (isOwnTextPost) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .then(topUpMod)
+                                .nanamiFocusHighlight(MaruDanger, cornerRadius = 14.dp)
+                                .clickable { onDeleteOwnPost?.invoke() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete post",
+                                tint = MaruTextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1096,7 +1128,9 @@ fun AniListActivityCard(
                     shape = RoundedCornerShape(4.dp),
                     color = CrunchySurface,
                     border = BorderStroke(1.dp, CrunchyBorder),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(8.dp),
@@ -1143,10 +1177,11 @@ fun AniListActivityCard(
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(6.dp))
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                         .clickable(enabled = !isLikePending && anilistToken.isNotBlank()) { onToggleLike() }
                         .heightIn(min = 40.dp)
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1166,10 +1201,11 @@ fun AniListActivityCard(
 
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(6.dp))
+                        .nanamiFocusHighlight(CrunchyTeal, cornerRadius = 6.dp)
                         .clickable { onToggleReplies() }
                         .heightIn(min = 40.dp)
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1221,6 +1257,7 @@ fun AniListActivityCard(
                                         modifier = Modifier
                                             .size(26.dp)
                                             .clip(CircleShape)
+                                            .focusProperties { canFocus = false }
                                             .clickable { onUserClick(rep.userName) }
                                     )
                                 }
@@ -1238,7 +1275,11 @@ fun AniListActivityCard(
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = CrunchyOrange,
-                                            modifier = Modifier.clickable { onUserClick(rep.userName) }
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
+                                                .clickable { onUserClick(rep.userName) }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
                                         )
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -1254,6 +1295,7 @@ fun AniListActivityCard(
                                             Row(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
+                                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp)
                                                     .clickable(
                                                         enabled = anilistToken.isNotBlank() && pendingReplyLikes[rep.id] != true
                                                     ) {
@@ -1338,6 +1380,7 @@ fun AniListActivityCard(
                                 singleLine = true,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 4.dp, matchDescendants = true)
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                         when (keyEvent.key) {
@@ -1364,6 +1407,7 @@ fun AniListActivityCard(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(6.dp))
+                                    .nanamiFocusHighlight(CrunchyTeal, cornerRadius = 6.dp)
                                     .background(CrunchyCardBg)
                             ) {
                                 Icon(
@@ -1379,6 +1423,7 @@ fun AniListActivityCard(
                                     if (trimmed.isNotEmpty() && !isSendingReply) onSendReply(trimmed)
                                 },
                                 enabled = replyDraft.isNotBlank() && !isSendingReply,
+                                modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
@@ -1494,6 +1539,50 @@ fun AniListSocialScreen(
 
     val socialListState = rememberLazyListState()
     val socialFilterScroll = rememberScrollState()
+    val topBarActiveRequester = LocalTheaterTopBarActiveRequester.current
+    val headerMemory = rememberNanamiFocusMemory(isTabMode)
+    val filterMemory = rememberNanamiFocusMemory()
+    val feedMemory = rememberNanamiFocusMemory(selectedScope, selectedType)
+
+    fun jumpToTopBar(): Boolean =
+        topBarActiveRequester?.let { runCatching { it.requestFocus(); true }.getOrDefault(false) } == true
+
+    fun jumpToHeader(): Boolean {
+        if (headerMemory.requestLast()) return true
+        for (k in listOf("profile", "post", "signin", "refresh", "back")) {
+            if (headerMemory.requestKey(k)) return true
+        }
+        return false
+    }
+
+    fun jumpToFilters(): Boolean {
+        if (filterMemory.requestLast()) return true
+        if (filterMemory.requestKey("scope_${selectedScope.name}")) return true
+        if (filterMemory.requestKey("scope_${SocialFeedScope.FOLLOWING.name}")) return true
+        return filterMemory.requestKey("scope_${SocialFeedScope.GLOBAL.name}")
+    }
+
+    fun jumpToFeed(): Boolean {
+        if (feedMemory.requestLast()) return true
+        if (anilistToken.isNotBlank() && feedMemory.requestKey("composer")) return true
+        if (loadFailed && visibleFeed.isEmpty() && feedMemory.requestKey("retry")) return true
+        val firstAct = visibleFeed.firstOrNull() ?: return false
+        return feedMemory.requestKey("act_${firstAct.id}")
+    }
+
+    RegisterTheaterContentEntry {
+        jumpToHeader() || jumpToFilters() || jumpToFeed()
+    }
+
+    val headerNav = Modifier.nanamiVerticalNav(
+        onUp = { jumpToTopBar() },
+        onDown = { jumpToFilters() || jumpToFeed() }
+    )
+    val filterNav = Modifier.nanamiVerticalNav(
+        onUp = { jumpToHeader() || jumpToTopBar() },
+        onDown = { jumpToFeed() }
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1520,7 +1609,13 @@ fun AniListSocialScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .nanamiRememberFocus("back", headerMemory)
+                            .then(headerNav)
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Column {
@@ -1544,13 +1639,21 @@ fun AniListSocialScreen(
                 ) {
                     IconButton(
                         onClick = { reloadNonce++ },
-                        enabled = !isLoading
+                        enabled = !isLoading,
+                        modifier = Modifier
+                            .nanamiRememberFocus("refresh", headerMemory)
+                            .then(headerNav)
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 20.dp)
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh social feed", tint = Color.White)
                     }
                     if (anilistToken.isNotBlank()) {
                         Button(
                             onClick = { showPostComposer = true },
+                            modifier = Modifier
+                                .nanamiRememberFocus("post", headerMemory)
+                                .then(headerNav)
+                                .nanamiFocusHighlight(Color.White, cornerRadius = 6.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -1585,7 +1688,11 @@ fun AniListSocialScreen(
                     IconButton(
                         onClick = { reloadNonce++ },
                         enabled = !isLoading,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier
+                            .size(36.dp)
+                            .nanamiRememberFocus("refresh", headerMemory)
+                            .then(headerNav)
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
                     ) {
                         Icon(
                             Icons.Default.Refresh,
@@ -1600,7 +1707,11 @@ fun AniListSocialScreen(
                             border = BorderStroke(1.dp, CrunchyBorder),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier
+                                .height(34.dp)
+                                .nanamiRememberFocus("profile", headerMemory)
+                                .then(headerNav)
+                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                         ) {
                             Icon(Icons.Default.People, contentDescription = null, tint = CrunchyOrange, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1613,7 +1724,11 @@ fun AniListSocialScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier
+                                .height(34.dp)
+                                .nanamiRememberFocus("post", headerMemory)
+                                .then(headerNav)
+                                .nanamiFocusHighlight(Color.White, cornerRadius = 6.dp)
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(5.dp))
@@ -1625,7 +1740,11 @@ fun AniListSocialScreen(
                             border = BorderStroke(1.dp, CrunchyOrange),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier
+                                .height(34.dp)
+                                .nanamiRememberFocus("signin", headerMemory)
+                                .then(headerNav)
+                                .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
                         ) {
                             Text("Sign In", color = CrunchyOrange, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                         }
@@ -1650,7 +1769,11 @@ fun AniListSocialScreen(
                     onClick = { selectedScope = scopeOpt },
                     shape = RoundedCornerShape(18.dp),
                     color = if (active) CrunchyOrange else CrunchyCardBg,
-                    border = BorderStroke(1.dp, if (active) CrunchyOrange else CrunchyBorder)
+                    border = BorderStroke(1.dp, if (active) CrunchyOrange else CrunchyBorder),
+                    modifier = Modifier
+                        .nanamiRememberFocus("scope_${scopeOpt.name}", filterMemory)
+                        .then(filterNav)
+                        .nanamiFocusHighlight(if (active) Color.White else CrunchyOrange, cornerRadius = 18.dp)
                 ) {
                     Text(
                         text = scopeOpt.label,
@@ -1675,7 +1798,11 @@ fun AniListSocialScreen(
                     onClick = { selectedType = typeOpt },
                     shape = RoundedCornerShape(18.dp),
                     color = if (active) CrunchyTeal.copy(alpha = 0.22f) else CrunchySurface,
-                    border = BorderStroke(1.dp, if (active) CrunchyTeal else CrunchyBorder)
+                    border = BorderStroke(1.dp, if (active) CrunchyTeal else CrunchyBorder),
+                    modifier = Modifier
+                        .nanamiRememberFocus("type_${typeOpt.name}", filterMemory)
+                        .then(filterNav)
+                        .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 18.dp)
                 ) {
                     Text(
                         text = typeOpt.label,
@@ -1715,7 +1842,11 @@ fun AniListSocialScreen(
                         shape = RoundedCornerShape(8.dp),
                         color = CrunchySurface,
                         border = BorderStroke(1.dp, CrunchyBorder),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .nanamiRememberFocus("composer", feedMemory)
+                            .nanamiVerticalNav(onUp = { jumpToFilters() || jumpToHeader() })
+                            .nanamiFocusHighlight(CrunchyOrange, cornerRadius = 8.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -1788,7 +1919,13 @@ fun AniListSocialScreen(
                         Button(
                             onClick = { reloadNonce++ },
                             colors = ButtonDefaults.buttonColors(containerColor = CrunchyOrange, contentColor = Color.Black),
-                            modifier = Modifier.nanamiFocusHighlight(Color.White, cornerRadius = 20.dp)
+                            modifier = Modifier
+                                .nanamiRememberFocus("retry", feedMemory)
+                                .then(
+                                    if (anilistToken.isBlank()) Modifier.nanamiVerticalNav(onUp = { jumpToFilters() || jumpToHeader() })
+                                    else Modifier
+                                )
+                                .nanamiFocusHighlight(Color.White, cornerRadius = 20.dp)
                         ) {
                             Text("Try Again", fontWeight = FontWeight.ExtraBold)
                         }
@@ -1809,7 +1946,7 @@ fun AniListSocialScreen(
                 }
             }
 
-            items(visibleFeed, key = { "social_act_${it.id}" }) { act ->
+            itemsIndexed(visibleFeed, key = { _, it -> "social_act_${it.id}" }) { idx, act ->
                 val likeInfo = likedStateMap[act.id] ?: Pair(act.isLiked, act.likeCount)
                 val isRepliesOpen = expandedReplyActivityId == act.id
                 val loadedReplies = repliesByActivity[act.id].orEmpty()
@@ -1880,7 +2017,9 @@ fun AniListSocialScreen(
                     onOpenRichReply = { richReplyTarget = act },
                     onDeleteOwnPost = { deletePostCandidate = act },
                     onAnimeClick = onAnimeClick,
-                    onUserClick = onUserClick
+                    onUserClick = onUserClick,
+                    topUpEscape = if (idx == 0 && anilistToken.isBlank()) ({ jumpToFilters() || jumpToHeader() }) else null,
+                    topFocusModifier = Modifier.nanamiRememberFocus("act_${act.id}", feedMemory)
                 )
             }
 
@@ -1929,6 +2068,7 @@ fun AniListSocialScreen(
                                 }
                             },
                             enabled = !isLoadingMore,
+                            modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp),
                             border = BorderStroke(1.dp, CrunchyBorder),
                             shape = RoundedCornerShape(6.dp)
                         ) {
@@ -2015,13 +2155,17 @@ fun AniListSocialScreen(
                                 Toast.makeText(context, "Could not delete post.", Toast.LENGTH_SHORT).show()
                             }
                         }
-                    }
+                    },
+                    modifier = Modifier.nanamiFocusHighlight(MaruDanger, cornerRadius = 6.dp)
                 ) {
                     Text("Delete", color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletePostCandidate = null }) {
+                TextButton(
+                    onClick = { deletePostCandidate = null },
+                    modifier = Modifier.nanamiFocusHighlight(CrunchyOrange, cornerRadius = 6.dp)
+                ) {
                     Text("Keep", color = Color.White)
                 }
             }

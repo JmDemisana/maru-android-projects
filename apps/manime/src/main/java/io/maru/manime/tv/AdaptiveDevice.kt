@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -309,6 +310,33 @@ private fun computeDirectoryBytes(file: File): Long {
 internal val LocalTheaterTopBarActiveRequester = staticCompositionLocalOf<FocusRequester?> { null }
 
 /**
+ * Lets centered/narrow screens (like Social and Account) register a deterministic entry focus target
+ * when pressing Down from the Theater Top Bar so horizontal margins never confuse Compose focus search.
+ */
+@Stable
+internal class TheaterContentEntryBridge {
+    var onEnterFromTopBar: (() -> Boolean)? = null
+}
+
+internal val LocalTheaterContentEntryBridge = staticCompositionLocalOf<TheaterContentEntryBridge?> { null }
+
+@Composable
+internal fun RegisterTheaterContentEntry(handler: () -> Boolean) {
+    val bridge = LocalTheaterContentEntryBridge.current
+    val latestHandler by rememberUpdatedState(handler)
+    DisposableEffect(bridge) {
+        if (bridge == null) return@DisposableEffect onDispose {}
+        val fn: () -> Boolean = { latestHandler() }
+        bridge.onEnterFromTopBar = fn
+        onDispose {
+            if (bridge.onEnterFromTopBar === fn) {
+                bridge.onEnterFromTopBar = null
+            }
+        }
+    }
+}
+
+/**
  * Remembers the last focused item inside a row, tab strip, or multi-column grid so navigating
  * away (e.g. Up from column 4) and coming back (Down) restores the exact column/item you left.
  */
@@ -485,7 +513,7 @@ internal fun Modifier.nanamiRemoteSlider(
     val curOnChange by rememberUpdatedState(onStepChange)
     val curOnCommit by rememberUpdatedState(onStepCommit)
     this
-        .nanamiFocusHighlight(accentColor, cornerRadius = 8.dp, focusedScale = 1f)
+        .nanamiFocusHighlight(accentColor, cornerRadius = 8.dp, focusedScale = 1f, matchDescendants = true)
         .onPreviewKeyEvent { ev ->
             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             when (ev.key) {
@@ -597,6 +625,7 @@ internal fun Modifier.nanamiFocusHighlight(
     cornerRadius: Dp = 8.dp,
     @Suppress("UNUSED_PARAMETER") focusedScale: Float = 1.0f,
     strokeWidth: Dp = 1.8.dp,
+    matchDescendants: Boolean = false,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val isTheater = rememberIsTheaterMode()
@@ -616,7 +645,7 @@ internal fun Modifier.nanamiFocusHighlight(
     )
     this
         .zIndex(if (showRing) 1f else 0f)
-        .onFocusChanged { focused = it.isFocused }
+        .onFocusChanged { focused = if (matchDescendants) it.hasFocus else it.isFocused }
         .drawWithContent {
             drawContent()
             if (ringAlpha > 0.01f) {

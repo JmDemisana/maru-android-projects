@@ -61,7 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.maru.manime.*
 import io.maru.manime.desktop.engine.DeviceVolumeState
+import io.maru.manime.tv.LocalTheaterContentEntryBridge
 import io.maru.manime.tv.nanamiFocusHighlight
+import io.maru.manime.tv.nanamiVerticalNav
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -776,6 +778,7 @@ fun NanamiTheaterTopBar(
     brandIcon: ImageBitmap?,
     activeFocusRequester: FocusRequester? = null,
 ) {
+    val contentEntryBridge = LocalTheaterContentEntryBridge.current
     var menuExpanded by remember { mutableStateOf(false) }
     var exitArmed by remember { mutableStateOf(false) }
     LaunchedEffect(exitArmed) {
@@ -790,6 +793,9 @@ fun NanamiTheaterTopBar(
             .fillMaxWidth()
             .background(CrunchyBgBlack)
             .height(if (isSubScreen) 54.dp else 60.dp)
+            .nanamiVerticalNav(
+                onDown = { !menuExpanded && contentEntryBridge?.onEnterFromTopBar?.invoke() == true }
+            )
             .padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
